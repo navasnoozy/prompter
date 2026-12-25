@@ -197,8 +197,10 @@ impl CaptureBackend for MacCaptureBackend {
         snapshot: &Self::Snapshot,
         expected_change_count: isize,
     ) -> Result<(), BackendFailure> {
-        if NSPasteboard::generalPasteboard().changeCount() != expected_change_count
-            || !snapshot.target.is_still_current()?
+        // The clipboard comes last. Asking the other app takes time, and what is
+        // copied meanwhile must not be taken for the selection.
+        if !snapshot.target.is_still_current()?
+            || NSPasteboard::generalPasteboard().changeCount() != expected_change_count
         {
             return Err(BackendFailure::ClipboardChanged);
         }

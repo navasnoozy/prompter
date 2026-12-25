@@ -58,6 +58,22 @@ describe("Quick Capture native contracts", () => {
     expect(CaptureOutcomeSchema.parse(outcome)).toEqual(outcome);
   });
 
+  it("leaves it to the native side what counts as text", () => {
+    const text = "\uFEFF";
+
+    expect(
+      accepts(CaptureOutcomeSchema, {
+        kind: "success",
+        version: 3,
+        requestId: "capture-1",
+        text,
+        warnings: [],
+        durationMs: 75,
+      }),
+    ).toBe(true);
+    expect(accepts(ClipboardTextSchema, { version: 3, text })).toBe(true);
+  });
+
   it("rejects malformed outcomes and unknown error codes", () => {
     expect(
       accepts(CaptureOutcomeSchema, {

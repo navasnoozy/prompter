@@ -23,6 +23,7 @@ pub(crate) enum BackendFailure {
     NoText,
     RestoreFailed,
     AccessibilityDenied,
+    AppNotResponding,
 }
 
 /// The two macOS grants Quick Capture needs. They live in the same System
@@ -147,7 +148,12 @@ pub(crate) fn capture_selection<B: CaptureBackend>(
 }
 
 pub(crate) fn validate_text(text: String) -> Result<String, CaptureErrorCode> {
-    if text.trim().is_empty() {
+    // Some web editors keep U+FEFF in an empty line. It is as invisible as a
+    // space, but Rust does not count it as one.
+    if text
+        .chars()
+        .all(|character| character.is_whitespace() || character == '\u{feff}')
+    {
         return Err(CaptureErrorCode::NoText);
     }
     if text.len() > MAX_CAPTURE_BYTES {
@@ -169,6 +175,7 @@ pub(crate) fn map_backend_failure(failure: BackendFailure) -> CaptureErrorCode {
         BackendFailure::CopyTimedOut => CaptureErrorCode::CopyTimedOut,
         BackendFailure::NoText => CaptureErrorCode::NoText,
         BackendFailure::AccessibilityDenied => CaptureErrorCode::AccessibilityPermissionRequired,
+        BackendFailure::AppNotResponding => CaptureErrorCode::AppNotResponding,
     }
 }
 
@@ -450,6 +457,33 @@ mod tests {
 
         assert_eq!(capture_selection(&backend), Err(CaptureErrorCode::NoText));
         assert_eq!(backend.calls(), vec!["permission", "release", "selected"]);
+    }
+
+    #[test]
+    fn an_app_that_does_not_answer_is_not_asked_to_copy() {
+        let mut backend = FakeBackend::success("text");
+        backend.selected_text_result = Err(BackendFailure::AppNotResponding);
+
+        assert_eq!(
+            capture_selection(&backend),
+            Err(CaptureErrorCode::AppNotResponding)
+        );
+        assert_eq!(backend.calls(), vec!["permission", "release", "selected"]);
+    }
+
+    #[test]
+    fn text_is_blank_when_nothing_in_it_is_visible() {
+        for blank in ["", " \n\t", "\u{a0}", "\u{feff}", "\n\u{feff}\n"] {
+            assert_eq!(
+                validate_text(blank.into()),
+                Err(CaptureErrorCode::NoText),
+                "{blank:?}"
+            );
+        }
+        assert_eq!(
+            validate_text("\u{feff}Text".into()),
+            Ok("\u{feff}Text".into())
+        );
     }
 
     #[test]

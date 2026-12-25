@@ -117,7 +117,7 @@ what it costs to leave things alone. Priority 1 means the user can lose data or 
 | W5 | The direction of dependencies was never written down | Lint refuses a wrong import | Features cannot be changed alone | 2 | Low: files move |
 | W6 | Both sides describe the contract by hand | A one-sided change fails a test | The app rejects valid answers at run time | 2 | Low |
 | W8 | Exceptions were added in case they were needed | Only what the app uses | A larger attack surface | 2 | Medium: only a signed build shows a mistake |
-| R1 | No limit was set | One second per call | A frozen app delays capturing and quitting | 2 | Low |
+| R1 | No limit was set | Three seconds per call, then the capture ends | A frozen app delays capturing and quitting | 2 | Low |
 | R2 | The panic hook logs whatever it is given | Only fixed texts reach the log | Private text could be logged | 2 | Low |
 | R3 | CI only builds the app | CI also starts it | A build that cannot start is found by a user | 2 | Low |
 | W4 | The check comes after the action | Refuse first, then act | The pane takes the focus although nothing is placed | 3 | Low |

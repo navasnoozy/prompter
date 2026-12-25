@@ -65,6 +65,7 @@
       "shortcut_keys_held",
       "shortcut_invalid",
       "shortcut_unavailable",
+      "app_not_responding",
       "copy_failed",
       "copy_timed_out",
       "no_text",
@@ -133,6 +134,12 @@
     "super+Period": "⌘ .",
     "super+Slash": "⌘ /",
     "super+Backquote": "⌘ `"
+  },
+
+  "refusedShortcuts": {
+    "KeyP": "needs_modifier",
+    "shift+KeyP": "needs_modifier",
+    "super+KeyC": "used_to_copy"
   },
 
   "arguments": {

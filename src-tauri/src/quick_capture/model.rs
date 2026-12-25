@@ -28,6 +28,7 @@ pub(crate) enum CaptureErrorCode {
     ShortcutKeysHeld,
     ShortcutInvalid,
     ShortcutUnavailable,
+    AppNotResponding,
     CopyFailed,
     CopyTimedOut,
     NoText,
@@ -63,7 +64,10 @@ impl CaptureErrorCode {
                 "That key combination cannot be used. Hold ⌘, ⌥, or ⌃ together with another key."
             }
             Self::ShortcutUnavailable => {
-                "macOS or another app is already using that shortcut. Choose a different combination."
+                "macOS did not accept that shortcut. Choose a different combination."
+            }
+            Self::AppNotResponding => {
+                "The other app is busy and did not answer. Wait a moment, then use the Quick Capture shortcut again."
             }
             Self::CopyFailed => "Prompter could not copy the selected text.",
             Self::CopyTimedOut => {
@@ -247,6 +251,7 @@ mod tests {
                 ShortcutKeysHeld,
                 ShortcutInvalid,
                 ShortcutUnavailable,
+                AppNotResponding,
                 CopyFailed,
                 CopyTimedOut,
                 NoText,
@@ -315,6 +320,7 @@ mod tests {
         // be wrong for every user who changed it.
         for code in [
             CaptureErrorCode::ShortcutKeysHeld,
+            CaptureErrorCode::AppNotResponding,
             CaptureErrorCode::CopyTimedOut,
         ] {
             let message = code.user_message();

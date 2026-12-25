@@ -23,6 +23,9 @@ pub(crate) enum ShortcutRejection {
     Unreadable,
     /// Parsed, but would swallow ordinary typing everywhere on the system.
     MissingModifier,
+    /// ⌘C, which Quick Capture presses itself. It would only trigger itself, and
+    /// no app could copy any more.
+    UsedToCopy,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +51,9 @@ pub(crate) fn resolve(accelerator: &str) -> Result<ResolvedShortcut, ShortcutRej
     let shortcut = Shortcut::from_str(accelerator).map_err(|_| ShortcutRejection::Unreadable)?;
     if !has_guarding_modifier(shortcut.mods) {
         return Err(ShortcutRejection::MissingModifier);
+    }
+    if shortcut.mods == Modifiers::SUPER && shortcut.key == Code::KeyC {
+        return Err(ShortcutRejection::UsedToCopy);
     }
 
     Ok(ResolvedShortcut {
@@ -146,6 +152,18 @@ mod tests {
 
             assert_eq!(resolved.accelerator, accelerator);
             assert_eq!(resolved.display, display, "{accelerator}");
+        }
+    }
+
+    #[test]
+    fn both_sides_refuse_the_same_shortcuts() {
+        for (accelerator, reason) in contract::section("refusedShortcuts") {
+            let expected = match reason.as_str() {
+                Some("needs_modifier") => ShortcutRejection::MissingModifier,
+                Some("used_to_copy") => ShortcutRejection::UsedToCopy,
+                _ => panic!("unknown reason {reason}"),
+            };
+            assert_eq!(resolve(&accelerator), Err(expected), "{accelerator}");
         }
     }
 

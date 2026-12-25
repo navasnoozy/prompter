@@ -100,7 +100,10 @@ export type ModifierFlags = {
   meta: boolean;
 };
 
-export type RecordingRejection = "needs_modifier" | "unsupported_key";
+export type RecordingRejection =
+  | "needs_modifier"
+  | "unsupported_key"
+  | "used_to_copy";
 
 export type RecordingResult =
   /** Only modifiers are down; keep listening. */
@@ -162,6 +165,9 @@ function toAccelerator(modifiers: ModifierFlags, code: string): string {
   return parts.join("+");
 }
 
+/** Quick Capture presses ⌘C itself, so the backend refuses it as a shortcut. */
+const COPY_ACCELERATOR = "super+KeyC";
+
 export function readShortcutFromEvent(event: KeyboardEvent): RecordingResult {
   const modifiers = modifiersOf(event);
 
@@ -189,15 +195,17 @@ export function readShortcutFromEvent(event: KeyboardEvent): RecordingResult {
     };
   }
 
-  return {
-    kind: "recorded",
-    accelerator: toAccelerator(modifiers, event.code),
-    display: formatShortcut(modifiers, event.code),
-  };
+  const accelerator = toAccelerator(modifiers, event.code);
+  const display = formatShortcut(modifiers, event.code);
+  if (accelerator === COPY_ACCELERATOR) {
+    return { kind: "rejected", reason: "used_to_copy", display };
+  }
+  return { kind: "recorded", accelerator, display };
 }
 
 export const RECORDING_REJECTION_MESSAGES: Record<RecordingRejection, string> =
   {
     needs_modifier: "Hold ⌘, ⌥, or ⌃ together with another key.",
     unsupported_key: "That key cannot be used in a shortcut.",
+    used_to_copy: "Quick Capture needs ⌘ C to copy. Choose other keys.",
   };

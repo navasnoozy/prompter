@@ -209,11 +209,12 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
 - **Alternatives.** Compare the length of the selected range: VS Code empties that too. A list of
   known editors: it would never be complete.
 - **Choice.** An empty answer continues with the guarded copy, like a missing one. An answer that is
-  only spaces is still a selection without text. Every Accessibility call gets a limit of one second.
+  only spaces is still a selection without text. Every Accessibility call gets a limit of three seconds,
+  and an app that does not answer in time ends the capture before anything is copied.
 - **Trade-offs.** With nothing selected, the answer takes 1.5 seconds longer, and the message becomes
   "Nothing was copied. Select some text", which is the better one. Editors that copy the whole line when
   nothing is selected will do so.
-- **Risks.** An app that needs more than a second to answer now takes the copy route.
+- **Risks.** Nothing can be captured from an app that stays busy for longer. The message says so.
 - **Migration.** None.
 
 ### 9. Least privilege and explained `unsafe` (necessary: W7, W8, W9; R2)

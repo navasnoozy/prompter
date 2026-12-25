@@ -31,7 +31,7 @@ use self::{
         ShortcutDescriptor, ShortcutRegistrationState, CONTRACT_VERSION,
     },
     service::{capture_selection, map_backend_failure, validate_text, CapturePermissions},
-    shortcut::{ResolvedShortcut, ShortcutRejection},
+    shortcut::ResolvedShortcut,
 };
 
 const READY_EVENT: &str = "prompter://quick-capture-ready";
@@ -558,11 +558,7 @@ pub(crate) fn set_quick_capture_shortcut<R: Runtime>(
             target: "prompter::quick_capture",
             "event=shortcut_rejected reason={rejection:?}"
         );
-        CaptureCommandError::new(match rejection {
-            ShortcutRejection::Unreadable | ShortcutRejection::MissingModifier => {
-                CaptureErrorCode::ShortcutInvalid
-            }
-        })
+        CaptureCommandError::new(CaptureErrorCode::ShortcutInvalid)
     })?;
 
     change_registration(&app, |coordinator| {

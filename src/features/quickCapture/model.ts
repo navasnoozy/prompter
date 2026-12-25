@@ -26,6 +26,7 @@ export const CaptureErrorCodeSchema = z.enum([
   "shortcut_keys_held",
   "shortcut_invalid",
   "shortcut_unavailable",
+  "app_not_responding",
   "copy_failed",
   "copy_timed_out",
   "no_text",
@@ -60,6 +61,13 @@ export function hasPermissions(status: QuickCaptureStatus): boolean {
   return status.permission === "granted" && status.accessibility === "granted";
 }
 
+/**
+ * Captured text is what the native side says it is. A second opinion here on
+ * what counts as blank would refuse the whole list of outcomes, and with it
+ * every later capture.
+ */
+const CapturedText = z.string().min(1);
+
 const OutcomeFields = z.strictObject({
   version: ContractVersion,
   requestId: NonBlankString,
@@ -69,7 +77,7 @@ const OutcomeFields = z.strictObject({
 export const CaptureOutcomeSchema = z.discriminatedUnion("kind", [
   OutcomeFields.extend({
     kind: z.literal("success"),
-    text: NonBlankString,
+    text: CapturedText,
     warnings: z.array(
       z.strictObject({
         code: CaptureWarningCodeSchema,
@@ -95,7 +103,7 @@ export const CaptureReadyEventSchema = z.strictObject({
 
 export const ClipboardTextSchema = z.strictObject({
   version: ContractVersion,
-  text: NonBlankString,
+  text: CapturedText,
 });
 
 export type ClipboardTextPayload = z.infer<typeof ClipboardTextSchema>;

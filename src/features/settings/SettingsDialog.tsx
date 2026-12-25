@@ -170,7 +170,7 @@ export function SettingsDialog() {
                     ? "Checking shortcut registration…"
                     : registrationReady
                       ? "Registered and available while Prompter is running."
-                      : "Unavailable. Another application may be using this shortcut."}
+                      : "Unavailable. macOS did not accept this shortcut."}
                 </p>
               </div>
               {!registrationReady && quickCaptureStatus && (

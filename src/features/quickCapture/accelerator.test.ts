@@ -27,6 +27,17 @@ function press({
   } as KeyboardEvent;
 }
 
+function pressAccelerator(accelerator: string): KeyboardEvent {
+  const keys = accelerator.split("+");
+  return press({
+    code: keys.at(-1) ?? "",
+    shift: keys.includes("shift"),
+    control: keys.includes("control"),
+    alt: keys.includes("alt"),
+    meta: keys.includes("super"),
+  });
+}
+
 describe("shortcut recording", () => {
   // The backend's tests read the same list. Both sides have to agree on the
   // exact text, otherwise the saved status would differ from what was just
@@ -34,18 +45,20 @@ describe("shortcut recording", () => {
   it.each(Object.entries(contract.shortcuts))(
     "writes and shows %s the way the backend does",
     (accelerator, display) => {
-      const keys = accelerator.split("+");
-      const result = readShortcutFromEvent(
-        press({
-          code: keys.at(-1) ?? "",
-          shift: keys.includes("shift"),
-          control: keys.includes("control"),
-          alt: keys.includes("alt"),
-          meta: keys.includes("super"),
-        }),
-      );
+      expect(readShortcutFromEvent(pressAccelerator(accelerator))).toEqual({
+        kind: "recorded",
+        accelerator,
+        display,
+      });
+    },
+  );
 
-      expect(result).toEqual({ kind: "recorded", accelerator, display });
+  it.each(Object.entries(contract.refusedShortcuts))(
+    "refuses %s as the backend does",
+    (accelerator, reason) => {
+      expect(
+        readShortcutFromEvent(pressAccelerator(accelerator)),
+      ).toMatchObject({ kind: "rejected", reason });
     },
   );
 

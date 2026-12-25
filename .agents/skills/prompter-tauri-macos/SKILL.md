@@ -125,8 +125,11 @@ A provider page is a remote website inside the app, so treat everything it sends
 - Check every returned code, and keep `AX_ERROR_API_DISABLED` (permission missing) separate from
   "no value". Only the first is something the user can fix.
 - A frozen app blocks the call. `AccessibilityElement::focused` limits every Accessibility call of the
-  process to one second, so start there. Quitting waits for a running capture, so every call you add
-  can still delay it by that second.
+  process to three seconds, so start there. Quitting waits for a running capture, so every call you
+  add can still delay it by that time.
+- A call that ran into the limit must end the capture. A busy app would carry out ⌘C after Prompter has
+  stopped waiting, and the user's clipboard would be lost. `failure_behind` tells such an app from one
+  without Accessibility, which fails at once.
 - Some editors publish an empty selection although text is selected. Treat empty like missing and let
   the copy decide.
 
