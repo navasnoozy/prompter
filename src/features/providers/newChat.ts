@@ -318,10 +318,13 @@ export type NewChatParseResult =
   | { ok: true; matcher: NewChatMatcher; signals: string[]; dropped: number }
   | { ok: false; message: string };
 
+/** In lower case, as `localName` gives it for HTML and SVG elements alike. */
+const UNREAD_ELEMENTS = ["kbd", "script", "style", "svg"];
+
 /**
- * Text as a person reads it. Keyboard hints and screen-reader-only decoration
- * are skipped so ChatGPT's "New chat ⇧⌘O" row reduces to "New chat" — the
- * same reduction the in-page scorer performs, so the two agree on a match.
+ * Text as a person reads it. Keyboard hints, icons and screen-reader-only
+ * decoration are skipped so ChatGPT's "New chat ⇧⌘O" row reduces to "New chat"
+ * — the same reduction the in-page scorer performs, so the two agree on a match.
  */
 function visibleTextOf(element: Element): string {
   let text = "";
@@ -333,8 +336,7 @@ function visibleTextOf(element: Element): string {
     }
     if (node.nodeType !== 1) return;
     const child = node as Element;
-    if (child.tagName === "KBD" || child.tagName === "SCRIPT") return;
-    if (child.tagName === "STYLE" || child.tagName === "SVG") return;
+    if (UNREAD_ELEMENTS.includes(child.localName)) return;
     if (child.getAttribute("aria-hidden") === "true") return;
     child.childNodes.forEach(walk);
   };

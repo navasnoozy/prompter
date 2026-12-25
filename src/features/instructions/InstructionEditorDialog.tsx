@@ -2,11 +2,13 @@ import { useState, type FormEvent } from "react";
 import { closeDialog } from "../../shared/dialog";
 import { Icon } from "../../shared/Icon";
 import { ModalBackdrop } from "../../shared/ModalBackdrop";
+import { useFocusReturn } from "../../shared/useFocusReturn";
 import type { InstructionDraft } from "./model";
 import { useInstructionStore } from "./store";
 
 const TITLE_ID = "instruction-editor-title";
 const VALIDATION_ID = "instruction-editor-validation";
+const QUESTION_ID = "instruction-editor-question";
 const MAX_NAME_LENGTH = 100;
 const MAX_INSTRUCTION_LENGTH = 100_000;
 
@@ -16,6 +18,40 @@ const NEW_DRAFT: InstructionDraft = {
   afterText: "",
   color: "rose",
 };
+
+type QuestionProps = {
+  text: string;
+  confirmLabel: string;
+  onConfirm: () => void;
+  onKeepEditing: () => void;
+};
+
+/** Takes the place of the dialog's buttons until the user has answered. */
+function Question({
+  text,
+  confirmLabel,
+  onConfirm,
+  onKeepEditing,
+}: QuestionProps) {
+  useFocusReturn();
+
+  return (
+    <div aria-labelledby={QUESTION_ID} className="modal-actions" role="group">
+      <p id={QUESTION_ID}>{text}</p>
+      <button
+        autoFocus
+        className="secondary-button"
+        onClick={onKeepEditing}
+        type="button"
+      >
+        Keep editing
+      </button>
+      <button className="danger-button" onClick={onConfirm} type="button">
+        {confirmLabel}
+      </button>
+    </div>
+  );
+}
 
 type InstructionEditorDialogProps = {
   /** The instruction to edit, or `null` to create one. */
@@ -32,11 +68,26 @@ export function InstructionEditorDialog({
   );
 
   const canDelete = instructions.length > 1;
-  const [draft, setDraft] = useState<InstructionDraft>(
+  const [original] = useState<InstructionDraft>(
     () => instructions.find(({ id }) => id === instructionId) ?? NEW_DRAFT,
   );
-  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [draft, setDraft] = useState(original);
+  const [question, setQuestion] = useState<"discard" | "delete" | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
+
+  const hasChanges =
+    draft.name !== original.name ||
+    draft.beforeText !== original.beforeText ||
+    draft.afterText !== original.afterText;
+
+  function requestClose() {
+    if (hasChanges) setQuestion("discard");
+    else closeDialog();
+  }
+
+  function keepEditing() {
+    setQuestion(null);
+  }
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -70,7 +121,7 @@ export function InstructionEditorDialog({
   }
 
   return (
-    <ModalBackdrop onClose={closeDialog}>
+    <ModalBackdrop onClose={question === null ? requestClose : keepEditing}>
       <form
         aria-labelledby={TITLE_ID}
         aria-modal="true"
@@ -88,7 +139,7 @@ export function InstructionEditorDialog({
           <button
             aria-label="Close"
             className="icon-button"
-            onClick={closeDialog}
+            onClick={requestClose}
             type="button"
           >
             <Icon name="close" />
@@ -157,29 +208,25 @@ export function InstructionEditorDialog({
           />
         </label>
 
-        <div className="modal-actions">
+        <div className="modal-actions" hidden={question !== null}>
           {instructionId !== null && (
             <button
               className="danger-button"
               disabled={!canDelete}
-              onClick={() =>
-                confirmingDelete
-                  ? remove(instructionId)
-                  : setConfirmingDelete(true)
-              }
+              onClick={() => setQuestion("delete")}
               title={
                 canDelete ? undefined : "Prompter needs at least one instruction"
               }
               type="button"
             >
               <Icon name="trash" size={16} />
-              <span>{confirmingDelete ? "Confirm delete" : "Delete"}</span>
+              <span>Delete</span>
             </button>
           )}
           <span />
           <button
             className="secondary-button"
-            onClick={closeDialog}
+            onClick={requestClose}
             type="button"
           >
             Cancel
@@ -188,6 +235,22 @@ export function InstructionEditorDialog({
             Save instruction
           </button>
         </div>
+        {question === "discard" && (
+          <Question
+            confirmLabel="Discard changes"
+            onConfirm={closeDialog}
+            onKeepEditing={keepEditing}
+            text="Discard your changes?"
+          />
+        )}
+        {question === "delete" && instructionId !== null && (
+          <Question
+            confirmLabel="Confirm delete"
+            onConfirm={() => remove(instructionId)}
+            onKeepEditing={keepEditing}
+            text={`Delete “${original.name}”? This cannot be undone.`}
+          />
+        )}
       </form>
     </ModalBackdrop>
   );

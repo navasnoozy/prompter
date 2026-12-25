@@ -24,6 +24,9 @@
 
 * { box-sizing: border-box; }
 
+/* Without this, any rule that sets `display` would show the element again. */
+[hidden] { display: none !important; }
+
 /* The app shell fills the window and never scrolls as a document. Host
    elements are measured with getBoundingClientRect, which is relative to the
    scroll position — a scrolled shell would report a position the native

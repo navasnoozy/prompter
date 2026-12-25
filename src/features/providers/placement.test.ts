@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useNoticeStore } from "../../shared/notices";
+import { publishNotice, useNoticeStore } from "../../shared/notices";
 import { initializeInstructionStore } from "../instructions/store";
 import { useCaptureStore } from "../quickCapture/store";
 import { providerGateway } from "./gateway";
@@ -248,6 +248,51 @@ describe("placement machine", () => {
     expect(isPlacing()).toBe(false);
   });
 
+  it("replaces its progress message when it is cancelled", async () => {
+    const placed = placePrompt(COMPOSITION);
+    await settleMicrotasks();
+    expect(currentNotice().kind).toBe("progress");
+
+    cancelCurrentPlacement();
+    await placed;
+
+    expect(currentNotice()).toMatchObject({
+      kind: "info",
+      message: "Placing the prompt in ChatGPT was interrupted",
+    });
+  });
+
+  it("does not hide an error when it is cancelled", async () => {
+    const placed = placePrompt(COMPOSITION);
+    await settleMicrotasks();
+
+    // A failed capture says what is wrong and opens Settings, which cancels.
+    publishNotice("error", "Quick Capture needs macOS permission.");
+    cancelCurrentPlacement();
+    await placed;
+
+    expect(currentNotice().message).toBe("Quick Capture needs macOS permission.");
+  });
+
+  it("sends nothing when it is cancelled before the pane is ready", async () => {
+    let paneIsReady = () => {};
+    registerEnsureProvider(
+      () => new Promise((resolve) => { paneIsReady = resolve; }),
+    );
+    const placed = placePrompt(COMPOSITION);
+    expect(isPlacing()).toBe(true);
+
+    cancelCurrentPlacement();
+    expect(isPlacing()).toBe(false);
+    paneIsReady();
+    await placed;
+
+    expect(providerGateway.placePrompt).not.toHaveBeenCalled();
+    expect(currentNotice().message).toBe(
+      "Placing the prompt in ChatGPT was interrupted",
+    );
+  });
+
   it("composes the current prompt from the instruction and capture stores", async () => {
     initializeInstructionStore(
       {
@@ -462,6 +507,50 @@ describe("starting a new chat before placing", () => {
 
     confirmFill();
     await placed;
+  });
+
+  it.each([
+    ["it is cancelled", cancelCurrentPlacement],
+    [
+      "the provider is switched",
+      () => useProviderStore.setState({ provider: "gemini" }),
+    ],
+  ])("places nothing when %s while the new page opens", async (_, stop) => {
+    useProviderStore.setState({ newChatMode: "url" });
+    const placed = placePrompt(COMPOSITION);
+    await settleMicrotasks();
+    expect(providerGateway.openNewChat).toHaveBeenCalled();
+    expect(currentNotice().kind).toBe("progress");
+
+    stop();
+    expect(isPlacing()).toBe(false);
+    expect(currentNotice().message).toBe(
+      "Placing the prompt in ChatGPT was interrupted",
+    );
+
+    await vi.advanceTimersByTimeAsync(25_000);
+    await placed;
+    expect(placementCalls()).toHaveLength(0);
+  });
+
+  it("leaves a newer placement alone when an older one ends", async () => {
+    useProviderStore.setState({ newChatMode: "url" });
+    const older = placePrompt(COMPOSITION);
+    await settleMicrotasks();
+
+    useProviderStore.setState({ newChatMode: "off" });
+    const newer = placePrompt({ ...COMPOSITION, text: "Newer text" });
+    await vi.advanceTimersByTimeAsync(1_600);
+    await older;
+
+    expect(placementCalls()).toHaveLength(1);
+    expect(placementCalls()[0][1].text).toBe("Newer text");
+    expect(isPlacing()).toBe(true);
+
+    confirmFill();
+    await newer;
+    expect(isPlacing()).toBe(false);
+    expect(currentNotice().kind).toBe("success");
   });
 
   it("still places the prompt when the reset command itself fails", async () => {

@@ -206,6 +206,7 @@
 .status-bar > * + * { margin-left: 8px; }
 .status-bar .status-dot { width: 6px; height: 6px; }
 .status-spacer { flex: 1; }
+.status-fact { white-space: nowrap; }
 
 @media (prefers-reduced-motion: reduce) {
   .browser-navigation-button {

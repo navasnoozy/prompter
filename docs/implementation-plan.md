@@ -479,10 +479,10 @@ solves, and run the checks before changing anything.
 | 2 | Done | 106 Rust tests on Linux, among them nine for the registry. Clippy for macOS. |
 | 3 | Done | 114 Rust tests on Linux, 191 frontend tests. The recovery table and a file from the release before are tested with real files. |
 | 4 | Done | 117 Rust tests on Linux. macOS CI passed for slices 1 to 4: 123 Rust tests, a real quit, the universal app and the DMG. |
-| 5 | Done | 118 Rust tests on Linux, 192 frontend tests. In Chromium, the built interface runs under the new policy without a violation, and a stricter policy as a control fails. Two clipboard tests need macOS and run in CI. |
-| 6 | Done | The script tells apart an app that works, ends, panics, crashes late, stays silent or is not hardened (tried with a stand-in). The real app: see CI. |
-| 7 | Done | 132 Rust tests on Linux, 251 frontend tests. The draft that was lost before survives a failed capture in Chromium. ESLint judges 36 trial imports correctly. Of 13 changes made on one side only, each failed a test or did not compile. The old parsers and the new schemas agree on 3,236 altered messages, except that unknown fields and fractions of a millisecond are now refused. |
-| 8 | Planned | |
+| 5 | Done | 118 Rust tests on Linux, 192 frontend tests. In Chromium, the built interface runs under the new policy without a violation, and a stricter policy as a control fails. The two clipboard tests passed on macOS in CI: every kind of content comes back, and a newer copy is not overwritten. |
+| 6 | Done | The script tells apart an app that works, ends, panics, crashes late, stays silent or is not hardened (tried with a stand-in). In CI, on a Mac, the packaged and signed app started, loaded its settings and opened a provider pane. |
+| 7 | Done | macOS CI passed for slices 5 to 7 (140 Rust tests, none skipped). 132 Rust tests on Linux, 251 frontend tests. The draft that was lost before survives a failed capture in Chromium. ESLint judges 36 trial imports correctly. Of 13 changes made on one side only, each failed a test or did not compile. The old parsers and the new schemas agree on 3,236 altered messages, except that unknown fields and fractions of a millisecond are now refused. |
+| 8 | Done | 278 frontend tests. 15 of the new ones fail on the old code, at least one for each fault, and the placement tests that existed pass unchanged. In Chromium, a real double click on Delete deletes nothing, and the question takes the place of the buttons without moving the dialog. |
 | 9 | Planned | |
 | 10 | Planned | |
 

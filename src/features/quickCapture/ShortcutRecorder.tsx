@@ -92,7 +92,12 @@ export function ShortcutRecorder() {
             setPreview(null);
             setHint(null);
           }}
-          onClick={() => {
+          // WebKit does not focus a clicked button, and pressing the mouse on
+          // one even takes the focus from where it is. Without the focus there
+          // is no blur, and the recorder would swallow whatever is typed next.
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={(event) => {
+            event.currentTarget.focus();
             setIsRecording((recording) => !recording);
             setPreview(null);
             setHint(null);

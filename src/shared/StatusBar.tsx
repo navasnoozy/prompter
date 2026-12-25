@@ -14,7 +14,7 @@ export function StatusBar() {
         {notice.message}
       </span>
       <span className="status-spacer" />
-      <span aria-label="Prompter does not require an API key">No API key</span>
+      <span className="status-fact">No API key needed</span>
     </footer>
   );
 }

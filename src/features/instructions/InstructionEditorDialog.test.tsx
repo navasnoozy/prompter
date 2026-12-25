@@ -41,6 +41,13 @@ function type(label: string, value: string): void {
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
 }
 
+function pressEscape(options: KeyboardEventInit = {}): void {
+  fireEvent.keyDown(document.activeElement ?? document.body, {
+    key: "Escape",
+    ...options,
+  });
+}
+
 function valueOf(label: string): string {
   return screen.getByLabelText<HTMLInputElement>(label).value;
 }
@@ -102,6 +109,64 @@ describe("InstructionEditorDialog", () => {
 
     expect(names()).toEqual(["Clearer"]);
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("does not delete on a double click", () => {
+    render(<Instructions />);
+    press("Edit Shorter");
+
+    const button = screen.getByRole("button", { name: "Delete" });
+    fireEvent.click(button);
+    fireEvent.click(button);
+
+    expect(names()).toEqual(["Clearer", "Shorter"]);
+    expect(screen.getByText(/Delete “Shorter”\?/)).toBeTruthy();
+  });
+
+  it("closes at once when there is nothing to lose", () => {
+    render(<Instructions />);
+    press("Edit Shorter");
+
+    pressEscape();
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it.each([
+    ["Escape", () => pressEscape()],
+    ["Close", () => press("Close")],
+    ["Cancel", () => press("Cancel")],
+  ])("asks before %s drops unsaved changes", (_, leave) => {
+    render(<Instructions />);
+    const opener = press("Edit Shorter");
+    type("Name", "Much shorter");
+
+    leave();
+    expect(document.activeElement?.textContent).toBe("Keep editing");
+    expect(screen.queryByRole("button", { name: "Save instruction" })).toBeNull();
+    press("Discard changes");
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(names()).toEqual(["Clearer", "Shorter"]);
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it("returns to the text that was being edited", () => {
+    render(<Instructions />);
+    press("Edit Shorter");
+    const field = screen.getByLabelText("Instruction before text");
+    field.focus();
+    type("Instruction before text", "Half a sentence");
+
+    pressEscape();
+    // Holding the key down must not answer the question that it raised.
+    pressEscape({ repeat: true });
+    expect(screen.getByText("Discard your changes?")).toBeTruthy();
+
+    pressEscape();
+    expect(screen.queryByText("Discard your changes?")).toBeNull();
+    expect(document.activeElement).toBe(field);
+    expect(valueOf("Instruction before text")).toBe("Half a sentence");
   });
 
   it("reports whitespace-only required fields and stays open", () => {

@@ -1,4 +1,4 @@
-import { publishNotice } from "../../shared/notices";
+import { publishNotice, useNoticeStore } from "../../shared/notices";
 import { createId } from "../../shared/ids";
 import { useCaptureStore } from "../quickCapture/store";
 import { selectedInstructionOf, useInstructionStore } from "../instructions/store";
@@ -38,24 +38,25 @@ type PlacementOutcome =
   | { kind: "error"; code: ProviderErrorCode; message: string }
   | { kind: "cancelled" };
 
-type PendingRequest = {
+type Placement = {
   provider: Provider;
-  requestId: string;
-  timeout?: ReturnType<typeof setTimeout>;
-  settle: (outcome: PlacementOutcome) => void;
+  /** Set while the page works on the prompt and still owes an answer. */
+  request: {
+    id: string;
+    settle: (outcome: PlacementOutcome) => void;
+  } | null;
 };
 
-// Module-level request machine: exactly one placement can be in flight, and
-// bridge events must match its provider and request id to have any effect.
-let pending: PendingRequest | null = null;
+/**
+ * The placement in progress, from the button press to the final message. There
+ * is only ever one, and ending it is a single assignment, whichever step it has
+ * reached. Its chain keeps unwinding through its own awaits, so each step checks
+ * that it is still the current one before it starts native work or touches
+ * shared UI state.
+ */
+let current: Placement | null = null;
 let ensureProvider: (() => Promise<void>) | null = null;
 let bridgeBindingGeneration = 0;
-/**
- * Bumped by every placement request. A chain that has been superseded keeps
- * unwinding through its own awaits, so each step re-checks that it still owns
- * the machine before starting native work or touching shared UI state.
- */
-let placementGeneration = 0;
 
 export function registerEnsureProvider(
   ensure: (() => Promise<void>) | null,
@@ -67,27 +68,40 @@ function setPlacing(isPlacing: boolean): void {
   useProviderStore.setState({ isPlacing });
 }
 
-function resolvePending(
-  requestId: string | undefined,
-  outcome: PlacementOutcome,
-): boolean {
-  if (!pending || (requestId && pending.requestId !== requestId)) return false;
-
-  const { settle } = pending;
-  if (pending.timeout !== undefined) clearTimeout(pending.timeout);
-  pending = null;
-  settle(outcome);
-  return true;
+function endCurrentPlacement(): Placement | null {
+  const placement = current;
+  current = null;
+  placement?.request?.settle({ kind: "cancelled" });
+  return placement;
 }
 
-function clearPending(requestId?: string): boolean {
-  const resolved = resolvePending(requestId, { kind: "cancelled" });
-  if (resolved) setPlacing(false);
-  return resolved;
-}
-
+/**
+ * Ends the placement in progress. The message does not say whether the prompt
+ * arrived, because a request the page already has cannot be taken back.
+ */
 export function cancelCurrentPlacement(): void {
-  clearPending();
+  const placement = endCurrentPlacement();
+  if (!placement) return;
+
+  setPlacing(false);
+  // An error stays, since it may be the reason a dialog opened and cancelled.
+  if (useNoticeStore.getState().notice.kind !== "error") {
+    publishNotice(
+      "info",
+      `Placing the prompt in ${getProviderLabel(placement.provider)} was interrupted`,
+    );
+  }
+}
+
+/** Hands an answer to the request it belongs to. Any other is out of date. */
+function answerRequest(
+  provider: Provider,
+  requestId: string,
+  outcome: PlacementOutcome,
+): void {
+  if (current?.provider === provider && current.request?.id === requestId) {
+    current.request.settle(outcome);
+  }
 }
 
 export function placementErrorMessage(error: unknown): string {
@@ -134,20 +148,21 @@ function waitForNavigationIdle(provider: Provider): Promise<void> {
 }
 
 /**
- * Runs one placement and resolves once the page has answered. Every attempt
- * gets its own request id, so a late signal from an abandoned attempt can never
- * be mistaken for the answer to the current one.
+ * Asks the page once and resolves with its answer. Every request gets its own
+ * id, so a late signal from an abandoned one can never be mistaken for the
+ * answer to the current one.
  */
-async function runPlacement(
-  provider: Provider,
+async function runRequest(
+  placement: Placement,
   composition: PromptComposition,
   reset: { matcher: NewChatMatcher | undefined } | null,
 ): Promise<PlacementOutcome> {
+  const { provider } = placement;
   const requestId = createId();
   const answer = new Promise<PlacementOutcome>((resolve) => {
     const timeout = setTimeout(
       () => {
-        resolvePending(requestId, {
+        answerRequest(provider, requestId, {
           kind: "error",
           code: "internal",
           message: `${getProviderLabel(provider)} did not confirm the prompt was placed. Try again.`,
@@ -155,7 +170,14 @@ async function runPlacement(
       },
       reset ? RESET_REQUEST_TIMEOUT_MS : REQUEST_TIMEOUT_MS,
     );
-    pending = { provider, requestId, timeout, settle: resolve };
+    placement.request = {
+      id: requestId,
+      settle: (outcome) => {
+        clearTimeout(timeout);
+        placement.request = null;
+        resolve(outcome);
+      },
+    };
   });
 
   try {
@@ -166,10 +188,9 @@ async function runPlacement(
       reset ? { ...(reset.matcher ? { matcher: reset.matcher } : {}) } : undefined,
     );
   } catch (error) {
-    const normalized = normalizeProviderError(error);
-    resolvePending(requestId, {
+    answerRequest(provider, requestId, {
       kind: "error",
-      code: normalized.code,
+      code: normalizeProviderError(error).code,
       message: placementErrorMessage(error),
     });
   }
@@ -227,11 +248,9 @@ export async function placePrompt(
     return;
   }
 
-  clearPending();
-  const generation = ++placementGeneration;
-  const isActive = () =>
-    placementGeneration === generation &&
-    useProviderStore.getState().provider === provider;
+  endCurrentPlacement();
+  const placement: Placement = { provider, request: null };
+  current = placement;
   setPlacing(true);
 
   try {
@@ -239,14 +258,19 @@ export async function placePrompt(
       throw new Error("The embedded browser area is not ready yet.");
     }
     await ensureProvider();
-    if (!isActive()) return;
+    if (current !== placement) return;
 
-    await runPlacementPlan(provider, composition, isActive);
+    await runPlacementPlan(placement, composition);
   } catch (error) {
-    if (isActive()) publishNotice("error", placementErrorMessage(error));
+    if (current === placement) {
+      publishNotice("error", placementErrorMessage(error));
+    }
   } finally {
-    // A superseded chain must not clear the spinner the newer one just raised.
-    if (placementGeneration === generation) setPlacing(false);
+    // One that was replaced must not clear the spinner of the newer one.
+    if (current === placement) {
+      current = null;
+      setPlacing(false);
+    }
   }
 }
 
@@ -258,10 +282,10 @@ export async function placePrompt(
  * both.
  */
 async function runPlacementPlan(
-  provider: Provider,
+  placement: Placement,
   composition: PromptComposition,
-  isActive: () => boolean,
 ): Promise<void> {
+  const { provider } = placement;
   const label = getProviderLabel(provider);
   const { newChatMode, newChatOverrides } = useProviderStore.getState();
   const plan = resetPlanFor(newChatMode);
@@ -269,14 +293,15 @@ async function runPlacementPlan(
 
   if (plan === null) {
     publishNotice("progress", `Placing the prompt in ${label}…`);
-    report(await runPlacement(provider, composition, null), label);
+    const outcome = await runRequest(placement, composition, null);
+    if (current === placement) report(outcome, label);
     return;
   }
 
   if (plan.clickInPage) {
     publishNotice("progress", `Starting a new ${label} chat…`);
-    const outcome = await runPlacement(provider, composition, { matcher });
-    if (!isActive()) return;
+    const outcome = await runRequest(placement, composition, { matcher });
+    if (current !== placement) return;
     if (
       outcome.kind !== "error" ||
       outcome.code !== "new_chat_unavailable"
@@ -285,7 +310,7 @@ async function runPlacementPlan(
       return;
     }
     if (!plan.mayNavigate) {
-      await placeIntoCurrentChat(provider, composition, label, isActive);
+      await placeIntoCurrentChat(placement, composition, label);
       return;
     }
   }
@@ -296,41 +321,40 @@ async function runPlacementPlan(
       provider,
       newChatUrlFor(provider, newChatOverrides),
     );
-  } catch (error) {
-    if (!isActive()) return;
-    publishNotice("info", placementErrorMessage(error));
-    await placeIntoCurrentChat(provider, composition, label, isActive);
+  } catch {
+    if (current !== placement) return;
+    await placeIntoCurrentChat(placement, composition, label);
     return;
   }
+  if (current !== placement) return;
 
   await waitForNavigationIdle(provider);
-  if (!isActive()) return;
+  if (current !== placement) return;
 
   // The reset step is kept on this attempt too. A reloaded page normally
   // reports itself blank and the script returns immediately, but an address
   // that has quietly gone stale lands on an old conversation — and there the
   // in-page control is the only thing left that can still start a new one.
-  const outcome = await runPlacement(provider, composition, { matcher });
-  if (!isActive()) return;
+  const outcome = await runRequest(placement, composition, { matcher });
+  if (current !== placement) return;
   if (outcome.kind === "error" && outcome.code === "new_chat_unavailable") {
-    await placeIntoCurrentChat(provider, composition, label, isActive);
+    await placeIntoCurrentChat(placement, composition, label);
     return;
   }
   report(outcome, label);
 }
 
 async function placeIntoCurrentChat(
-  provider: Provider,
+  placement: Placement,
   composition: PromptComposition,
   label: string,
-  isActive: () => boolean,
 ): Promise<void> {
   publishNotice(
     "info",
     `Prompter could not start a new ${label} chat, so the prompt is going into the one that is open. You can set a New chat address in Settings.`,
   );
-  const outcome = await runPlacement(provider, composition, null);
-  if (isActive()) report(outcome, label);
+  const outcome = await runRequest(placement, composition, null);
+  if (current === placement) report(outcome, label);
 }
 
 function report(outcome: PlacementOutcome, label: string): void {
@@ -378,42 +402,24 @@ export function bindPlacementEvents(): () => void {
   useProviderStore.setState({ placementBridgeReady: false });
 
   const unlistenFilled = Promise.resolve().then(() =>
-    providerGateway.onPromptFilled((event) => {
-      if (
-        !pending ||
-        useProviderStore.getState().provider !== event.provider ||
-        pending.provider !== event.provider
-      ) {
-        return;
-      }
-      resolvePending(event.requestId, { kind: "filled" });
-    }),
+    providerGateway.onPromptFilled((event) =>
+      answerRequest(event.provider, event.requestId, { kind: "filled" }),
+    ),
   );
 
   const unlistenError = Promise.resolve().then(() =>
-    providerGateway.onProviderError((event) => {
-      if (
-        !pending ||
-        useProviderStore.getState().provider !== event.provider ||
-        pending.provider !== event.provider
-      ) {
-        return;
-      }
-      resolvePending(event.requestId, {
+    providerGateway.onProviderError((event) =>
+      answerRequest(event.provider, event.requestId, {
         kind: "error",
         code: event.code,
         message: event.message,
-      });
-    }),
+      }),
+    ),
   );
 
-  const unsubscribeProvider = useProviderStore.subscribe((state, previous) => {
-    if (
-      state.provider !== previous.provider &&
-      pending &&
-      pending.provider !== state.provider
-    ) {
-      clearPending();
+  const unsubscribeProvider = useProviderStore.subscribe((state) => {
+    if (current && current.provider !== state.provider) {
+      cancelCurrentPlacement();
     }
   });
 
@@ -464,7 +470,7 @@ export function bindPlacementEvents(): () => void {
       stopSubscriptions(results);
     });
     unsubscribeProvider();
-    clearPending();
+    cancelCurrentPlacement();
     if (bridgeBindingGeneration === bindingGeneration) {
       useProviderStore.setState({ placementBridgeReady: false });
     }

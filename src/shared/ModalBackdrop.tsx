@@ -1,31 +1,36 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useRef, type ReactNode } from "react";
+import { useFocusReturn } from "./useFocusReturn";
 
 const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), textarea, input, select, [tabindex]:not([tabindex="-1"])';
 
 type ModalBackdropProps = {
   children: ReactNode;
+  /** The user pressed Escape. */
   onClose: () => void;
 };
 
+/**
+ * Input methods for Japanese, Chinese and other languages use Escape to leave
+ * the text that is being composed. WebKit sends that key after it has ended the
+ * composition, so only the key code 229 still tells.
+ */
+function belongsToInputMethod(event: KeyboardEvent): boolean {
+  return event.isComposing || event.keyCode === 229;
+}
+
 export function ModalBackdrop({ children, onClose }: ModalBackdropProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  // Capture during render, before React commits a child's autoFocus. Reading
-  // this in an effect would record the dialog input instead of its opener.
-  const previouslyFocusedRef = useRef<HTMLElement | null>(
-    typeof document !== "undefined" && document.activeElement instanceof HTMLElement
-      ? document.activeElement
-      : null,
-  );
+  const handleEscape = useEffectEvent(onClose);
+  useFocusReturn();
 
   useEffect(() => {
     const container = containerRef.current;
-    const previouslyFocused = previouslyFocusedRef.current;
 
     const focusableElements = () =>
       Array.from(
         container?.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR) ?? [],
-      );
+      ).filter((element) => !element.closest("[hidden]"));
 
     // React applies autoFocus before effects run; only move focus into the
     // dialog when nothing inside it holds focus yet.
@@ -35,7 +40,8 @@ export function ModalBackdrop({ children, onClose }: ModalBackdropProps) {
 
     const handleKeydown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        onClose();
+        // A held key must not answer the question that its first press raised.
+        if (!event.repeat && !belongsToInputMethod(event)) handleEscape();
         return;
       }
       if (event.key !== "Tab") return;
@@ -61,11 +67,8 @@ export function ModalBackdrop({ children, onClose }: ModalBackdropProps) {
     };
 
     window.addEventListener("keydown", handleKeydown);
-    return () => {
-      window.removeEventListener("keydown", handleKeydown);
-      if (previouslyFocused?.isConnected) previouslyFocused.focus();
-    };
-  }, [onClose]);
+    return () => window.removeEventListener("keydown", handleKeydown);
+  }, []);
 
   return (
     <div className="modal-backdrop" ref={containerRef} role="presentation">

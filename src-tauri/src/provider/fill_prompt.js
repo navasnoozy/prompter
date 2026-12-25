@@ -127,6 +127,9 @@
       .slice(0, MAX_NAME_LENGTH)
       .toLowerCase();
 
+  // In lower case, as `localName` gives it for HTML and SVG elements alike.
+  const UNREAD_ELEMENTS = ["kbd", "script", "style", "svg"];
+
   // Text as a person reads it: keyboard hints, icons, and screen-reader-only
   // decoration are skipped so ChatGPT's "New chat ⇧⌘O" row reduces to the
   // name the user would have pointed at.
@@ -139,7 +142,7 @@
         return;
       }
       if (node.nodeType !== 1) return;
-      if (node.tagName === "KBD") return;
+      if (UNREAD_ELEMENTS.includes(node.localName)) return;
       if (node.getAttribute("aria-hidden") === "true") return;
       for (let index = 0; index < node.childNodes.length; index += 1) {
         walk(node.childNodes[index]);

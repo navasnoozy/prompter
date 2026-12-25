@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { parseNewChatElement } from "./newChat";
 
 const FILL_PROMPT_SOURCE = readFileSync(
   join(
@@ -12,6 +13,13 @@ const FILL_PROMPT_SOURCE = readFileSync(
   "utf8",
 );
 
+type NewChatInput = {
+  selectors: string[];
+  labels: string[];
+  freshPaths: string[];
+  matcher?: { label?: string };
+};
+
 type FillInput = {
   provider: string;
   requestId: string;
@@ -19,6 +27,7 @@ type FillInput = {
   selectors: string[];
   expectedHost: string;
   prompt: string;
+  newChat?: NewChatInput;
 };
 
 function createFill() {
@@ -32,6 +41,7 @@ function createFill() {
       href: "",
       protocol: "https:",
       hostname: "chatgpt.com",
+      pathname: "/",
       port: "",
     },
     getSelection: () => window.getSelection(),
@@ -40,6 +50,7 @@ function createFill() {
       href: string;
       protocol: string;
       hostname: string;
+      pathname: string;
       port: string;
     };
     getSelection: () => Selection | null;
@@ -317,5 +328,91 @@ describe("fill_prompt script", () => {
     await pending;
 
     expect(fakeWindow.location.href).toBe("");
+  });
+
+  describe("starting a new chat first", () => {
+    const NEW_CHAT: NewChatInput = {
+      selectors: ["[data-testid='create-new-chat-button']"],
+      labels: ["new chat"],
+      freshPaths: ["/"],
+    };
+
+    /** A page that shows an earlier conversation next to the given sidebar. */
+    async function placeNextTo(sidebar: string, newChat = NEW_CHAT) {
+      document.body.innerHTML = `<nav>${sidebar}</nav><textarea></textarea>`;
+      const { fill, fakeWindow } = createFill();
+      fakeWindow.location.pathname = "/c/earlier";
+      const pressed: string[] = [];
+      document.querySelector("nav")?.addEventListener("click", (event) => {
+        const control = (event.target as Element).closest("a, button");
+        pressed.push(control?.id ?? "");
+        if (control?.id === "new") fakeWindow.location.pathname = "/";
+      });
+
+      await fill(fillInput({ newChat }));
+
+      const answer = new URL(fakeWindow.location.href);
+      return {
+        pressed,
+        event: answer.host,
+        code: answer.searchParams.get("code"),
+        text: document.querySelector("textarea")?.value,
+      };
+    }
+
+    it("presses the page's control and fills the new conversation", async () => {
+      const result = await placeNextTo(`
+        <a id="old" href="/c/other">Some other chat</a>
+        <a id="new" href="/" data-testid="create-new-chat-button">New chat</a>`);
+
+      expect(result).toMatchObject({
+        pressed: ["new"],
+        event: "filled",
+        text: "Prompt",
+      });
+    });
+
+    it("never reopens an old conversation that is only called New chat", async () => {
+      const result = await placeNextTo(
+        `<a id="old" href="/c/other" data-discover="true">New chat</a>`,
+      );
+
+      expect(result).toMatchObject({
+        pressed: [],
+        event: "error",
+        code: "new_chat_unavailable",
+        text: "",
+      });
+    });
+
+    it("reads a name without the icon's title and the keyboard hint", async () => {
+      const control = `
+        <button id="new" data-testid="create-new-chat-button">
+          <svg><title>Pencil</title></svg>Neuer Chat<kbd>⇧⌘O</kbd>
+        </button>`;
+      const pasted = parseNewChatElement(control);
+      if (!pasted.ok) throw new Error(pasted.message);
+      expect(pasted.matcher.label).toBe("Neuer Chat");
+
+      const result = await placeNextTo(control, {
+        ...NEW_CHAT,
+        matcher: { label: pasted.matcher.label },
+      });
+
+      expect(result).toMatchObject({ pressed: ["new"], event: "filled" });
+    });
+
+    it("presses nothing when the page is already blank", async () => {
+      document.body.innerHTML =
+        '<button id="new">New chat</button><textarea></textarea>';
+      const pressed = vi.fn();
+      document.getElementById("new")?.addEventListener("click", pressed);
+      const { fill, fakeWindow } = createFill();
+
+      await fill(fillInput({ newChat: NEW_CHAT }));
+
+      expect(pressed).not.toHaveBeenCalled();
+      expect(fakeWindow.location.href).toContain("prompter://filled");
+    });
   });
 });

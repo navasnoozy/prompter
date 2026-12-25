@@ -21,6 +21,7 @@
 .preset-modal input:focus, .preset-modal textarea:focus { border-color: #b3a0ef; }
 .modal-actions { display: grid; grid-template-columns: auto 1fr auto auto; gap: 8px; margin-top: 20px; padding-top: 17px; border-top: 1px solid #eeeaf2; }
 .modal-actions button { min-height: 38px; padding: 0 13px; border-radius: 9px; cursor: pointer; font-size: 11px; font-weight: 700; }
+.modal-actions p { grid-column: span 2; align-self: center; margin: 0; color: #575160; font-size: 12px; line-height: 1.45; word-break: break-word; }
 .danger-button { display: flex; align-items: center; color: #a83b52; border: 1px solid #b96879; background: #fff6f8; }
 .danger-button > * + * { margin-left: 6px; }
 .secondary-button { color: #5f5966; border: 1px solid #908a96; background: #fff; }
