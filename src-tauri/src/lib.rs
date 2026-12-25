@@ -92,6 +92,7 @@ pub fn run() {
             let autostart_available = app_lifecycle::install_autostart_plugin(app.handle());
             app_lifecycle::initialize(app.handle(), autostart_available);
             app_lifecycle::install_tray(app.handle());
+            app_lifecycle::install_quit_guard(app.handle());
             quick_capture::initialize(app.handle());
             Ok(())
         })
@@ -115,8 +116,9 @@ pub fn run() {
         }
         // `Exit` rather than `ExitRequested`: quitting from the tray calls
         // `AppHandle::exit(0)`, which raises `ExitRequested { code: Some(0) }`
-        // and so never reached the arm above. Every termination path that runs
-        // the event loop's teardown reaches this one.
+        // and so never reached the arm above, and a quit that macOS starts does
+        // not raise it at all. Every termination path that runs the event
+        // loop's teardown reaches this one.
         tauri::RunEvent::Exit => app_lifecycle::persist_window_geometry(app),
         _ => {}
     });

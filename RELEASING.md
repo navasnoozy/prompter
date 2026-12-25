@@ -14,7 +14,7 @@ Prompter is not ready for public distribution merely because `tauri build` succe
 1. Install Node 22.23.1 with npm 10.9.8 and Rust 1.88.0 as pinned by `.nvmrc`, `packageManager`, and `rust-toolchain.toml`; then run `npm ci` and `npm run check`.
 2. Run `npm audit --audit-level=low` and a current RustSec `cargo audit --file src-tauri/Cargo.lock`. Resolve vulnerabilities and document the target relevance and disposition of every informational or unmaintained warning.
 3. On clean macOS user profiles, authenticate to both providers and verify sign-in, sign-out, navigation blocking, prompt placement without submission, selector failure handling, and WebView relaunch. Google can reject OAuth in embedded WebViews, so this is a mandatory gate rather than an automated assumption.
-4. Exercise direct Accessibility selection and clipboard fallback with plain text, rich text, images, files, multiple pasteboard items, large data, a simultaneous external copy, permission denial/revocation, provider switching, red-close, and Command-Q during capture.
+4. Exercise direct Accessibility selection and clipboard fallback with plain text, rich text, images, files, multiple pasteboard items, large data, a simultaneous external copy, permission denial/revocation, provider switching, red-close, and each of Command-Q, Dock Quit, menu-bar Quit, and logout during capture.
 5. Verify VoiceOver, keyboard-only navigation, reduced motion, light/dark appearance, and the oldest supported macOS/WebKit release on real hardware or a VM.
 
 ## Universal signed build

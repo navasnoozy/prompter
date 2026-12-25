@@ -115,8 +115,8 @@ A provider page is a remote website inside the app, so treat everything it sends
 - Check `CFGetTypeID` before treating a value as a string. The other app decides what it returns.
 - Check every returned code, and keep `AX_ERROR_API_DISABLED` (permission missing) separate from
   "no value". Only the first is something the user can fix.
-- A frozen app blocks the call, and Prompter sets no time limit of its own today. The tray's Quit
-  waits for a running capture, so every call you add can also delay quitting.
+- A frozen app blocks the call, and Prompter sets no time limit of its own today. Quitting waits for
+  a running capture, so every call you add can also delay it.
 
 **Clipboard**
 - Keep the order in `capture_selection`: snapshot, check the target, copy, wait for the change,
@@ -140,11 +140,16 @@ A provider page is a remote website inside the app, so treat everything it sends
 
 - The main window is created once. Closing it hides the app, so code that expects a new window or a
   fresh page load on reopen never runs.
-- ⌘Q and Quit in the Dock do not raise `RunEvent::ExitRequested` **(version)**. The menu item sends
-  `terminate:` to AppKit, tao has no `applicationShouldTerminate:`, and Tauri only learns of it at
-  `RunEvent::Exit`, when it is too late to wait. The event comes from destroying the last window or
-  from `AppHandle::exit(code)`, which the tray's Quit calls after its own check. Put work that must
-  always run in `RunEvent::Exit`, and do not count on `ExitRequested` to delay a quit.
+- ⌘Q, Quit in the Dock and a logout do not raise `RunEvent::ExitRequested` **(version)**. They send
+  `terminate:` to AppKit, and tao has no `applicationShouldTerminate:`, so Tauri only learns of them
+  at `RunEvent::Exit`. `platform/system_quit.rs` adds that method. Anything that must delay a quit
+  belongs in `quick_capture::defer_exit_if_capturing`, which it and the tray's Quit both ask.
+- Put work that must always run in `RunEvent::Exit`, but do not wait there for another thread. The
+  main thread is blocked by then, and a capture can need it.
+- Never call `terminate:` from a Tauri callback. tao holds a lock while the callback runs and takes
+  it again to shut down, so the app hangs **(version)**. Use `AppHandle::exit`.
+- `src-tauri/tests/system_quit.rs` quits a real app the way the Dock does. It has its own `main`
+  because AppKit needs the main thread, which the normal test harness does not give a test.
 - Do not add `tauri-plugin-window-state`. It saves positions that are wrong when displays have
   different scales; `app_lifecycle/window_geometry.rs` explains why and replaces it.
 
