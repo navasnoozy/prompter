@@ -11,11 +11,17 @@ import { SettingsDialog } from "../features/settings/SettingsDialog";
 import { useDialogStore } from "../shared/dialog";
 import { StatusBar } from "../shared/StatusBar";
 import { Sidebar } from "./Sidebar";
+import { StartProblems } from "./StartProblems";
 import { useAppShortcuts } from "./useAppShortcuts";
 
+type AppProps = {
+  startProblems: string[];
+};
+
 // Composition root: binds native events to stores and lays out the shell.
-// All state lives in feature stores; no data flows through props here.
-function App() {
+// All state lives in feature stores. Only what went wrong before the first
+// render comes in as a prop.
+function App({ startProblems }: AppProps) {
   useAppLifecycle();
   useQuickCapture();
   usePromptPlacement();
@@ -32,6 +38,7 @@ function App() {
       <main className="workspace">
         <ProviderBrowser hostRef={hostRef} />
         <PromptDock />
+        <StartProblems problems={startProblems} />
         <StatusBar />
       </main>
 

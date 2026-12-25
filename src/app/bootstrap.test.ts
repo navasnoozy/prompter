@@ -3,7 +3,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useInstructionStore } from "../features/instructions/store";
 import { useProviderStore } from "../features/providers/store";
 import { useSettingsStore } from "../features/settings/store";
-import { useNoticeStore } from "../shared/notices";
 import { bootstrapStores } from "./bootstrap";
 
 type NativeSettings = {
@@ -55,12 +54,12 @@ const CUSTOM_PRESETS = {
 };
 
 async function boot() {
-  await bootstrapStores();
+  const problems = await bootstrapStores();
   return {
+    problems,
     library: useInstructionStore.getState().library,
     theme: useSettingsStore.getState().theme,
     provider: useProviderStore.getState().provider,
-    notice: useNoticeStore.getState().notice,
   };
 }
 
@@ -69,19 +68,16 @@ describe("bootstrap", () => {
     native.entries = {};
     native.recovery = null;
     native.failLoad = false;
-    useNoticeStore.setState({
-      notice: { id: 0, kind: "info", message: "Ready" },
-    });
   });
 
   it("falls back to defaults when nothing is persisted", async () => {
-    const { library, provider, theme, notice } = await boot();
+    const { library, provider, theme, problems } = await boot();
 
     expect(library.instructions[0].id).toBe("clearer");
     expect(library.selectedId).toBe("clearer");
     expect(provider).toBe("chatgpt");
     expect(theme).toBe("system");
-    expect(notice.message).toBe("Ready");
+    expect(problems).toEqual([]);
   });
 
   it("loads durable settings when present", async () => {
@@ -92,24 +88,25 @@ describe("bootstrap", () => {
       provider: "gemini",
     };
 
-    const { library, provider, theme, notice } = await boot();
+    const { library, provider, theme, problems } = await boot();
 
     expect(library.instructions).toEqual(CUSTOM_PRESETS.instructions);
     expect(library.selectedId).toBe("second");
     expect(theme).toBe("dark");
     expect(provider).toBe("gemini");
-    expect(notice.message).toBe("Ready");
+    expect(problems).toEqual([]);
   });
 
   it("surfaces durable load failures gracefully", async () => {
     native.failLoad = true;
 
-    const { library, provider, notice } = await boot();
+    const { library, provider, problems } = await boot();
 
     expect(library.instructions[0].id).toBe("clearer");
     expect(provider).toBe("chatgpt");
-    expect(notice.kind).toBe("error");
-    expect(notice.message).toContain("could not load saved settings");
+    expect(problems).toEqual([
+      expect.stringContaining("could not load saved settings"),
+    ]);
   });
 
   it.each(["nonexistent-id", 42, null])(
@@ -135,19 +132,17 @@ describe("bootstrap", () => {
       keptAs: ["settings.damaged-1.json"],
       restoredFrom: "backup",
     };
-    expect((await boot()).notice).toMatchObject({
-      kind: "error",
-      message:
-        "Your settings file was damaged. Prompter restored the last backup and kept the damaged file as settings.damaged-1.json.",
-    });
+    expect((await boot()).problems).toEqual([
+      "Your settings file was damaged. Prompter restored the last backup and kept the damaged file as settings.damaged-1.json.",
+    ]);
 
     native.recovery = {
       keptAs: ["settings.damaged-1.json", "settings.damaged-2.json"],
       restoredFrom: "defaults",
     };
-    expect((await boot()).notice.message).toBe(
+    expect((await boot()).problems).toEqual([
       "Your settings file was damaged. Prompter started with default settings and kept the damaged files as settings.damaged-1.json and settings.damaged-2.json.",
-    );
+    ]);
   });
 
   it("says when instructions could not be read, and keeps them for the next save", async () => {
@@ -158,13 +153,13 @@ describe("bootstrap", () => {
       restoredFrom: "backup",
     };
 
-    const { library, notice } = await boot();
+    const { library, problems } = await boot();
 
     expect(library.instructions[0].id).toBe("clearer");
     expect(useInstructionStore.getState().unreadable).toEqual([presets]);
-    expect(notice.message).toContain("settings.damaged-1.json");
-    expect(notice.message).toContain(
-      "could not read all of your saved instructions",
-    );
+    expect(problems).toEqual([
+      expect.stringContaining("settings.damaged-1.json"),
+      expect.stringContaining("could not read all of your saved instructions"),
+    ]);
   });
 });

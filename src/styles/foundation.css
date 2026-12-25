@@ -167,6 +167,23 @@ h2, p { margin-top: 0; }
   cursor: pointer;
 }
 
+.start-problems {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  margin-top: 10px;
+  padding: 8px 8px 8px 14px;
+  border: 1px solid var(--error-border);
+  border-radius: 12px;
+  color: var(--error-text);
+  background: var(--error-surface);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.start-problems p { margin: 0; overflow-wrap: break-word; }
+.start-problems p + p { margin-top: 4px; }
+
 .icon-button {
   width: 36px;
   height: 36px;

@@ -8,11 +8,11 @@ const root = ReactDOM.createRoot(
   document.getElementById("root") as HTMLElement,
 );
 
-function renderApplication() {
+function renderApplication(startProblems: string[]) {
   root.render(
     <React.StrictMode>
       <ErrorBoundary>
-        <App />
+        <App startProblems={startProblems} />
       </ErrorBoundary>
     </React.StrictMode>,
   );
@@ -28,8 +28,7 @@ async function start(): Promise<void> {
     </div>,
   );
 
-  await bootstrapStores();
-  renderApplication();
+  renderApplication(await bootstrapStores());
 }
 
 void start().catch(() => {

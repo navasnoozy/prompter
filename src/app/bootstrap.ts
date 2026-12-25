@@ -7,7 +7,6 @@ import {
 } from "../features/providers/newChat";
 import { initializeProviderStore } from "../features/providers/store";
 import { initializeSettingsStore } from "../features/settings/store";
-import { publishNotice } from "../shared/notices";
 import {
   settingsGateway,
   type SettingsDocument,
@@ -23,8 +22,11 @@ function describeRecovery({ keptAs, restoredFrom }: SettingsRecovery): string {
   return `Your settings file was damaged. ${outcome} and kept the damaged ${files} as ${keptAs.join(" and ")}.`;
 }
 
-/** Fills the stores with the saved settings, before the first render. */
-export async function bootstrapStores(): Promise<void> {
+/**
+ * Fills the stores with the saved settings, before the first render. Returns
+ * what the user should know about settings that could not be read.
+ */
+export async function bootstrapStores(): Promise<string[]> {
   const problems: string[] = [];
   let entries: SettingsDocument = {};
   try {
@@ -51,5 +53,5 @@ export async function bootstrapStores(): Promise<void> {
     decodeStoredNewChatMode(entries.newChatMode),
     decodeStoredNewChatOverrides(entries.newChatOverrides),
   );
-  if (problems.length > 0) publishNotice("error", problems.join(" "));
+  return problems;
 }
