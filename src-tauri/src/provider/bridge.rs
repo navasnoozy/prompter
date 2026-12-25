@@ -13,6 +13,8 @@ use crate::MAIN_WINDOW_LABEL;
 
 pub(super) const MAX_REQUEST_ID_LENGTH: usize = 128;
 const MAX_BRIDGE_MESSAGE_LENGTH: usize = 600;
+const PROMPT_FILLED_EVENT: &str = "prompter://prompt-filled";
+const PROVIDER_ERROR_EVENT: &str = "prompter://provider-error";
 
 /// Request identifiers correlate fill requests with `prompter://` responses
 /// navigated by the provider page; they must stay URL- and log-safe.
@@ -132,7 +134,7 @@ pub(super) fn handle_provider_bridge_url(app: &AppHandle, expected_provider: Pro
     let result = match event.kind {
         BridgeEventKind::Filled => app.emit_to(
             MAIN_WINDOW_LABEL,
-            "prompter://prompt-filled",
+            PROMPT_FILLED_EVENT,
             ProviderFilledPayload {
                 version: PROVIDER_CONTRACT_VERSION,
                 provider: event.provider,
@@ -141,7 +143,7 @@ pub(super) fn handle_provider_bridge_url(app: &AppHandle, expected_provider: Pro
         ),
         BridgeEventKind::Error { code, message } => app.emit_to(
             MAIN_WINDOW_LABEL,
-            "prompter://provider-error",
+            PROVIDER_ERROR_EVENT,
             ProviderErrorPayload {
                 version: PROVIDER_CONTRACT_VERSION,
                 provider: event.provider,
@@ -162,8 +164,30 @@ pub(super) fn handle_provider_bridge_url(app: &AppHandle, expected_provider: Pro
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_bridge_event, BridgeEvent, BridgeEventKind, Provider};
-    use tauri::Url;
+    use super::*;
+    use crate::contract;
+
+    #[test]
+    fn the_result_of_a_placement_reaches_the_frontend_as_agreed() {
+        assert_eq!(
+            serde_json::json!(ProviderFilledPayload {
+                version: PROVIDER_CONTRACT_VERSION,
+                provider: Provider::Chatgpt,
+                request_id: "request-1".into(),
+            }),
+            contract::entry("events", PROMPT_FILLED_EVENT)
+        );
+        assert_eq!(
+            serde_json::json!(ProviderErrorPayload {
+                version: PROVIDER_CONTRACT_VERSION,
+                provider: Provider::Gemini,
+                request_id: "request-2".into(),
+                code: ProviderErrorCode::EditorNotFound,
+                message: "A message for the user.".into(),
+            }),
+            contract::entry("events", PROVIDER_ERROR_EVENT)
+        );
+    }
 
     #[test]
     fn bridge_validation_checks_provider_request_and_event() {
@@ -191,8 +215,6 @@ mod tests {
 
     #[test]
     fn request_id_validation_rejects_empty_oversized_and_control_ids() {
-        use super::{is_valid_request_id, MAX_REQUEST_ID_LENGTH};
-
         assert!(is_valid_request_id("request-1"));
         assert!(!is_valid_request_id(""));
         assert!(!is_valid_request_id(&"x".repeat(MAX_REQUEST_ID_LENGTH + 1)));
@@ -208,7 +230,7 @@ mod tests {
         assert!(matches!(
             parse_bridge_event(&valid, Provider::Chatgpt).unwrap().kind,
             BridgeEventKind::Error {
-                code: super::ProviderErrorCode::EditorNotFound,
+                code: ProviderErrorCode::EditorNotFound,
                 ..
             }
         ));

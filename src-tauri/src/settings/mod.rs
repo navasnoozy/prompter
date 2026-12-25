@@ -295,6 +295,7 @@ mod tests {
     use serde_json::json;
 
     use super::{test_folder::TestFolder, *};
+    use crate::contract;
 
     fn entries(value: Value) -> Document {
         serde_json::from_value(value).expect("the test entries should be an object")
@@ -314,21 +315,12 @@ mod tests {
     }
 
     #[test]
-    fn settings_key_allowlist_is_exact() {
-        // Spelled out rather than derived, so widening the webview's write
-        // surface is a deliberate edit here and not a side effect elsewhere.
-        // The frontend mirror of this list lives in `SETTINGS_KEYS`.
+    fn a_page_may_change_only_the_agreed_keys() {
+        // The list is spelled out in the contract, so nobody widens what the
+        // page can write by accident.
         assert_eq!(
-            ALLOWED_KEYS,
-            [
-                "presets",
-                "unreadablePresets",
-                "selectedInstructionId",
-                "theme",
-                "provider",
-                "newChatMode",
-                "newChatOverrides",
-            ]
+            json!(ALLOWED_KEYS),
+            contract::entry("values", "settingsKey")
         );
         for key in BACKEND_KEYS {
             assert!(
@@ -336,6 +328,18 @@ mod tests {
                 "{key} must stay out of the frontend allowlist"
             );
         }
+    }
+
+    #[test]
+    fn loaded_settings_reach_the_frontend_as_agreed() {
+        let folder = TestFolder::new();
+        file::write(&folder.settings(), &entries(json!({"provider": "gemini"}))).unwrap();
+        let mut undamaged = contract::entry("replies", "settings");
+        undamaged["recovery"] = Value::Null;
+
+        let response = SettingsState::default().load(&folder.settings()).unwrap();
+
+        assert_eq!(json!(response), undamaged);
     }
 
     #[test]

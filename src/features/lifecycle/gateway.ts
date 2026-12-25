@@ -1,9 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
-  parseAppLifecycleError,
-  parseAppLifecycleStatus,
-  parseMainWindowVisibility,
+  AppLifecycleErrorSchema,
+  AppLifecycleStatusSchema,
+  MainWindowVisibilitySchema,
   type AppLifecycleError,
   type AppLifecycleStatus,
 } from "./model";
@@ -25,7 +25,7 @@ export class AppLifecycleProtocolError extends Error {
 }
 
 function parseStatus(value: unknown): AppLifecycleStatus {
-  const status = parseAppLifecycleStatus(value);
+  const status = AppLifecycleStatusSchema.safeParse(value).data;
   if (!status) throw new AppLifecycleProtocolError("status");
   return status;
 }
@@ -34,7 +34,7 @@ export function normalizeAppLifecycleError(
   error: unknown,
 ): AppLifecycleError {
   return (
-    parseAppLifecycleError(error) ?? {
+    AppLifecycleErrorSchema.safeParse(error).data ?? {
       version: 1,
       code: "launch_at_login_unavailable",
       message: "Prompter could not update Launch at Login. Please try again.",
@@ -61,8 +61,8 @@ export const appLifecycleGateway = {
     return listen<unknown>(
       APP_LIFECYCLE_EVENTS.mainWindowVisibility,
       (event) => {
-        const payload = parseMainWindowVisibility(event.payload);
-        if (payload) handler(payload.visible);
+        const { data } = MainWindowVisibilitySchema.safeParse(event.payload);
+        if (data) handler(data.visible);
       },
     );
   },

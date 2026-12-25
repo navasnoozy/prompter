@@ -1,15 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { z } from "./zod";
 import { publishNotice } from "./notices";
-import {
-  SettingsLoadResponseSchema,
-  type SettingsRecoverySchema,
-} from "./schemas";
+import { z } from "./zod";
 
-/**
- * Mirrors `ALLOWED_KEYS` in `src-tauri/src/settings/mod.rs`. `save_settings` refuses
- * the whole update if it contains any other key, so the two lists move together.
- */
+/** `save_settings` refuses the whole update if it contains any other key. */
 export const SETTINGS_KEYS = {
   presets: "presets",
   unreadablePresets: "unreadablePresets",
@@ -22,11 +15,27 @@ export const SETTINGS_KEYS = {
 
 export type SettingsKey = (typeof SETTINGS_KEYS)[keyof typeof SETTINGS_KEYS];
 export type SettingsDocument = Partial<Record<SettingsKey, unknown>>;
+
+export const RestoredFromSchema = z.enum(["backup", "defaults"]);
+
+/** What the native side did because the settings file was damaged. */
+const SettingsRecoverySchema = z.strictObject({
+  /** The names the damaged files have now. */
+  keptAs: z.array(z.string().min(1)).min(1),
+  restoredFrom: RestoredFromSchema,
+});
+
 export type SettingsRecovery = z.infer<typeof SettingsRecoverySchema>;
+
+export const SettingsLoadResponseSchema = z.strictObject({
+  version: z.literal(2),
+  sessionId: z.int().min(1),
+  entries: z.record(z.string(), z.unknown()),
+  recovery: SettingsRecoverySchema.nullable(),
+});
 
 export type LoadedSettings = {
   entries: SettingsDocument;
-  /** What the native side did because the settings file was damaged. */
   recovery: SettingsRecovery | null;
 };
 

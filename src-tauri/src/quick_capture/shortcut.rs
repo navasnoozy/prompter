@@ -128,16 +128,25 @@ fn key_label(code: Code) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::contract;
 
     #[test]
     fn the_compiled_in_default_is_resolvable_and_guarded() {
-        let resolved = default_resolved();
-        assert!(has_guarding_modifier(resolved.shortcut.mods));
-        assert_eq!(resolved.display, "⇧ ⌘ P");
-        // The frontend mirrors these two strings to decide whether to offer
-        // "Use default", so changing either is a deliberate cross-boundary
-        // change rather than an implementation detail.
-        assert_eq!(resolved.accelerator, "shift+super+KeyP");
+        assert!(has_guarding_modifier(default_resolved().shortcut.mods));
+    }
+
+    /// While the user records a shortcut, the frontend renders it on its own.
+    /// Both sides have to write and show it the same way, or the text would
+    /// change as soon as it is saved.
+    #[test]
+    fn a_shortcut_reads_the_same_on_both_sides() {
+        for (accelerator, display) in contract::section("shortcuts") {
+            let resolved = resolve(&accelerator)
+                .unwrap_or_else(|rejection| panic!("{accelerator} was refused: {rejection:?}"));
+
+            assert_eq!(resolved.accelerator, accelerator);
+            assert_eq!(resolved.display, display, "{accelerator}");
+        }
     }
 
     #[test]
@@ -210,24 +219,5 @@ mod tests {
     fn modifier_glyphs_follow_the_macos_order_not_the_typed_order() {
         let resolved = resolve("Super+Shift+Alt+Control+KeyK").expect("should resolve");
         assert_eq!(resolved.display, "⌃ ⌥ ⇧ ⌘ K");
-    }
-
-    #[test]
-    fn named_keys_render_as_glyphs_and_unlisted_keys_keep_a_readable_name() {
-        let cases = [
-            ("Command+Space", "⌘ Space"),
-            ("Command+Enter", "⌘ ↩"),
-            ("Command+ArrowLeft", "⌘ ←"),
-            ("Command+Digit1", "⌘ 1"),
-            ("Command+Slash", "⌘ /"),
-            ("Command+F7", "⌘ F7"),
-            ("Command+Insert", "⌘ Insert"),
-        ];
-        for (accelerator, expected) in cases {
-            assert_eq!(
-                resolve(accelerator).expect("should resolve").display,
-                expected
-            );
-        }
     }
 }

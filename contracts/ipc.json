@@ -1,0 +1,274 @@
+{
+  "values": {
+    "command": [
+      "get_provider_navigation_state",
+      "control_provider_navigation",
+      "show_provider_webview",
+      "resize_provider_webview",
+      "set_provider_visibility",
+      "place_prompt",
+      "open_provider_new_chat",
+      "get_quick_capture_status",
+      "request_quick_capture_permission",
+      "open_quick_capture_settings",
+      "retry_quick_capture_registration",
+      "set_quick_capture_shortcut",
+      "reset_quick_capture_shortcut",
+      "read_clipboard_text",
+      "list_quick_capture_outcomes",
+      "acknowledge_quick_capture_outcomes",
+      "get_app_lifecycle_status",
+      "set_launch_at_login",
+      "load_settings",
+      "save_settings"
+    ],
+    "settingsKey": [
+      "presets",
+      "unreadablePresets",
+      "selectedInstructionId",
+      "theme",
+      "provider",
+      "newChatMode",
+      "newChatOverrides"
+    ],
+    "settingsRestoredFrom": ["backup", "defaults"],
+    "appShortcutAction": ["place_prompt", "select_chatgpt", "select_gemini"],
+    "launchAtLogin": ["enabled", "disabled", "unavailable"],
+    "provider": ["chatgpt", "gemini"],
+    "providerNavigationAction": ["back", "forward", "reload", "stop"],
+    "providerErrorCode": [
+      "window_missing",
+      "webview_missing",
+      "webview_operation_failed",
+      "invalid_bounds",
+      "invalid_request",
+      "navigation_blocked",
+      "wrong_host",
+      "editor_not_found",
+      "editor_update_failed",
+      "new_chat_unavailable",
+      "missing_instruction",
+      "missing_text",
+      "prompt_too_large"
+    ],
+    "newChatAttribute": ["href", "id", "name", "role", "type"],
+    "permission": ["granted", "required"],
+    "shortcutRegistration": ["registered", "unavailable"],
+    "captureErrorCode": [
+      "permission_required",
+      "accessibility_permission_required",
+      "invalid_request",
+      "clipboard_unavailable",
+      "clipboard_changed",
+      "clipboard_too_large",
+      "shortcut_keys_held",
+      "shortcut_invalid",
+      "shortcut_unavailable",
+      "copy_failed",
+      "copy_timed_out",
+      "no_text",
+      "selection_too_large",
+      "internal"
+    ],
+    "captureWarningCode": ["clipboard_restore_failed", "window_unavailable"]
+  },
+
+  "limits": {
+    "promptBytes": 1048576,
+    "providerPaneSize": 240,
+    "newChatSignalBytes": 256,
+    "newChatAttributeNameBytes": 64,
+    "newChatAttributes": 8,
+    "newChatUrlBytes": 2048
+  },
+
+  "providers": {
+    "chatgpt": {
+      "host": "chatgpt.com",
+      "newChatUrl": "https://chatgpt.com/"
+    },
+    "gemini": {
+      "host": "gemini.google.com",
+      "newChatUrl": "https://gemini.google.com/app/new"
+    }
+  },
+
+  "shortcuts": {
+    "shift+super+KeyP": "⇧ ⌘ P",
+    "shift+control+alt+super+KeyK": "⌃ ⌥ ⇧ ⌘ K",
+    "super+Digit1": "⌘ 1",
+    "super+F7": "⌘ F7",
+    "super+Numpad5": "⌘ Numpad5",
+    "super+NumpadAdd": "⌘ NumpadAdd",
+    "super+NumpadDecimal": "⌘ NumpadDecimal",
+    "super+NumpadDivide": "⌘ NumpadDivide",
+    "super+NumpadEqual": "⌘ NumpadEqual",
+    "super+NumpadMultiply": "⌘ NumpadMultiply",
+    "super+NumpadSubtract": "⌘ NumpadSubtract",
+    "super+NumpadEnter": "⌘ ↩",
+    "super+Insert": "⌘ Insert",
+    "super+Space": "⌘ Space",
+    "super+Enter": "⌘ ↩",
+    "super+Tab": "⌘ ⇥",
+    "super+Escape": "⌘ ⎋",
+    "super+Backspace": "⌘ ⌫",
+    "super+Delete": "⌘ ⌦",
+    "super+ArrowUp": "⌘ ↑",
+    "super+ArrowDown": "⌘ ↓",
+    "super+ArrowLeft": "⌘ ←",
+    "super+ArrowRight": "⌘ →",
+    "super+Home": "⌘ ↖",
+    "super+End": "⌘ ↘",
+    "super+PageUp": "⌘ ⇞",
+    "super+PageDown": "⌘ ⇟",
+    "super+Minus": "⌘ -",
+    "super+Equal": "⌘ =",
+    "super+BracketLeft": "⌘ [",
+    "super+BracketRight": "⌘ ]",
+    "super+Backslash": "⌘ \\",
+    "super+Semicolon": "⌘ ;",
+    "super+Quote": "⌘ '",
+    "super+Comma": "⌘ ,",
+    "super+Period": "⌘ .",
+    "super+Slash": "⌘ /",
+    "super+Backquote": "⌘ `"
+  },
+
+  "arguments": {
+    "bounds": {
+      "x": 270,
+      "y": 48.5,
+      "width": 910,
+      "height": 590
+    },
+    "composition": {
+      "beforeText": "Shorten this.",
+      "text": "Some long text",
+      "afterText": "Return only the text."
+    },
+    "newChat": {
+      "matcher": {
+        "testId": "create-new-chat-button",
+        "label": "New chat",
+        "href": "/",
+        "attributes": [
+          {
+            "name": "data-sidebar-item",
+            "value": "true"
+          }
+        ]
+      }
+    }
+  },
+
+  "events": {
+    "prompter://app-shortcut": {
+      "version": 1,
+      "action": "place_prompt"
+    },
+    "prompter://main-window-visibility": {
+      "version": 1,
+      "visible": false
+    },
+    "prompter://prompt-filled": {
+      "version": 1,
+      "provider": "chatgpt",
+      "requestId": "request-1"
+    },
+    "prompter://provider-error": {
+      "version": 1,
+      "provider": "gemini",
+      "requestId": "request-2",
+      "code": "editor_not_found",
+      "message": "A message for the user."
+    },
+    "prompter://provider-navigation-state": {
+      "version": 1,
+      "provider": "chatgpt",
+      "generation": 1,
+      "revision": 2,
+      "available": true,
+      "canGoBack": true,
+      "canGoForward": false,
+      "isLoading": false
+    },
+    "prompter://quick-capture-ready": {
+      "version": 3,
+      "requestId": "capture-1"
+    }
+  },
+
+  "replies": {
+    "settings": {
+      "version": 2,
+      "sessionId": 1,
+      "entries": {
+        "provider": "gemini"
+      },
+      "recovery": {
+        "keptAs": ["settings.damaged-1.json"],
+        "restoredFrom": "backup"
+      }
+    },
+    "appLifecycleStatus": {
+      "version": 1,
+      "launchAtLogin": "disabled",
+      "mainWindowVisible": true
+    },
+    "quickCaptureStatus": {
+      "version": 3,
+      "shortcut": {
+        "accelerator": "shift+super+KeyP",
+        "display": "⇧ ⌘ P"
+      },
+      "registration": "registered",
+      "permission": "granted",
+      "accessibility": "required"
+    },
+    "captureSuccess": {
+      "kind": "success",
+      "version": 3,
+      "requestId": "capture-1",
+      "text": "First line\nSecond line",
+      "warnings": [
+        {
+          "code": "clipboard_restore_failed",
+          "message": "A message for the user."
+        }
+      ],
+      "durationMs": 75
+    },
+    "captureFailure": {
+      "kind": "failure",
+      "version": 3,
+      "requestId": "capture-2",
+      "code": "no_text",
+      "message": "A message for the user.",
+      "permission": "granted",
+      "accessibility": "required",
+      "durationMs": 12
+    },
+    "clipboardText": {
+      "version": 3,
+      "text": "Copied text"
+    }
+  },
+
+  "errors": {
+    "appLifecycle": {
+      "version": 1,
+      "code": "launch_at_login_unavailable",
+      "message": "A message for the user."
+    },
+    "provider": {
+      "version": 1,
+      "code": "wrong_host",
+      "message": "A message for the user."
+    },
+    "quickCapture": {
+      "version": 3,
+      "code": "shortcut_unavailable",
+      "message": "A message for the user."
+    }
+  }
+}

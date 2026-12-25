@@ -515,7 +515,45 @@ pub(crate) fn set_launch_at_login<R: Runtime>(
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+    use crate::contract::{self, every_variant};
+
+    #[test]
+    fn the_app_s_state_reaches_the_frontend_as_agreed() {
+        assert_eq!(
+            json!(every_variant!(LaunchAtLoginState {
+                Enabled,
+                Disabled,
+                Unavailable,
+            })),
+            contract::entry("values", "launchAtLogin")
+        );
+        assert_eq!(
+            json!(AppLifecycleStatus {
+                version: CONTRACT_VERSION,
+                launch_at_login: LaunchAtLoginState::Disabled,
+                main_window_visible: true,
+            }),
+            contract::entry("replies", "appLifecycleStatus")
+        );
+        assert_eq!(
+            json!(MainWindowVisibilityPayload {
+                version: CONTRACT_VERSION,
+                visible: false,
+            }),
+            contract::entry("events", VISIBILITY_EVENT)
+        );
+        assert_eq!(
+            json!(AppLifecycleCommandError {
+                version: CONTRACT_VERSION,
+                code: AppLifecycleCommandErrorCode::LaunchAtLoginUnavailable,
+                message: "A message for the user.",
+            }),
+            contract::entry("errors", "appLifecycle")
+        );
+    }
 
     #[derive(Debug, Default)]
     struct FakeActions {

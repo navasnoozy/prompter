@@ -218,46 +218,95 @@ impl CaptureCommandError {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+    use crate::contract::{self, every_variant};
 
     #[test]
-    fn outcome_contract_uses_stable_camel_case_fields() {
-        let outcome = CaptureOutcome::Success {
-            version: CONTRACT_VERSION,
-            request_id: "capture-7".into(),
-            text: "Selected text".into(),
-            warnings: vec![CaptureWarningCode::ClipboardRestoreFailed.into()],
-            duration_ms: 42,
-        };
-
-        let value = serde_json::to_value(outcome).expect("outcome should serialize");
-
-        assert_eq!(value["kind"], "success");
-        assert_eq!(value["requestId"], "capture-7");
-        assert_eq!(value["durationMs"], 42);
-        assert_eq!(value["warnings"][0]["code"], "clipboard_restore_failed");
-        assert_eq!(value["text"], "Selected text");
+    fn the_frontend_knows_every_state_and_code() {
+        assert_eq!(
+            json!(every_variant!(PermissionState { Granted, Required })),
+            contract::entry("values", "permission")
+        );
+        assert_eq!(
+            json!(every_variant!(ShortcutRegistrationState {
+                Registered,
+                Unavailable,
+            })),
+            contract::entry("values", "shortcutRegistration")
+        );
+        assert_eq!(
+            json!(every_variant!(CaptureErrorCode {
+                PermissionRequired,
+                AccessibilityPermissionRequired,
+                InvalidRequest,
+                ClipboardUnavailable,
+                ClipboardChanged,
+                ClipboardTooLarge,
+                ShortcutKeysHeld,
+                ShortcutInvalid,
+                ShortcutUnavailable,
+                CopyFailed,
+                CopyTimedOut,
+                NoText,
+                SelectionTooLarge,
+                Internal,
+            })),
+            contract::entry("values", "captureErrorCode")
+        );
+        assert_eq!(
+            json!(every_variant!(CaptureWarningCode {
+                ClipboardRestoreFailed,
+                WindowUnavailable,
+            })),
+            contract::entry("values", "captureWarningCode")
+        );
     }
 
     #[test]
-    fn status_contract_reports_both_macos_grants_separately() {
-        let status = QuickCaptureStatus::new(
-            ShortcutDescriptor {
-                accelerator: "shift+super+KeyP".into(),
-                display: "⇧ ⌘ P".into(),
-            },
-            ShortcutRegistrationState::Registered,
-            PermissionState::Granted,
-            PermissionState::Required,
-        );
-        let value = serde_json::to_value(status).expect("status should serialize");
+    fn a_capture_reaches_the_frontend_as_agreed() {
+        let success = CaptureOutcome::Success {
+            version: CONTRACT_VERSION,
+            request_id: "capture-1".into(),
+            text: "First line\nSecond line".into(),
+            warnings: vec![CaptureWarning {
+                code: CaptureWarningCode::ClipboardRestoreFailed,
+                message: "A message for the user.".into(),
+            }],
+            duration_ms: 75,
+        };
+        let failure = CaptureOutcome::Failure {
+            version: CONTRACT_VERSION,
+            request_id: "capture-2".into(),
+            code: CaptureErrorCode::NoText,
+            message: "A message for the user.".into(),
+            permission: PermissionState::Granted,
+            accessibility: PermissionState::Required,
+            duration_ms: 12,
+        };
 
-        assert_eq!(value["version"], CONTRACT_VERSION);
-        assert_eq!(value["shortcut"]["accelerator"], "shift+super+KeyP");
-        assert_eq!(value["shortcut"]["display"], "⇧ ⌘ P");
-        assert_eq!(value["registration"], "registered");
-        assert_eq!(value["permission"], "granted");
-        assert_eq!(value["accessibility"], "required");
+        assert_eq!(json!(success), contract::entry("replies", "captureSuccess"));
+        assert_eq!(json!(failure), contract::entry("replies", "captureFailure"));
+    }
+
+    #[test]
+    fn clipboard_text_and_errors_reach_the_frontend_as_agreed() {
+        assert_eq!(
+            json!(ClipboardTextPayload {
+                version: CONTRACT_VERSION,
+                text: "Copied text".into(),
+            }),
+            contract::entry("replies", "clipboardText")
+        );
+        assert_eq!(
+            json!(CaptureCommandError {
+                version: CONTRACT_VERSION,
+                code: CaptureErrorCode::ShortcutUnavailable,
+                message: "A message for the user.".into(),
+            }),
+            contract::entry("errors", "quickCapture")
+        );
     }
 
     #[test]

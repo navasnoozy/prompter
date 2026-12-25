@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{platform, MAIN_WINDOW_LABEL};
 
-const PROVIDER_NAVIGATION_EVENT: &str = "prompter://provider-navigation-state";
+pub(super) const PROVIDER_NAVIGATION_EVENT: &str = "prompter://provider-navigation-state";
 
 fn operation_failed(message: impl Into<String>) -> ProviderCommandError {
     ProviderCommandError::new(ProviderErrorCode::WebviewOperationFailed, message)
@@ -137,6 +137,20 @@ pub(crate) async fn control_provider_navigation(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::contract::{self, every_variant};
+
+    #[test]
+    fn the_frontend_knows_every_navigation_action() {
+        assert_eq!(
+            serde_json::json!(every_variant!(ProviderNavigationAction {
+                Back,
+                Forward,
+                Reload,
+                Stop,
+            })),
+            contract::entry("values", "providerNavigationAction")
+        );
+    }
 
     #[test]
     fn navigation_action_contract_is_closed_and_snake_case() {

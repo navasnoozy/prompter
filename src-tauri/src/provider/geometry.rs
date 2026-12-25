@@ -233,6 +233,7 @@ pub(crate) fn describe(rect: Rect, scale: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::contract;
 
     const SURFACE: HostSurface = HostSurface {
         origin_x: 0.0,
@@ -240,6 +241,21 @@ mod tests {
         width: 1380.0,
         height: 818.0,
     };
+
+    #[test]
+    fn the_frontend_reports_an_area_as_agreed() {
+        let bounds: ProviderBounds = serde_json::from_value(contract::entry("arguments", "bounds"))
+            .expect("the frontend's measurement should be readable");
+
+        assert_eq!(
+            (bounds.x, bounds.y, bounds.width, bounds.height),
+            (270.0, 48.5, 910.0, 590.0)
+        );
+        assert_eq!(
+            contract::entry("limits", "providerPaneSize").as_f64(),
+            Some(MIN_PROVIDER_SIZE)
+        );
+    }
 
     fn logical(rect: Rect) -> (f64, f64, f64, f64) {
         let position = rect.position.to_logical::<f64>(1.0);

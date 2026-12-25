@@ -227,6 +227,23 @@ pub(crate) fn resolve_new_chat_url(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::contract;
+
+    #[test]
+    fn the_frontend_applies_the_same_limits() {
+        for (name, limit) in [
+            ("newChatSignalBytes", MAX_SIGNAL_BYTES),
+            ("newChatAttributeNameBytes", MAX_ATTRIBUTE_NAME_BYTES),
+            ("newChatAttributes", MAX_ATTRIBUTES),
+            ("newChatUrlBytes", MAX_URL_BYTES),
+        ] {
+            assert_eq!(contract::entry("limits", name), limit, "{name}");
+        }
+        assert_eq!(
+            serde_json::json!(ALLOWED_PLAIN_ATTRIBUTES),
+            contract::entry("values", "newChatAttribute")
+        );
+    }
 
     fn matcher_with_attribute(name: &str, value: &str) -> NewChatMatcher {
         NewChatMatcher {

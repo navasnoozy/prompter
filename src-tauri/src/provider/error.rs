@@ -70,21 +70,37 @@ impl From<crate::prompt::PromptComposeError> for ProviderCommandError {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+    use crate::contract::{self, every_variant};
 
     #[test]
-    fn provider_error_serializes_with_stable_contract_fields() {
-        let error = ProviderCommandError::new(
-            ProviderErrorCode::WrongHost,
-            "ChatGPT is showing a sign-in or external page.",
-        );
-        let value = serde_json::to_value(error).expect("error should serialize");
-
-        assert_eq!(value["version"], PROVIDER_CONTRACT_VERSION);
-        assert_eq!(value["code"], "wrong_host");
+    fn a_provider_error_reaches_the_frontend_as_agreed() {
         assert_eq!(
-            value["message"],
-            "ChatGPT is showing a sign-in or external page."
+            json!(every_variant!(ProviderErrorCode {
+                WindowMissing,
+                WebviewMissing,
+                WebviewOperationFailed,
+                InvalidBounds,
+                InvalidRequest,
+                NavigationBlocked,
+                WrongHost,
+                EditorNotFound,
+                EditorUpdateFailed,
+                NewChatUnavailable,
+                MissingInstruction,
+                MissingText,
+                PromptTooLarge,
+            })),
+            contract::entry("values", "providerErrorCode")
+        );
+        assert_eq!(
+            json!(ProviderCommandError::new(
+                ProviderErrorCode::WrongHost,
+                "A message for the user.",
+            )),
+            contract::entry("errors", "provider")
         );
     }
 

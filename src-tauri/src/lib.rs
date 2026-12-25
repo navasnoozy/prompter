@@ -4,6 +4,8 @@
 
 mod app_lifecycle;
 mod app_shortcuts;
+#[cfg(test)]
+mod contract;
 mod panic_log;
 mod platform;
 mod prompt;
@@ -110,7 +112,15 @@ pub fn run() {
 mod command_manifest_tests {
     use std::collections::BTreeSet;
 
-    use super::APP_COMMAND_NAMES;
+    use super::{contract, APP_COMMAND_NAMES};
+
+    #[test]
+    fn the_frontend_knows_every_command() {
+        assert_eq!(
+            serde_json::json!(APP_COMMAND_NAMES),
+            contract::entry("values", "command")
+        );
+    }
 
     #[test]
     fn capability_command_permissions_match_the_native_manifest() {

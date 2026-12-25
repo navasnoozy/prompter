@@ -1,16 +1,24 @@
-import { z } from "../../shared/zod";
-import {
-  ProviderCommandErrorSchema,
-  ProviderErrorCodeSchema,
-  ProviderNavigationStateSchema,
-  ProviderSchema,
-} from "../../shared/schemas";
+import { NonBlankString, z } from "../../shared/zod";
 
-// `host` and `newChatUrl` mirror `expected_fill_host` and `new_chat_url` in
-// `src-tauri/src/provider/config.rs`. The native side stays authoritative — it
-// re-validates every override — but Settings needs them to explain a rejected
-// address while the user is still typing it.
-export const PROVIDERS = {
+export const ProviderSchema = z.enum(["chatgpt", "gemini"]);
+
+export type Provider = z.infer<typeof ProviderSchema>;
+
+export const PROVIDER_ORDER = ProviderSchema.options;
+
+type ProviderInfo = {
+  label: string;
+  logo: string;
+  /**
+   * The native side decides where a prompt may go and checks every address
+   * again. Settings needs these two to explain a rejected address while the
+   * user is still typing it.
+   */
+  host: string;
+  newChatUrl: string;
+};
+
+export const PROVIDERS: Record<Provider, ProviderInfo> = {
   chatgpt: {
     label: "ChatGPT",
     logo: "◎",
@@ -23,15 +31,7 @@ export const PROVIDERS = {
     host: "gemini.google.com",
     newChatUrl: "https://gemini.google.com/app/new",
   },
-} as const;
-
-export type Provider = keyof typeof PROVIDERS;
-
-export const PROVIDER_ORDER = Object.keys(PROVIDERS) as Provider[];
-
-export function isProvider(value: unknown): value is Provider {
-  return ProviderSchema.safeParse(value).success;
-}
+};
 
 export function getProviderLabel(provider: Provider): string {
   return PROVIDERS[provider].label;
@@ -54,6 +54,57 @@ export const PROVIDER_NAVIGATION_ACTIONS = [
 export type ProviderNavigationAction =
   (typeof PROVIDER_NAVIGATION_ACTIONS)[number];
 
+export type PromptComposition = {
+  beforeText: string;
+  text: string;
+  afterText: string;
+};
+
+const ContractVersion = z.literal(1);
+
+export const ProviderNavigationStateSchema = z
+  .strictObject({
+    version: ContractVersion,
+    provider: ProviderSchema,
+    generation: z.int().min(0),
+    revision: z.int().min(0),
+    available: z.boolean(),
+    canGoBack: z.boolean(),
+    canGoForward: z.boolean(),
+    isLoading: z.boolean(),
+  })
+  .superRefine((navigation, context) => {
+    const isNeverCreated =
+      navigation.generation === 0 && navigation.revision === 0;
+    const hasVersionedGeneration =
+      navigation.generation > 0 && navigation.revision > 0;
+
+    if (!isNeverCreated && !hasVersionedGeneration) {
+      context.addIssue({
+        code: "custom",
+        message:
+          "Navigation generation and revision must both be zero or both be positive.",
+      });
+    }
+    if (navigation.available && !hasVersionedGeneration) {
+      context.addIssue({
+        code: "custom",
+        message: "Available navigation requires a versioned generation.",
+      });
+    }
+    if (
+      !navigation.available &&
+      (navigation.canGoBack ||
+        navigation.canGoForward ||
+        navigation.isLoading)
+    ) {
+      context.addIssue({
+        code: "custom",
+        message: "Unavailable navigation cannot expose active browser state.",
+      });
+    }
+  });
+
 export type ProviderNavigationState = z.infer<
   typeof ProviderNavigationStateSchema
 >;
@@ -73,36 +124,53 @@ export function unavailableProviderNavigationState(
   };
 }
 
-export type PromptComposition = {
-  beforeText: string;
-  text: string;
-  afterText: string;
-};
+export const ProviderErrorCodeSchema = z.enum([
+  "window_missing",
+  "webview_missing",
+  "webview_operation_failed",
+  "invalid_bounds",
+  "invalid_request",
+  "navigation_blocked",
+  "wrong_host",
+  "editor_not_found",
+  "editor_update_failed",
+  "new_chat_unavailable",
+  "missing_instruction",
+  "missing_text",
+  "prompt_too_large",
+]);
 
-export type PromptFilledEvent = {
-  version: 1;
-  provider: Provider;
-  requestId: string;
-};
+/**
+ * The native side never sends `internal`. It stands for a failure on this
+ * side, such as an answer that never came.
+ */
+export type ProviderErrorCode =
+  | z.infer<typeof ProviderErrorCodeSchema>
+  | "internal";
 
-export type ProviderErrorCode = z.infer<typeof ProviderErrorCodeSchema>;
+export const PromptFilledEventSchema = z.strictObject({
+  version: ContractVersion,
+  provider: ProviderSchema,
+  requestId: NonBlankString,
+});
 
-export type ProviderErrorEvent = PromptFilledEvent & {
-  code: ProviderErrorCode;
-  message: string;
-};
+export type PromptFilledEvent = z.infer<typeof PromptFilledEventSchema>;
 
-export const PROVIDER_CONTRACT_VERSION = 1;
+export const ProviderErrorEventSchema = PromptFilledEventSchema.extend({
+  code: ProviderErrorCodeSchema,
+  message: NonBlankString,
+});
+
+export type ProviderErrorEvent = z.infer<typeof ProviderErrorEventSchema>;
+
+export const ProviderCommandErrorSchema = z.strictObject({
+  version: ContractVersion,
+  code: ProviderErrorCodeSchema,
+  message: NonBlankString,
+});
 
 export type ProviderCommandError = {
   version: 1;
   code: ProviderErrorCode;
   message: string;
 };
-
-export function parseProviderCommandError(
-  value: unknown,
-): ProviderCommandError | null {
-  const result = ProviderCommandErrorSchema.safeParse(value);
-  return result.success ? result.data : null;
-}

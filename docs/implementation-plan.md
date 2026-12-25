@@ -344,13 +344,13 @@ is safe.
    native interface are tested against the same examples.
 2. **Solves:** D3, D8, W5, W6.
 3. **Read first:** `src/App.tsx`, `src/shared/*`, all stores, `InstructionSidebar.tsx`.
-4. **New files:** `src/app/`, `src/shared/dialog.ts`, a `schemas.ts` in each feature that talks to Rust,
-   `contracts/ipc.json`, and a contract test on each side.
+4. **New files:** `src/app/`, `src/shared/dialog.ts`, `contracts/ipc.json` with `src/app/contract.test.ts`
+   on one side and the helper `src-tauri/src/contract.rs` on the other.
 5. **Change or remove:** move `App.tsx`, `bootstrap.ts`, `useAppShortcuts.ts` and the sidebar to
    `src/app/`. Remove `src/shared/schemas.ts` and `src/shared/contracts.ts`. Change `eslint.config.js`.
 6. **Do:** the dialog store holds nothing, the settings, or the editor with the ID of an instruction. A
    failed capture opens Settings only if nothing is open. The sidebar's message covers both permissions.
-   Replace the hand-written parsers by Zod schemas with the same names.
+   Replace the hand-written parsers by Zod schemas in the `model.ts` of each feature.
 7. **Needs:** slices 2, 3 and 4, so the contracts are final.
 8. **Contracts:** none change shape. From here on, `contracts/ipc.json` describes them.
 9. **macOS:** the pane is hidden whenever a dialog is open, now by asking one store.
@@ -478,10 +478,10 @@ solves, and run the checks before changing anything.
 | 1 | Done | New test `generated_permissions_match_the_native_manifest` fails with the old leftover file and passes without it. |
 | 2 | Done | 106 Rust tests on Linux, among them nine for the registry. Clippy for macOS. |
 | 3 | Done | 114 Rust tests on Linux, 191 frontend tests. The recovery table and a file from the release before are tested with real files. |
-| 4 | Done | 117 Rust tests on Linux. The test for the modifier keys needs macOS and runs in CI. |
+| 4 | Done | 117 Rust tests on Linux. macOS CI passed for slices 1 to 4: 123 Rust tests, a real quit, the universal app and the DMG. |
 | 5 | Done | 118 Rust tests on Linux, 192 frontend tests. In Chromium, the built interface runs under the new policy without a violation, and a stricter policy as a control fails. Two clipboard tests need macOS and run in CI. |
 | 6 | Done | The script tells apart an app that works, ends, panics, crashes late, stays silent or is not hardened (tried with a stand-in). The real app: see CI. |
-| 7 | Planned | |
+| 7 | Done | 132 Rust tests on Linux, 251 frontend tests. The draft that was lost before survives a failed capture in Chromium. ESLint judges 36 trial imports correctly. Of 13 changes made on one side only, each failed a test or did not compile. The old parsers and the new schemas agree on 3,236 altered messages, except that unknown fields and fractions of a millisecond are now refused. |
 | 8 | Planned | |
 | 9 | Planned | |
 | 10 | Planned | |

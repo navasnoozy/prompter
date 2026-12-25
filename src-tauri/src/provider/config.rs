@@ -167,8 +167,26 @@ pub(crate) struct ProviderConfig {
 mod tests {
     use std::collections::HashSet;
 
-    use super::Provider;
+    use serde_json::json;
     use tauri::Url;
+
+    use super::Provider;
+    use crate::contract::{self, every_variant};
+
+    #[test]
+    fn the_frontend_knows_every_provider_and_its_addresses() {
+        let providers = every_variant!(Provider { Chatgpt, Gemini });
+
+        assert_eq!(json!(providers), contract::entry("values", "provider"));
+        for provider in providers {
+            let config = provider.config();
+            assert_eq!(json!(provider), config.id);
+            assert_eq!(
+                json!({ "host": config.expected_fill_host, "newChatUrl": config.new_chat_url }),
+                contract::entry("providers", config.id)
+            );
+        }
+    }
 
     #[test]
     fn provider_deserializes_from_the_frontend_contract() {

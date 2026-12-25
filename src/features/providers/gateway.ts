@@ -2,11 +2,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   PromptFilledEventSchema,
+  ProviderCommandErrorSchema,
   ProviderErrorEventSchema,
   ProviderNavigationStateSchema,
-} from "../../shared/schemas";
-import {
-  parseProviderCommandError,
   type PromptComposition,
   type PromptFilledEvent,
   type Provider,
@@ -34,28 +32,11 @@ export const TAURI_EVENTS = {
   providerNavigationState: "prompter://provider-navigation-state",
 } as const;
 
-function parsePromptFilled(value: unknown): PromptFilledEvent | null {
-  const result = PromptFilledEventSchema.safeParse(value);
-  return result.success ? result.data : null;
-}
-
-function parseProviderError(value: unknown): ProviderErrorEvent | null {
-  const result = ProviderErrorEventSchema.safeParse(value);
-  return result.success ? result.data : null;
-}
-
-function parseProviderNavigationState(
-  value: unknown,
-): ProviderNavigationState | null {
-  const result = ProviderNavigationStateSchema.safeParse(value);
-  return result.success ? result.data : null;
-}
-
 function requireProviderNavigationState(
   value: unknown,
   expectedProvider: Provider,
 ): ProviderNavigationState {
-  const navigation = parseProviderNavigationState(value);
+  const navigation = ProviderNavigationStateSchema.safeParse(value).data;
   if (!navigation || navigation.provider !== expectedProvider) {
     throw new Error("The provider browser returned an invalid state.");
   }
@@ -64,7 +45,7 @@ function requireProviderNavigationState(
 
 export function normalizeProviderError(error: unknown): ProviderCommandError {
   return (
-    parseProviderCommandError(error) ?? {
+    ProviderCommandErrorSchema.safeParse(error).data ?? {
       version: 1,
       code: "internal",
       message: "Could not reach the provider. Please try again.",
@@ -138,8 +119,8 @@ export const providerGateway = {
     handler: (payload: PromptFilledEvent) => void,
   ): Promise<UnlistenFn> {
     return listen<unknown>(TAURI_EVENTS.promptFilled, (event) => {
-      const payload = parsePromptFilled(event.payload);
-      if (payload) handler(payload);
+      const { data } = PromptFilledEventSchema.safeParse(event.payload);
+      if (data) handler(data);
     });
   },
 
@@ -147,8 +128,8 @@ export const providerGateway = {
     handler: (payload: ProviderErrorEvent) => void,
   ): Promise<UnlistenFn> {
     return listen<unknown>(TAURI_EVENTS.providerError, (event) => {
-      const payload = parseProviderError(event.payload);
-      if (payload) handler(payload);
+      const { data } = ProviderErrorEventSchema.safeParse(event.payload);
+      if (data) handler(data);
     });
   },
 
@@ -156,8 +137,8 @@ export const providerGateway = {
     handler: (payload: ProviderNavigationState) => void,
   ): Promise<UnlistenFn> {
     return listen<unknown>(TAURI_EVENTS.providerNavigationState, (event) => {
-      const payload = parseProviderNavigationState(event.payload);
-      if (payload) handler(payload);
+      const { data } = ProviderNavigationStateSchema.safeParse(event.payload);
+      if (data) handler(data);
     });
   },
 };

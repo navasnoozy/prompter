@@ -1,11 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { publishNotice } from "./notices";
 
-/**
- * Mirrors the window permissions granted in
- * `src-tauri/capabilities/default.json`. A command missing there is rejected
- * by the ACL at runtime, so the two lists move together.
- */
+/** Each needs its permission in `src-tauri/capabilities/default.json`. */
 export const WINDOW_COMMANDS = {
   startDragging: "plugin:window|start_dragging",
 } as const;

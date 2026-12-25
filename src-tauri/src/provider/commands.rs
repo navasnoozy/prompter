@@ -483,7 +483,19 @@ fn open_url_externally(app: &AppHandle, url: &Url) {
 
 #[cfg(test)]
 mod tests {
-    use super::{provider_fill_script, NewChatMatcher, NewChatScriptInput, Provider};
+    use super::{
+        provider_fill_script, NewChatMatcher, NewChatRequest, NewChatScriptInput, Provider,
+    };
+    use crate::contract;
+
+    #[test]
+    fn a_new_chat_request_from_the_frontend_is_read_as_agreed() {
+        let example = contract::entry("arguments", "newChat");
+        let request: NewChatRequest = serde_json::from_value(example.clone())
+            .expect("the frontend's request should be readable");
+
+        assert_eq!(serde_json::json!({ "matcher": request.matcher }), example);
+    }
 
     fn new_chat_input(provider: Provider, matcher: Option<&NewChatMatcher>) -> NewChatScriptInput {
         let config = provider.config();

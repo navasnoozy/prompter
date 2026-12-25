@@ -16,7 +16,7 @@ import {
 } from "./placement";
 import { useProviderStore } from "./store";
 
-const MIN_PROVIDER_SIZE = 240;
+export const MIN_PROVIDER_SIZE = 240;
 // Collapses the burst of layout notifications a live window drag produces.
 const RESIZE_COALESCE_MS = 16;
 

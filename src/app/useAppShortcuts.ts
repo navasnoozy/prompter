@@ -2,24 +2,23 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useEffect } from "react";
 import { placeCurrentPrompt } from "../features/providers/placement";
 import { useProviderStore } from "../features/providers/store";
-import { isRecord } from "../shared/contracts";
 import { isDialogOpen } from "../shared/dialog";
+import { z } from "../shared/zod";
 
-const APP_SHORTCUT_EVENT = "prompter://app-shortcut";
+export const APP_SHORTCUT_EVENT = "prompter://app-shortcut";
 
-type AppShortcutAction =
-  | "place_prompt"
-  | "select_chatgpt"
-  | "select_gemini";
+export const AppShortcutActionSchema = z.enum([
+  "place_prompt",
+  "select_chatgpt",
+  "select_gemini",
+]);
 
-function parseAction(value: unknown): AppShortcutAction | null {
-  if (!isRecord(value) || value.version !== 1) return null;
-  return value.action === "place_prompt" ||
-    value.action === "select_chatgpt" ||
-    value.action === "select_gemini"
-    ? value.action
-    : null;
-}
+type AppShortcutAction = z.infer<typeof AppShortcutActionSchema>;
+
+export const AppShortcutEventSchema = z.strictObject({
+  version: z.literal(1),
+  action: AppShortcutActionSchema,
+});
 
 function runAction(action: AppShortcutAction): void {
   if (isDialogOpen()) return;
@@ -65,8 +64,8 @@ export function useAppShortcuts(): void {
     let cleanup: UnlistenFn | null = null;
 
     void listen<unknown>(APP_SHORTCUT_EVENT, (event) => {
-      const action = parseAction(event.payload);
-      if (action) runAction(action);
+      const { data } = AppShortcutEventSchema.safeParse(event.payload);
+      if (data) runAction(data.action);
     }).then(
       (unlisten) => {
         if (disposed) unlisten();

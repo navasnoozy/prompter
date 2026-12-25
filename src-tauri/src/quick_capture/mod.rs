@@ -695,6 +695,34 @@ pub(crate) fn handle_exit_requested<R: Runtime>(app: &AppHandle<R>, api: &ExitRe
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::contract;
+
+    /// The example holds the default shortcut, which the frontend shows until
+    /// it has received a status.
+    #[test]
+    fn the_status_and_the_signal_reach_the_frontend_as_agreed() {
+        let coordinator = QuickCaptureCoordinator::default();
+        coordinator.set_registration(ShortcutRegistrationState::Registered);
+        let status = status_for(
+            &coordinator,
+            CapturePermissions {
+                post_event: true,
+                accessibility: false,
+            },
+        );
+
+        assert_eq!(
+            serde_json::json!(status),
+            contract::entry("replies", "quickCaptureStatus")
+        );
+        assert_eq!(
+            serde_json::json!(CaptureReadyEvent {
+                version: CONTRACT_VERSION,
+                request_id: "capture-1".into(),
+            }),
+            contract::entry("events", READY_EVENT)
+        );
+    }
 
     #[test]
     fn a_fresh_coordinator_reports_the_default_shortcut_as_not_yet_registered() {

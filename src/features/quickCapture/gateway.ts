@@ -1,12 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { z } from "../../shared/zod";
 import {
-  parseCaptureCommandError,
-  parseCaptureOutcome,
-  parseCaptureReadyEvent,
-  parseClipboardTextPayload,
-  parseQuickCaptureStatus,
-  QUICK_CAPTURE_CONTRACT_VERSION,
+  CaptureCommandErrorSchema,
+  CaptureOutcomeSchema,
+  CaptureReadyEventSchema,
+  ClipboardTextSchema,
+  QuickCaptureStatusSchema,
   type CaptureCommandError,
   type CaptureOutcome,
   type ClipboardTextPayload,
@@ -41,7 +41,7 @@ async function invokeStatus(
   args?: Record<string, unknown>,
 ): Promise<QuickCaptureStatus> {
   const value = await invoke<unknown>(command, args);
-  const status = parseQuickCaptureStatus(value);
+  const status = QuickCaptureStatusSchema.safeParse(value).data;
   if (!status) throw new QuickCaptureProtocolError("status");
   return status;
 }
@@ -50,8 +50,8 @@ export function normalizeQuickCaptureError(
   error: unknown,
 ): CaptureCommandError {
   return (
-    parseCaptureCommandError(error) ?? {
-      version: QUICK_CAPTURE_CONTRACT_VERSION,
+    CaptureCommandErrorSchema.safeParse(error).data ?? {
+      version: 3,
       code: "internal",
       message: "Quick Capture could not finish. Please try again.",
     }
@@ -88,21 +88,16 @@ export const quickCaptureGateway = {
     const value = await invoke<unknown>(
       QUICK_CAPTURE_COMMANDS.readClipboardText,
     );
-    const payload = parseClipboardTextPayload(value);
+    const payload = ClipboardTextSchema.safeParse(value).data;
     if (!payload) throw new QuickCaptureProtocolError("clipboard");
     return payload;
   },
 
   async listPendingOutcomes(): Promise<CaptureOutcome[]> {
     const value = await invoke<unknown>(QUICK_CAPTURE_COMMANDS.listOutcomes);
-    if (!Array.isArray(value)) {
-      throw new QuickCaptureProtocolError("outcomes");
-    }
-    const outcomes = value.map(parseCaptureOutcome);
-    if (outcomes.some((outcome) => outcome === null)) {
-      throw new QuickCaptureProtocolError("outcome");
-    }
-    return outcomes as CaptureOutcome[];
+    const outcomes = z.array(CaptureOutcomeSchema).safeParse(value).data;
+    if (!outcomes) throw new QuickCaptureProtocolError("outcomes");
+    return outcomes;
   },
 
   acknowledgeOutcomes(requestIds: string[]): Promise<void> {
@@ -111,7 +106,7 @@ export const quickCaptureGateway = {
 
   onReady(handler: () => void): Promise<UnlistenFn> {
     return listen<unknown>(QUICK_CAPTURE_EVENTS.ready, (event) => {
-      if (parseCaptureReadyEvent(event.payload)) handler();
+      if (CaptureReadyEventSchema.safeParse(event.payload).success) handler();
     });
   },
 };

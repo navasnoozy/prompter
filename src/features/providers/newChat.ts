@@ -37,16 +37,17 @@ export const NEW_CHAT_MODE_LABELS: Record<
 };
 
 /**
- * Mirrors the limits enforced in `src-tauri/src/provider/new_chat.rs`. The
- * native side is authoritative; these exist so a bad paste is explained in the
- * form rather than rejected after the user saves it.
+ * The native side applies the same limits and has the last word. They are here
+ * so that a bad paste is explained in the form rather than rejected after the
+ * user saves it.
  */
-const MAX_SIGNAL_BYTES = 256;
-const MAX_ATTRIBUTES = 8;
-const MAX_URL_BYTES = 2_048;
+export const MAX_SIGNAL_BYTES = 256;
+export const MAX_ATTRIBUTE_NAME_BYTES = 64;
+export const MAX_ATTRIBUTES = 8;
+export const MAX_URL_BYTES = 2_048;
 const MAX_PASTE_BYTES = 64 * 1024;
 
-const ALLOWED_PLAIN_ATTRIBUTES = ["href", "id", "name", "role", "type"];
+export const ALLOWED_PLAIN_ATTRIBUTES = ["href", "id", "name", "role", "type"];
 
 function byteLength(value: string): number {
   return new TextEncoder().encode(value).length;
@@ -113,6 +114,7 @@ export type NewChatOverrides = Partial<
  */
 export function isAllowedAttributeName(name: string): boolean {
   if (!/^[a-z0-9_-]+$/.test(name)) return false;
+  if (name.length > MAX_ATTRIBUTE_NAME_BYTES) return false;
   if (name.startsWith("data-") || name.startsWith("aria-")) {
     return name.length > "data-".length;
   }

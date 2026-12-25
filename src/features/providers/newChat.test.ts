@@ -76,6 +76,15 @@ describe("reading a pasted New chat element", () => {
     expect(names).toEqual(["data-scope"]);
   });
 
+  it("leaves out an attribute whose name the native side would refuse", () => {
+    const allowed = `data-${"x".repeat(59)}`;
+    const { matcher } = parsed(
+      `<button ${allowed}="" ${allowed}x="">New chat</button>`,
+    );
+
+    expect(matcher.attributes).toEqual([{ name: allowed, value: "" }]);
+  });
+
   it("ignores a link that points at one particular conversation", () => {
     // A sidebar row for an untitled thread is also called "New chat"; recording
     // its permalink would teach the matcher to reopen an old conversation.

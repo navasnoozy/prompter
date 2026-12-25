@@ -229,12 +229,30 @@ fn io_failure(event: &'static str, error: io::Error) -> SettingsCommandError {
 #[cfg(test)]
 mod tests {
     use super::{super::test_folder::TestFolder, *};
+    use crate::contract::{self, every_variant};
 
     const GOOD: &str = r#"{"theme":"dark"}"#;
     const OLDER: &str = r#"{"theme":"light"}"#;
 
     fn document(json: &str) -> Document {
         serde_json::from_str(json).expect("the test document should be valid")
+    }
+
+    #[test]
+    fn a_repair_reaches_the_frontend_as_agreed() {
+        let recovery = Recovery {
+            kept_as: vec!["settings.damaged-1.json".into()],
+            restored_from: RestoredFrom::Backup,
+        };
+
+        assert_eq!(
+            serde_json::json!(recovery),
+            contract::entry("replies", "settings")["recovery"]
+        );
+        assert_eq!(
+            serde_json::json!(every_variant!(RestoredFrom { Backup, Defaults })),
+            contract::entry("values", "settingsRestoredFrom")
+        );
     }
 
     #[test]

@@ -63,7 +63,7 @@ const MODIFIER_KEYS = new Set<string>([
   "CapsLock",
 ]);
 
-/** Mirrors the backend's renderer so live feedback matches the saved result. */
+/** The backend shows the same, so the text stays when the shortcut is saved. */
 const KEY_GLYPHS: Record<string, string> = {
   Space: "Space",
   Enter: "↩",
@@ -129,7 +129,7 @@ function hasGuardingModifier(modifiers: ModifierFlags): boolean {
 }
 
 /** Apple orders modifiers ⌃⌥⇧⌘ regardless of the order they were pressed. */
-export function formatShortcut(
+function formatShortcut(
   modifiers: ModifierFlags,
   code: string | null,
 ): string {

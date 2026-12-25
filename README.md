@@ -70,11 +70,12 @@ Frontend modules depend in one direction, and ESLint enforces it. `app` may impo
 
 - `src/app` puts the features together: `App.tsx` mounts the binder hooks and lays out the shell, `bootstrap.ts` fills the stores with the saved settings before the first render, and the sidebar and the menu shortcuts live here because they concern several features.
 - `src/features/instructions` owns instruction models, the tolerant payload decoder, collection rules, the instruction store, and instruction UI.
-- `src/features/lifecycle` owns the versioned native lifecycle contract, the lifecycle store, and window-visibility binding.
+- `src/features/lifecycle` owns the Zod schemas of the lifecycle messages, the lifecycle store, and window-visibility binding.
 - `src/features/providers` owns provider metadata, the typed Tauri gateway with structured `{version, code, message}` errors, the provider store, the placement request machine (`placement.ts`), and WebView lifecycle.
-- `src/features/quickCapture` owns versioned native contracts, runtime validation, the capture store with durable event draining, and permission actions.
+- `src/features/quickCapture` owns the Zod schemas of the capture messages, the shortcut recorder, the capture store with durable event draining, and permission actions.
 - `src/features/settings` owns the theme store and settings UI.
 - `src/shared` contains UI primitives, the notice store (severity + auto-expiry), the one dialog that can be open (`dialog.ts`), and the fixed-path native settings gateway.
+- `contracts/ipc.json` holds the names, codes, and limits that both sides use and one example of each message. It is not part of the app: the tests of both sides compare themselves with it, so a change on one side alone fails a test.
 - `src-tauri/src/prompt.rs` owns prompt validation and composition; `place_prompt` composes and fills in a single IPC round trip.
 - `src-tauri/src/app_lifecycle` owns the single permanent native window, close-to-background behavior, activation serialization, Dock/second-launch/tray handling, and Launch at Login integration.
 - `src-tauri/src/provider` is split by concern: `config` (providers + the hosts whose new windows stay in the pane), `geometry` (bounds + derived title-bar offset), `panes` (the state of each pane behind one lock: generation, loading, history, and the placement in progress), `bridge` (`prompter://` response correlation), `commands` (webview commands), `new_chat` (matcher and new-chat-URL validation), `error` (the typed command error contract).

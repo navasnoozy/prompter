@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
-  parseAppLifecycleError,
-  parseAppLifecycleStatus,
-  parseMainWindowVisibility,
+  AppLifecycleErrorSchema,
+  AppLifecycleStatusSchema,
+  MainWindowVisibilitySchema,
 } from "./model";
 
 describe("application lifecycle native contracts", () => {
@@ -13,21 +13,28 @@ describe("application lifecycle native contracts", () => {
       mainWindowVisible: true,
     };
 
-    expect(parseAppLifecycleStatus(status)).toEqual(status);
-    expect(parseAppLifecycleStatus({ ...status, version: 2 })).toBeNull();
+    expect(AppLifecycleStatusSchema.parse(status)).toEqual(status);
+    expect(
+      AppLifecycleStatusSchema.safeParse({ ...status, version: 2 }).success,
+    ).toBe(false);
   });
 
   it("validates window visibility events", () => {
-    expect(parseMainWindowVisibility({ version: 1, visible: false })).toEqual({
+    expect(
+      MainWindowVisibilitySchema.parse({ version: 1, visible: false }),
+    ).toEqual({
       version: 1,
       visible: false,
     });
-    expect(parseMainWindowVisibility({ version: 1, visible: "false" })).toBeNull();
+    expect(
+      MainWindowVisibilitySchema.safeParse({ version: 1, visible: "false" })
+        .success,
+    ).toBe(false);
   });
 
   it("accepts only the public lifecycle error contract", () => {
     expect(
-      parseAppLifecycleError({
+      AppLifecycleErrorSchema.parse({
         version: 1,
         code: "launch_at_login_unavailable",
         message: "Please try again.",
@@ -38,11 +45,11 @@ describe("application lifecycle native contracts", () => {
       message: "Please try again.",
     });
     expect(
-      parseAppLifecycleError({
+      AppLifecycleErrorSchema.safeParse({
         version: 1,
         code: "native_details",
         message: "Sensitive",
-      }),
-    ).toBeNull();
+      }).success,
+    ).toBe(false);
   });
 });

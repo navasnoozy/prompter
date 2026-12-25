@@ -66,6 +66,20 @@ impl PromptInput {
 #[cfg(test)]
 mod tests {
     use super::{PromptComposeError, PromptInput, MAX_PROMPT_BYTES};
+    use crate::contract;
+
+    #[test]
+    fn a_prompt_from_the_frontend_is_read_as_agreed() {
+        let input: PromptInput =
+            serde_json::from_value(contract::entry("arguments", "composition"))
+                .expect("the frontend's prompt should be readable");
+
+        assert_eq!(
+            input.compose().unwrap(),
+            "Shorten this.\n\nSome long text\n\nReturn only the text."
+        );
+        assert_eq!(contract::entry("limits", "promptBytes"), MAX_PROMPT_BYTES);
+    }
 
     fn compose(
         before_text: &str,

@@ -82,3 +82,30 @@ pub(crate) fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::contract::{self, every_variant};
+
+    #[test]
+    fn a_menu_shortcut_reaches_the_frontend_as_agreed() {
+        assert_eq!(
+            json!(every_variant!(AppShortcutAction {
+                PlacePrompt,
+                SelectChatgpt,
+                SelectGemini,
+            })),
+            contract::entry("values", "appShortcutAction")
+        );
+        assert_eq!(
+            json!(AppShortcutEvent {
+                version: 1,
+                action: AppShortcutAction::PlacePrompt,
+            }),
+            contract::entry("events", APP_SHORTCUT_EVENT)
+        );
+    }
+}

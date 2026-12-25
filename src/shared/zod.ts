@@ -6,3 +6,6 @@ import { z } from "zod";
 z.config({ jitless: true });
 
 export { z };
+
+/** Text with more than white space in it, exactly as it was sent. */
+export const NonBlankString = z.string().regex(/\S/);

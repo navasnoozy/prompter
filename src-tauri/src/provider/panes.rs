@@ -230,6 +230,7 @@ impl ProviderPanes {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{contract, provider::navigation::PROVIDER_NAVIGATION_EVENT};
 
     const LOADING: NativeNavigationSnapshot = NativeNavigationSnapshot {
         can_go_back: false,
@@ -251,21 +252,12 @@ mod tests {
     }
 
     #[test]
-    fn the_reported_state_is_versioned_and_contains_no_location_data() {
-        let state = ProviderPanes::default().open(Provider::Chatgpt);
+    fn the_frontend_is_told_what_was_agreed_and_nothing_about_the_address() {
+        let (panes, _) = loaded_pane();
 
         assert_eq!(
-            serde_json::to_value(state).unwrap(),
-            serde_json::json!({
-                "version": 1,
-                "provider": "chatgpt",
-                "generation": 1,
-                "revision": 1,
-                "available": true,
-                "canGoBack": false,
-                "canGoForward": false,
-                "isLoading": true
-            })
+            serde_json::json!(panes.state(Provider::Chatgpt)),
+            contract::entry("events", PROVIDER_NAVIGATION_EVENT)
         );
     }
 

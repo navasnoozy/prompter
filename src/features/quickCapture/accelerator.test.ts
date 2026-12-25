@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { formatShortcut, readShortcutFromEvent } from "./accelerator";
+import contract from "../../../contracts/ipc.json";
+import { readShortcutFromEvent } from "./accelerator";
 
 type PressOptions = {
   code: string;
@@ -27,32 +28,26 @@ function press({
 }
 
 describe("shortcut recording", () => {
-  it("emits the accelerator spelling the backend canonicalizes to", () => {
-    // The recorder and the backend must agree on the exact string, otherwise
-    // the saved status would differ from what was just recorded and the UI
-    // would visibly correct itself.
-    const result = readShortcutFromEvent(
-      press({ code: "KeyP", shift: true, meta: true }),
-    );
+  // The backend's tests read the same list. Both sides have to agree on the
+  // exact text, otherwise the saved status would differ from what was just
+  // recorded and the UI would visibly correct itself.
+  it.each(Object.entries(contract.shortcuts))(
+    "writes and shows %s the way the backend does",
+    (accelerator, display) => {
+      const keys = accelerator.split("+");
+      const result = readShortcutFromEvent(
+        press({
+          code: keys.at(-1) ?? "",
+          shift: keys.includes("shift"),
+          control: keys.includes("control"),
+          alt: keys.includes("alt"),
+          meta: keys.includes("super"),
+        }),
+      );
 
-    expect(result).toEqual({
-      kind: "recorded",
-      accelerator: "shift+super+KeyP",
-      display: "⇧ ⌘ P",
-    });
-  });
-
-  it("orders modifiers the way macOS does, not the way they were pressed", () => {
-    const result = readShortcutFromEvent(
-      press({ code: "KeyK", meta: true, shift: true, alt: true, control: true }),
-    );
-
-    expect(result).toEqual({
-      kind: "recorded",
-      accelerator: "shift+control+alt+super+KeyK",
-      display: "⌃ ⌥ ⇧ ⌘ K",
-    });
-  });
+      expect(result).toEqual({ kind: "recorded", accelerator, display });
+    },
+  );
 
   it("keeps listening while only modifiers are held", () => {
     expect(readShortcutFromEvent(press({ code: "MetaLeft", meta: true }))).toEqual(
@@ -99,21 +94,5 @@ describe("shortcut recording", () => {
       accelerator: "super+Escape",
       display: "⌘ ⎋",
     });
-  });
-
-  it("renders named keys as the glyphs the backend renders", () => {
-    const cases: Array<[string, string]> = [
-      ["Space", "⌘ Space"],
-      ["Enter", "⌘ ↩"],
-      ["ArrowLeft", "⌘ ←"],
-      ["Digit1", "⌘ 1"],
-      ["Slash", "⌘ /"],
-      ["F7", "⌘ F7"],
-    ];
-    for (const [code, expected] of cases) {
-      expect(formatShortcut({ shift: false, control: false, alt: false, meta: true }, code)).toBe(
-        expected,
-      );
-    }
   });
 });
