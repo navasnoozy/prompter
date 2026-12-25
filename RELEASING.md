@@ -43,6 +43,12 @@ xcrun stapler validate src-tauri/target/universal-apple-darwin/release/bundle/ma
 
 Confirm that `codesign -dv --verbose=4` reports the expected TeamIdentifier, hardened-runtime flag, final bundle identifier, and Developer ID identity.
 
+Quit Prompter, then check that the signed app starts, loads its settings and opens a provider pane. CI does the same with an ad hoc signature:
+
+```bash
+scripts/check-app-starts.sh src-tauri/target/universal-apple-darwin/release/bundle/macos/Prompter.app
+```
+
 Assess and validate the disk image with the artifact-policy checks intended for a DMG:
 
 ```bash

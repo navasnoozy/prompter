@@ -480,7 +480,7 @@ solves, and run the checks before changing anything.
 | 3 | Done | 114 Rust tests on Linux, 191 frontend tests. The recovery table and a file from the release before are tested with real files. |
 | 4 | Done | 117 Rust tests on Linux. The test for the modifier keys needs macOS and runs in CI. |
 | 5 | Done | 118 Rust tests on Linux, 192 frontend tests. In Chromium, the built interface runs under the new policy without a violation, and a stricter policy as a control fails. Two clipboard tests need macOS and run in CI. |
-| 6 | Planned | |
+| 6 | Done | The script tells apart an app that works, ends, panics, crashes late, stays silent or is not hardened (tried with a stand-in). The real app: see CI. |
 | 7 | Planned | |
 | 8 | Planned | |
 | 9 | Planned | |

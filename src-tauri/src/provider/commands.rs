@@ -232,6 +232,7 @@ pub(crate) async fn show_provider_webview(
         return Err(error);
     }
 
+    // `scripts/check-app-starts.sh` waits for this event.
     info!(
         target: "prompter::provider",
         "event=provider_pane_created provider={}",

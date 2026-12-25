@@ -78,6 +78,9 @@ jobs:
         run: cargo audit --file src-tauri/Cargo.lock
 
       - name: Build universal macOS app and DMG
+        env:
+          # Signs ad hoc. Only a signed app gets the hardened runtime of a release.
+          APPLE_SIGNING_IDENTITY: "-"
         run: npm run tauri build -- --target universal-apple-darwin
 
       - name: Verify universal application and DMG container
@@ -86,6 +89,9 @@ jobs:
           dmgs=(src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg)
           test "${#dmgs[@]}" -eq 1
           hdiutil verify "${dmgs[0]}"
+
+      - name: Start the app
+        run: scripts/check-app-starts.sh src-tauri/target/universal-apple-darwin/release/bundle/macos/Prompter.app
 
   scheduled-audit:
     if: github.event_name == 'schedule'
