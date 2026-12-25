@@ -55,6 +55,10 @@ name = "appearance"
 harness = false
 
 [[test]]
+name = "keyboard_focus"
+harness = false
+
+[[test]]
 name = "provider_pane"
 harness = false
 

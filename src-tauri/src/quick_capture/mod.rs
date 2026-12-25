@@ -20,7 +20,7 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutEvent, ShortcutSta
 
 use crate::{
     app_lifecycle::{self, ActivationSource},
-    settings, MAIN_WINDOW_LABEL,
+    platform, settings, MAIN_WINDOW_LABEL,
 };
 
 use self::{
@@ -429,6 +429,10 @@ fn process_capture<R: Runtime>(app: AppHandle<R>, _lease: CaptureLease) {
             "event=window_reveal_failed request_id={request_id} reason={window_error}"
         );
         window_warning = Some(CaptureWarningCode::WindowUnavailable);
+    }
+    if result.is_ok() {
+        // The text goes to Prompter's own page, and so should the typing.
+        platform::focus_interface(&app);
     }
 
     let duration_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;

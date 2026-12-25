@@ -77,6 +77,9 @@ contract test finds it. Removing a command means undoing the same steps.
 - Convert units once, with the window's scale factor. Do not estimate the title bar height;
   `provider/geometry.rs` measures the surface. wry rounds a pane's width and height to whole points
   **(version)**, so compare bounds with a tolerance.
+- `element.focus()` moves the focus only inside its own page. AppKit decides which view gets the keys,
+  and `place_prompt` gives them to the pane. When the user should type in Prompter's own page, call
+  `platform::focus_interface` too.
 - `on_navigation` receives only a URL, and it fires for iframes as well as the page **(version)**.
   It cannot tell who navigated, so do not use it to block pages or open links elsewhere. Use the KVO
   observer for page state and `on_new_window` for links that open a window.

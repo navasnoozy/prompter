@@ -296,6 +296,9 @@ pub(crate) async fn set_provider_visibility(
         })?;
     }
 
+    if !visible {
+        platform::focus_interface(&app);
+    }
     Ok(())
 }
 
