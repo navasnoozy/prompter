@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { openDialog } from "../../shared/dialog";
+import { isDialogOpen, openDialog } from "../../shared/dialog";
 import { publishNotice } from "../../shared/notices";
 import { normalizeQuickCaptureError, quickCaptureGateway } from "./gateway";
 import type { CaptureOutcome, QuickCaptureStatus } from "./model";
@@ -182,6 +182,8 @@ function focusPromptInput(): void {
   const element = promptInput;
   if (!element) return;
   requestAnimationFrame(() => {
+    // Behind a dialog, the input would get what the user types there.
+    if (isDialogOpen()) return;
     element.focus();
     const end = element.value.length;
     element.setSelectionRange(end, end);

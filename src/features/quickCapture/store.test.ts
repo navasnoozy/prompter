@@ -4,7 +4,11 @@ import { closeDialog, openDialog, useDialogStore } from "../../shared/dialog";
 import { useNoticeStore } from "../../shared/notices";
 import { quickCaptureGateway } from "./gateway";
 import type { QuickCaptureStatus } from "./model";
-import { drainPendingOutcomes, useCaptureStore } from "./store";
+import {
+  drainPendingOutcomes,
+  registerPromptInput,
+  useCaptureStore,
+} from "./store";
 
 vi.mock("./gateway", async (importOriginal) => {
   const original = await importOriginal<typeof import("./gateway")>();
@@ -158,6 +162,52 @@ describe("Quick Capture store", () => {
       isCapturingClipboard: false,
     });
     expect(useNoticeStore.getState().notice.message).toBe("Ready");
+  });
+
+  describe("when text was captured", () => {
+    const promptInput = document.createElement("textarea");
+    const otherInput = document.createElement("input");
+
+    beforeEach(() => {
+      vi.mocked(quickCaptureGateway.listPendingOutcomes).mockResolvedValueOnce([
+        {
+          kind: "success",
+          version: 3,
+          requestId: "capture-79",
+          text: "Selected text",
+          warnings: [],
+          durationMs: 3,
+        },
+      ]);
+      vi.mocked(quickCaptureGateway.acknowledgeOutcomes).mockResolvedValue();
+      // As React would show the text.
+      promptInput.value = "Selected text";
+      document.body.append(promptInput, otherInput);
+      registerPromptInput(promptInput);
+      otherInput.focus();
+    });
+
+    async function capture() {
+      await drainPendingOutcomes();
+      await new Promise(requestAnimationFrame);
+    }
+
+    it("puts the cursor behind the text", async () => {
+      await capture();
+
+      expect(useCaptureStore.getState().sourceText).toBe("Selected text");
+      expect(document.activeElement).toBe(promptInput);
+      expect(promptInput.selectionStart).toBe("Selected text".length);
+    });
+
+    it("leaves the cursor in an open dialog", async () => {
+      openDialog({ kind: "instructionEditor", instructionId: null });
+
+      await capture();
+
+      expect(useCaptureStore.getState().sourceText).toBe("Selected text");
+      expect(document.activeElement).toBe(otherInput);
+    });
   });
 
   describe("when a capture fails for a missing permission", () => {
