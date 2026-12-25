@@ -4,8 +4,8 @@
 # saved settings, the interface loads them through a native command, and a
 # provider pane is created.
 #
-# Only this finds a wrong content policy, capability or entitlement. The tests
-# never load the interface, and only a signed app has the hardened runtime.
+# Nothing else finds a build that cannot start. The tests never load the
+# interface into the app, and only a signed app has the hardened runtime.
 #
 # Quit Prompter before you run it, because only one instance can be open. The
 # app gets its own home folder, so it does not touch your settings.

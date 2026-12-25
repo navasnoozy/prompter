@@ -213,6 +213,7 @@ pub(crate) fn initialize<R: Runtime>(app: &AppHandle<R>) {
         .set_shortcut(configured);
 
     let status = register_shortcut(app);
+    // `scripts/check-app-starts.sh` waits for this event.
     info!(
         target: "prompter::quick_capture",
         "event=shortcut_registration state={:?} accelerator={} permission={:?} accessibility={:?}",

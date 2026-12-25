@@ -18,7 +18,7 @@ Prompter does not read provider responses or account credentials. Authentication
 
 ## Logs
 
-Local diagnostic logs contain operational event names, safe error codes, durations, request identifiers, and the host name of each link Prompter opens in the default browser. Prompt text, selected text, clipboard contents, cookies, and credentials are not intentionally logged.
+Local diagnostic logs contain event names, error messages, durations, request identifiers, and Prompter's process ID. They also contain the Quick Capture shortcut and whether macOS permits it, the appearance that is set, whether Prompter opens at login, the position and size of the window and of the provider pages, which provider is used, and the host name of each link Prompter opens in the default browser. Prompt text, selected text, clipboard contents, cookies, and credentials are not intentionally logged.
 
 ## Permissions
 

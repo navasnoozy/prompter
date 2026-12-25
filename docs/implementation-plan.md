@@ -4,7 +4,9 @@ This plan carries out the decisions in [architecture-review.md](architecture-rev
 has read neither the code nor the review can start here. IDs such as D3 or W1 point to the findings
 in the review, where the evidence, the affected files and the severity are listed.
 
-The [progress table](#progress) says what is done and how it was checked.
+All ten slices are done. The [progress table](#progress) says how each was checked. After it come the
+[findings of independent reviewers](#independent-review), [what to try on a Mac](#to-try-on-a-mac) and
+[what is left open](#left-open).
 
 ## Context
 
@@ -27,7 +29,7 @@ any app and brings it into Prompter's text box.
 | Rust | 1.88.0, edition 2021 | Pinned in `rust-toolchain.toml`. |
 | objc2 crates | 0.6 and 0.3 | Typed AppKit and WebKit bindings. |
 | React, Zustand, Zod | 19.2, 5.0, 4.6 | The React Compiler handles memoisation. |
-| TypeScript, Vite, Vitest | 5.8.3 (6.0.3 after slice 10), 7.3, 4.1 | |
+| TypeScript, Vite, Vitest | 6.0.3, 7.3, 4.1 | |
 
 ### How it works today
 
@@ -62,8 +64,8 @@ sequenceDiagram
 
 Twenty commands, listed in `src-tauri/src/command_manifest.rs` and allowed one by one in
 `capabilities/default.json`. Every reply and event carries a `version`. Errors are
-`{version, code, message}`, and the frontend decides by `code`, never by text. After slice 7,
-`contracts/ipc.json` has an example of each payload.
+`{version, code, message}`, and the frontend decides by `code`, never by text. `contracts/ipc.json` has
+an example of the arguments of each command and of each payload.
 
 | Event | From | Meaning |
 |---|---|---|
@@ -79,7 +81,7 @@ Twenty commands, listed in `src-tauri/src/command_manifest.rs` and allowed one b
 |---|---|---|
 | Instructions, selection, theme, provider, new-chat settings | Frontend stores | `settings.json`, keys in `SETTINGS_KEYS` |
 | Quick Capture shortcut, window frame | Rust | `settings.json`, keys the frontend cannot write |
-| Pane generation, loading state, pending request | Rust, `provider/panes.rs` after slice 2 | Memory |
+| Pane generation, loading state, pending request | Rust, `provider/panes.rs` | Memory |
 | Captured text | Rust queue until confirmed, then the text box | Memory only, never on disk |
 | Launch at login | macOS launch agent | macOS |
 | Provider sessions | WebKit | WebKit's own storage. Prompter never touches it. |
@@ -98,7 +100,7 @@ Twenty commands, listed in `src-tauri/src/command_manifest.rs` and allowed one b
 Evidence, files and today's behaviour are in the review. This adds the cause, what should happen, and
 what it costs to leave things alone. Priority 1 means the user can lose data or a main feature fails.
 
-| ID | Root cause | Expected behaviour | If left unchanged | Priority | Risk of the change |
+| ID | Root cause | Expected behaviour | If it had stayed | Priority | Risk of the change |
 |---|---|---|---|---|---|
 | D1 | The list of keys to wait for was not extended when the shortcut became configurable | A capture waits for every key a shortcut can use | Captures fail or trigger commands in other apps | 1 | Low |
 | D2 | An empty answer was taken as "nothing selected" | Continue with the copy method | Long selections in VS Code never work | 1 | Medium: more captures use the clipboard |
@@ -164,7 +166,8 @@ calls, apart from those of Quick Capture, which stay in `quick_capture/macos.rs`
 `await` or a call that waits for the main thread. A poisoned lock is recovered, as `AGENTS.md` requires.
 
 **Errors.** Rust returns a typed error with a code. The frontend turns it into one message in the status
-bar. Nothing fails silently: what the user cannot act on goes to the log.
+bar. What went wrong with the settings at the start is shown above it until the user closes it. Nothing
+fails silently: what the user cannot act on goes to the log.
 
 **Settings.** Loading and saving happen on a worker thread:
 
@@ -195,7 +198,7 @@ Run `nvm use` first.
 - **Rust, on Linux:** `cargo fmt --manifest-path src-tauri/Cargo.toml -- --check` and the macOS clippy
   command from `AGENTS.md`
 - **Rust, on a Mac:** `npm run check`
-- **CI:** a push to `main` runs all of it on macOS, builds the app and, after slice 6, starts it
+- **CI:** a push to `main` runs all of it on macOS, builds the app and starts it
 
 Tests run on Linux do not replace the macOS run. A slice counts as done when the local checks pass, and
 as verified when CI has passed on macOS.
@@ -326,11 +329,11 @@ is safe.
 3. **Read first:** `.github/workflows/ci.yml`, `RELEASING.md`.
 4. **New files:** `scripts/check-app-starts.sh`.
 5. **Change or remove:** `ci.yml`, `settings/mod.rs` (one log line), `RELEASING.md`.
-6. **Do:** sign ad hoc in CI, confirm that the hardened runtime is on, start the app, and wait until its
-   log reports `settings_loaded` and `provider_pane_created`. Fail on a panic or after a time limit, and
-   print the log.
+6. **Do:** sign ad hoc in CI, confirm that the hardened runtime is on, start the app with saved settings,
+   and wait until its log shows that it used them and created a provider pane. Fail on a panic or after a
+   time limit, and print the log.
 7. **Needs:** slices 1 (pane log line) and 5.
-8. **Contracts:** the script depends on two log lines. A comment at each says so.
+8. **Contracts:** the script depends on five log lines. A comment at each says so.
 9. **macOS:** CI machines have a logged-in desktop, as `tests/system_quit.rs` already relies on.
 10. **Tests:** the step itself.
 11. **Check with:** CI.
@@ -366,7 +369,7 @@ is safe.
 2. **Solves:** D6, D7, D9, part of D14.
 3. **Read first:** `placement.ts`, `ShortcutRecorder.tsx`, `ModalBackdrop.tsx`,
    `InstructionEditorDialog.tsx`, `StatusBar.tsx`, `newChat.ts`.
-4. **New files:** none.
+4. **New files:** `src/shared/useFocusReturn.ts`.
 5. **Change or remove:** the files above and their styles.
 6. **Do:** cancelling a placement ends it at every step and clears its message. The recorder takes the focus
    when it starts. Escape is ignored during text composition. Closing the editor with unsaved changes asks
@@ -432,9 +435,9 @@ is safe.
 sessions in its own folders. macOS keeps the launch agent and the permissions.
 
 **Format and compatibility.** Unknown keys are preserved. Instructions exist in three shapes: a plain list,
-version 1 and version 2. All three stay readable. The other keys keep their meaning. The current release can
-read files written after this work: it ignores `unreadablePresets`, preserves it, and treats the theme
-`system` as "not chosen".
+version 1 and version 2. All three stay readable. The other keys keep their meaning. The version before this
+work can read files written after it: it ignores `unreadablePresets` and `unreadableNewChatOverrides`,
+preserves them, and treats the theme `system` as "not chosen".
 
 **Is a migration needed?** No. Nothing that is stored changes its shape, so there is no migration code.
 
@@ -446,8 +449,8 @@ moved or kept, never replaced. If moving fails, saving fails too, and the user i
 moving a damaged file and the next save leaves no main file, which the next start handles by using the
 backup.
 
-**Going back.** `settings.damaged-N.json` and `unreadablePresets` are ordinary JSON files and lists that can
-be put back by hand. `README.md` says how.
+**Going back.** `settings.damaged-N.json` and the two lists of unreadable data are ordinary JSON that can be
+put back by hand. `README.md` says how.
 
 ## Testing
 
@@ -459,7 +462,7 @@ be put back by hand. `README.md` says how.
 | Permissions | Command list, capability and generated files must agree |
 | Stores and components | Vitest with Testing Library, native calls mocked at `invoke` |
 | Fill script | Runs the real script against a page in jsdom |
-| AppKit | Real apps on macOS CI: quitting, appearance, start-up of the packaged app |
+| AppKit and WebKit | Real apps on macOS CI: quitting, appearance, keyboard focus, new windows, start-up of the packaged app |
 | Provider websites | By hand. They change without notice, and automated logins are not acceptable |
 
 A test exists for behaviour that would hurt the user if it broke. There is no target for the number of
@@ -471,8 +474,8 @@ tests or for coverage.
 in Rust and in the page, the order of steps in a capture and in closing a pane, and that Prompter never
 presses Send.
 
-**To continue:** find the first slice in the table that is not verified, read its entry and the findings it
-solves, and run the checks before changing anything.
+**To continue:** read the entry of the slice that covers the code in question and the findings it solves, and
+run the checks before changing anything.
 
 ## Progress
 
@@ -480,14 +483,74 @@ solves, and run the checks before changing anything.
 |---|---|---|
 | 1 | Done | New test `generated_permissions_match_the_native_manifest` fails with the old leftover file and passes without it. |
 | 2 | Done | 106 Rust tests on Linux, among them nine for the registry. Clippy for macOS. |
-| 3 | Done | 114 Rust tests on Linux, 191 frontend tests. The recovery table and a file from the release before are tested with real files. |
+| 3 | Done | 114 Rust tests on Linux, 191 frontend tests. The recovery table and a file from the version before are tested with real files. |
 | 4 | Done | 117 Rust tests on Linux. macOS CI passed for slices 1 to 4: 123 Rust tests, a real quit, the universal app and the DMG. |
 | 5 | Done | 118 Rust tests on Linux, 192 frontend tests. In Chromium, the built interface runs under the new policy without a violation, and a stricter policy as a control fails. The two clipboard tests passed on macOS in CI: every kind of content comes back, and a newer copy is not overwritten. |
 | 6 | Done | The script tells apart an app that works, ends, panics, crashes late, stays silent or is not hardened (tried with a stand-in). In CI, on a Mac, the packaged and signed app started, loaded its settings and opened a provider pane. |
 | 7 | Done | macOS CI passed for slices 5 to 7 (140 Rust tests, none skipped). 132 Rust tests on Linux, 251 frontend tests. The draft that was lost before survives a failed capture in Chromium. ESLint judges 36 trial imports correctly. Of 13 changes made on one side only, each failed a test or did not compile. The old parsers and the new schemas agree on 3,236 altered messages, except that unknown fields and fractions of a millisecond are now refused. |
 | 8 | Done | macOS CI passed, including the start of the packaged app. 278 frontend tests. 15 of the new ones fail on the old code, at least one for each fault, and the placement tests that existed pass unchanged. In Chromium, a real double click on Delete deletes nothing, and the question takes the place of the buttons without moving the dialog. |
-| 9 | Done | macOS CI passed (141 Rust tests). A real application there passed its appearance on to a visible page and to one that was hidden meanwhile, and on Linux the same test fails without the call. In all 17 states of the interface, the colours of every element were compared with the release before, in light and in dark. Measured against the pixels behind it, no text is below 4.5:1, except in disabled controls and in the ChatGPT and Gemini symbols. |
-| 10 | Done | 292 frontend tests. Nine planted mistakes, such as a forgotten promise, a function that is too new, or a misspelled test option, are each found by the compiler or ESLint. Built without shortening, the app differs from the one before only in the functions that were changed on purpose. ESLint still judges the 36 trial imports correctly. Limiting the functions showed that the app could never open on macOS 10.15, which led to decision 12. |
+| 9 | Done | macOS CI passed (141 Rust tests). A real application there passed its appearance on to a visible page and to one that was hidden meanwhile, and on Linux the same test fails without the call. In all 17 states of the interface, the colours of every element were compared with the version before, in light and in dark. Measured against the pixels behind it, no text is below 4.5:1, except in disabled controls and in the ChatGPT and Gemini symbols. |
+| 10 | Done | 292 frontend tests. Eight planted mistakes, such as a forgotten promise, a function that is too new, or a misspelled test option, are each found by the compiler or ESLint, and a correct line as a control is accepted. Built without shortening, the app differs from the one before only in the functions that were changed on purpose. ESLint still judges the 36 trial imports correctly. Limiting the functions showed that the app could never open on macOS 10.15, which led to decision 12. |
 
 Before the first change, at `d523ca6`: 173 frontend tests, ESLint, build, version check, `cargo fmt` and
 Clippy for macOS passed on Linux. The Rust tests, `cargo audit` and the universal build passed on macOS CI.
+
+## Independent review
+
+After slice 10, four reviewers who had not written the code read it against `d523ca6`, each one part of it,
+and ran both versions as far as Linux allows. *Before* means that the original version had the same fault.
+
+| Found | Origin | What was done |
+|---|---|---|
+| An app that was busy for longer than the time limit counted as one without a selection. It carried out ⌘C after Prompter had given up, and the clipboard was lost. | Slice 4 | The limit is three seconds instead of one. When it runs out, the capture ends before anything is copied, and the message says why. |
+| Something copied while Prompter checked the focused control could be taken for the selection. | Before | The clipboard is compared last. |
+| ⌘C itself could be the shortcut, although Quick Capture presses it. A selection of nothing but U+FEFF, an invisible character, blocked every later capture. | Before | Both sides refuse ⌘C. Only Rust decides what counts as blank. |
+| A provider page could open windows without a click (source 18 in the review), and with them tabs in the browser, without end. | Before | It needs a click or a key press, as in Safari. |
+| After Stop, the toolbar could go on showing a loading page. | Before | Only the observer reports the state of a page. |
+| A request ID chosen by the page was written to the log. | Before | Only fixed texts are. |
+| If the settings file was damaged while Prompter ran, the backup replaced it, and the last change was lost. | Before | What the running app knows comes first. |
+| New chat settings that could not be read disappeared without a word. | Before | They are kept, as instructions are since slice 3. |
+| A capture moved the cursor out of an open dialog. | Before | It stays there. |
+| After a prompt was placed, typing went on in the provider page, although the text box looked focused. When the pane was hidden, typing did nothing. | Before | Prompter's page gets the keyboard after a capture, and when the pane that has it is hidden. |
+| After a crash of the interface, the provider page covered the message with the button that reloads it. | Before | The pane is hidden. |
+| A message about damaged settings disappeared with the next message, often before anyone had seen it. | Slice 3 | It stays until the user closes it. |
+| Nothing noticed when a command's arguments differed between the two sides, and the lint rule for the layers had three gaps. | Slice 7 | Both are closed. |
+| A new report about a dependency stopped the tests in CI. The certificate script failed on macOS and reported success. | Before | The audits are a job of their own. The script works with the tools of macOS. |
+| Several sentences in the documents were not true. | Both | Corrected. |
+
+## To try on a Mac
+
+Nobody has used the app by hand on a Mac since this work began. CI proves on a Mac that the packaged app
+starts and opens a provider pane, and that a real app follows the chosen appearance, passes the keyboard on,
+lets a page open windows only after a click, and quits properly. The rest needs a person:
+
+- **Panes:** switch the provider, drag an edge of the window, maximise it, move it to another display, open
+  Settings over the pane, close and reopen the window.
+- **Signing in:** both providers, also with Google. Links that open a new window still work after a click.
+- **Placing a prompt:** in both providers. Switch the provider, open Settings or press Stop while it runs.
+- **Keyboard:** place a prompt, then capture a text in another app and type. The letters belong in Prompter's
+  text box. Type in ChatGPT, press ⌘2 and go on typing.
+- **Quick Capture:** a native app, a browser, more than 500 characters in VS Code, nothing selected, rich text
+  or an image on the clipboard, the permission turned off, a quit during a capture, an app that hangs. Then a
+  shortcut with ⌥ or ⌃, and a look at the menu-bar item after the change.
+- **Dialogs:** click the shortcut recorder, then somewhere else, and type. Press Escape while composing
+  Japanese or Chinese text in the instruction editor.
+- **Appearance:** System, Light and Dark, with the provider pages set to follow the system.
+- **Launch at Login:** turn it on, log out and in again.
+- **macOS 15.4 or newer:** does macOS ask before Prompter reads the clipboard (R4)?
+- **macOS 11:** does the app open, and do ChatGPT and Gemini work there (R5)?
+- **Certificate:** `npm run macos:cert` on a Mac that does not have the certificate yet.
+
+## Left open
+
+Besides R4 to R6 in the review. All of it was so before this work.
+
+- Quick Capture sends its copy with the key where C is on a US keyboard. On layouts such as Dvorak, that is not
+  ⌘C, so only apps that publish the selected text work.
+- ⌘Q discards an instruction that is being edited, without asking.
+- If a prompt could not be placed, the keyboard stays in the provider page.
+- If the page is replaced while a prompt is being placed, Prompter waits for its time limit, up to 22 seconds,
+  before it says so.
+- If Prompter is killed in the middle of a save, a small temporary file stays next to the settings. No settings
+  are lost.
+- Nothing checks the content policy in the packaged app (decision 10).

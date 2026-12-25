@@ -4,7 +4,7 @@ This records what an audit of Prompter found, what was decided and why. The work
 and tracked in [implementation-plan.md](implementation-plan.md). `README.md` describes the
 architecture as it is now, and `SECURITY.md` the security boundaries.
 
-Line numbers refer to commit `d523ca6`, the state that was audited.
+Line numbers, and *Today* in the decisions, refer to commit `d523ca6`, the state that was audited.
 
 ## What was covered
 
@@ -86,7 +86,7 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
 |---|---|---|
 | R1 | Prompter sets no time limit for Accessibility calls. An app that hangs can hold a capture, and with it a quit, for as long as macOS allows. | Limit added in slice 4. |
 | R2 | The panic hook writes formatted panic messages to the log. A message from a library can contain the text it was working on, which the privacy promise rules out. No such case is known. | Closed in slice 5. |
-| R3 | Nothing checks that the packaged app starts. A mistake in the content policy, a capability or an entitlement would reach a release. | CI start-up check in slice 6. |
+| R3 | Nothing checks that the packaged app starts. A mistake in a permission, an entitlement or the packaging would reach a release. | CI start-up check in slice 6. |
 | R4 | macOS 15.4 introduced a permission for reading the clipboard from code. The clipboard fallback could then show a macOS question. Whether and when macOS asks could not be tested. | Open. Listed for the owner to try. |
 | R5 | The app said it supports macOS 10.15, but its window stays empty there. *Reproduced* in a browser without the functions that this WebKit lacks. Found during slice 10. | Closed by decision 12. No test runs on macOS 11, so it needs a try before a release. |
 | R6 | Tauri 2.11 keeps one reference to the native view for each `with_webview` call, so a closed pane stays in memory. Prompter closes a pane only when its setup failed, so nothing builds up. Found during slice 5. | Open. Tauri 2.12 fixed it. Releasing the reference by hand would crash the app after that update. |
@@ -130,7 +130,7 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
 ### 3. Prompter never overwrites data it could not read (necessary: W3, D4)
 
 - **Problem.** Damaged settings either block every save forever or disappear at the next one.
-  Instructions the app does not understand disappear the same way.
+  Instructions and New chat settings the app does not understand disappear the same way.
 - **Today.** The backup is used when the main file fails for any reason, and the main file is then
   replaced.
 - **Alternatives.** Refuse to save until the user repairs the file: safe, but it leaves someone who
@@ -140,9 +140,9 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
   `settings.damaged-1.json` (the next free number) before anything is written, and the interface says
   so and names it. A file that cannot be read at all is **left alone**, and saving is refused.
   Instructions that cannot be read are kept in the settings file under `unreadablePresets`, in the same
-  atomic write that replaces them.
+  atomic write that replaces them, and New chat settings under `unreadableNewChatOverrides`.
 - **Why.** Each side keeps what it is responsible for: Rust owns the file, the frontend owns the format
-  of the instructions. Neither can destroy what it does not understand.
+  of what is in it. Neither can destroy what it does not understand.
 - **Trade-offs.** A main file that cannot be opened is no longer replaced from the backup. The user sees
   an error instead of silently getting older settings.
 - **Risks.** Renaming a healthy file by mistake. Only content that was read completely and failed to
@@ -237,13 +237,15 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
 
 ### 10. CI starts the packaged app (optional: R3)
 
-- **Choice.** CI signs the app ad hoc, which turns on the hardened runtime, starts it, and waits until
-  the log shows that the interface has loaded its settings and that a provider pane was created.
+- **Choice.** CI signs the app ad hoc, which turns on the hardened runtime, and starts it with saved
+  settings of its own. Then it waits until the log shows that these were applied, that the interface has
+  loaded them, and that a provider pane was created.
 - **Alternatives.** A WebDriver suite: Tauri has no driver for WKWebView on macOS. A manual checklist:
   it exists in `RELEASING.md`, and stays.
-- **Why.** One check covers the content policy, capabilities, entitlements, start-up order and pane
-  creation, on a real Mac, at every push.
-- **Trade-offs.** About a minute of CI time, and a dependency on the wording of two log lines.
+- **Why.** One check covers permissions, entitlements, start-up order and pane creation, on a real Mac,
+  at every push. It cannot judge the content policy: Tauri always allows the app's own scripts, and uses
+  another channel when the policy blocks native commands.
+- **Trade-offs.** About a minute of CI time, and a dependency on the wording of five log lines.
 
 ### 11. Toolchain policy (optional)
 
@@ -331,3 +333,6 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
     a report by users, not a statement by OpenAI. OpenAI names no minimum version that could be found.
 17. Vite, [`template-react-ts`](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts):
     a root `tsconfig.json` that only refers to one file for each environment, and `tsc -b`.
+18. WebKit,
+    [`UnifiedWebPreferences.yaml`](https://github.com/WebKit/WebKit/blob/main/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml):
+    `JavaScriptCanOpenWindowsAutomatically` is on by default on macOS. The independent review found it.
