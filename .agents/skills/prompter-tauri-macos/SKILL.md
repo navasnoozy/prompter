@@ -79,7 +79,8 @@ contract test finds it. Removing a command means undoing the same steps.
   **(version)**, so compare bounds with a tolerance.
 - `element.focus()` moves the focus only inside its own page. AppKit decides which view gets the keys,
   and `place_prompt` gives them to the pane. When the user should type in Prompter's own page, call
-  `platform::focus_interface` too.
+  `platform::focus_interface` too. Hide a pane only with `platform::hide_provider_pane`, because AppKit
+  gives the keys of a hidden view to nobody.
 - `on_navigation` receives only a URL, and it fires for iframes as well as the page **(version)**.
   It cannot tell who navigated, so do not use it to block pages or open links elsewhere. Use the KVO
   observer for page state and `on_new_window` for links that open a window.

@@ -4,7 +4,7 @@ mod provider_pane;
 mod system_quit;
 mod webview_navigation;
 
-pub(crate) use keyboard_focus::focus_interface;
+pub(crate) use keyboard_focus::{focus_interface, hide_provider_pane};
 pub(crate) use macos::{configure_main_window_active_space, open_in_default_browser};
 pub(crate) use provider_pane::prepare_provider_pane;
 pub(crate) use system_quit::hold_system_quit_while;

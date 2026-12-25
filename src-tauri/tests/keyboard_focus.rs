@@ -1,15 +1,17 @@
-//! Follows the keyboard between the two web views of a real Tauri window.
+//! Follows the keyboard between the web views of a real Tauri window.
 //!
-//! Placing a prompt gives the keyboard to the provider's pane. The next capture
-//! puts its text into Prompter's own page, where the user goes on typing. The
-//! page cannot take the keyboard back with a script, and only AppKit can tell
-//! whether Prompter does.
+//! Placing a prompt gives the keyboard to the provider's pane. A capture then
+//! puts its text into Prompter's own page, and a dialog or the other provider
+//! hides the pane. After each of them the user goes on typing in Prompter's
+//! page, and only AppKit can tell whether the keys get there.
 //!
 //! AppKit needs the main thread, which the standard test harness does not give
 //! to a test, so this target has its own `main`.
 
 #[path = "../src/platform/keyboard_focus.rs"]
 mod keyboard_focus;
+#[path = "../src/platform/provider_pane.rs"]
+mod provider_pane;
 
 use std::{
     error::Error,
@@ -39,13 +41,14 @@ const FOCUS_THE_TEXT_BOX: &str = "
 /// Generous, because a busy CI machine can take long to open the first page.
 const TIME_LIMIT: Duration = Duration::from_secs(60);
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
+/// AppKit can move the keyboard a moment after it was asked for something else.
 const SETTLE_TIME: Duration = Duration::from_millis(300);
 
 fn main() -> Outcome<()> {
     let (sender, outcome) = mpsc::channel();
     tauri::Builder::default()
         .setup(move |app| {
-            // Like Prompter's window: the page fills it, and the pane covers a
+            // Like Prompter's window: the page fills it, and the panes cover a
             // part of the page.
             WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::default())
                 .inner_size(400.0, 300.0)
@@ -53,16 +56,20 @@ fn main() -> Outcome<()> {
             let window = app
                 .get_window(MAIN_WINDOW_LABEL)
                 .ok_or(tauri::Error::WindowNotFound)?;
-            let pane = window.add_child(
-                WebviewBuilder::new("pane", WebviewUrl::default()),
-                LogicalPosition::new(200.0, 0.0),
-                LogicalSize::new(200.0, 300.0),
-            )?;
+            let add_pane = |label| {
+                window.add_child(
+                    WebviewBuilder::new(label, WebviewUrl::default()),
+                    LogicalPosition::new(200.0, 0.0),
+                    LogicalSize::new(200.0, 300.0),
+                )
+            };
+            let other_pane = add_pane("other-pane")?;
+            let pane = add_pane("pane")?;
 
             let app = app.handle().clone();
             thread::spawn(move || {
                 sender
-                    .send(the_page_takes_the_keyboard(&app, &pane))
+                    .send(the_page_gets_the_keyboard(&app, &pane, &other_pane))
                     .expect("`main` waits for the outcome");
                 app.exit(0);
             });
@@ -74,78 +81,60 @@ fn main() -> Outcome<()> {
         .run_return(|_, _| {});
 
     outcome.recv()??;
+    println!("keyboard focus: Prompter's page gets the keyboard when the user goes on there");
     Ok(())
 }
 
-fn the_page_takes_the_keyboard(app: &AppHandle, pane: &Webview) -> Outcome<()> {
+fn the_page_gets_the_keyboard(
+    app: &AppHandle,
+    pane: &Webview,
+    other_pane: &Webview,
+) -> Outcome<()> {
     let window = app
         .get_window(MAIN_WINDOW_LABEL)
         .ok_or(tauri::Error::WindowNotFound)?;
     let page = app
         .get_webview(MAIN_WINDOW_LABEL)
         .ok_or(tauri::Error::WebviewNotFound)?;
-    let after = |step| keyboard_after(step, &page, pane);
-
+    provider_pane::prepare_provider_pane(pane)?;
     focus_the_text_box(&page)?;
-    after("the page has opened")?;
+
+    place_a_prompt(app, pane)?;
     window.set_focus()?;
-    after("the window came to the front")?;
-    pane.set_focus()?;
-    let placed = after("the pane got it, as when a prompt is placed")?;
     focus_the_text_box(&page)?;
-    after("the page focused its text box")?;
-    window.set_focus()?;
-    let captured = after("the window came to the front again, as after a capture")?;
+    // Otherwise Prompter would not have to do anything.
+    expect_keyboard(app, "pane", "the page focused its text box")?;
     keyboard_focus::focus_interface(app);
-    let given_back = after("Prompter gave it to the page")?;
+    expect_keyboard(app, MAIN_WINDOW_LABEL, "a capture arrived")?;
 
-    pane.set_focus()?;
-    let placed_again = after("the pane got it again")?;
-    pane.hide()?;
-    after("the pane was hidden, as when a dialog opens")?;
-    keyboard_focus::focus_interface(app);
-    let given_back_again = after("Prompter gave it to the page again")?;
+    place_a_prompt(app, pane)?;
+    keyboard_focus::hide_provider_pane(other_pane)?;
+    expect_keyboard(app, "pane", "the other pane was hidden")?;
+    keyboard_focus::hide_provider_pane(pane)?;
+    expect_keyboard(app, MAIN_WINDOW_LABEL, "the pane was hidden")
+}
 
-    for (seen, wanted) in [
-        (placed, Keyboard::Pane),
-        (captured, Keyboard::Pane),
-        (given_back, Keyboard::Page),
-        (placed_again, Keyboard::Pane),
-        (given_back_again, Keyboard::Page),
-    ] {
-        if seen != wanted {
-            return Err(format!("the keyboard belonged to {seen:?} instead of {wanted:?}").into());
+/// Gives the pane the keyboard. The window may still be opening, which can take
+/// the keyboard away again, so this tries until the pane keeps it.
+fn place_a_prompt(app: &AppHandle, pane: &Webview) -> Outcome<()> {
+    let deadline = Instant::now() + TIME_LIMIT;
+    while Instant::now() < deadline {
+        pane.set_focus()?;
+        thread::sleep(SETTLE_TIME);
+        if keyboard_owner(app)? == pane.label() {
+            return Ok(());
         }
     }
-    Ok(())
+    Err("the pane never kept the keyboard".into())
 }
 
-/// Who gets the keys.
-#[derive(Debug, PartialEq)]
-enum Keyboard {
-    Page,
-    Pane,
-    /// The class of any other object.
-    Other(String),
-}
-
-/// AppKit can change the first responder a moment later, so this looks twice.
-fn keyboard_after(step: &str, page: &Webview, pane: &Webview) -> Outcome<Keyboard> {
-    let at_once = keyboard(page, pane)?;
+fn expect_keyboard(app: &AppHandle, wanted: &str, after: &str) -> Outcome<()> {
     thread::sleep(SETTLE_TIME);
-    let later = keyboard(page, pane)?;
-    println!("keyboard focus: after {step}: {at_once:?}, then {later:?}");
-    Ok(later)
-}
-
-fn keyboard(page: &Webview, pane: &Webview) -> Outcome<Keyboard> {
-    let (page_has_it, class) = first_responder(page)?;
-    let (pane_has_it, _) = first_responder(pane)?;
-    Ok(match (page_has_it, pane_has_it) {
-        (true, false) => Keyboard::Page,
-        (false, true) => Keyboard::Pane,
-        _ => Keyboard::Other(class),
-    })
+    let owner = keyboard_owner(app)?;
+    if owner != wanted {
+        return Err(format!("after {after}, {owner} has the keyboard instead of {wanted}").into());
+    }
+    Ok(())
 }
 
 /// Tries until the page has opened and answers.
@@ -166,24 +155,30 @@ fn focus_the_text_box(page: &Webview) -> Outcome<()> {
     Err("the page never focused its text box".into())
 }
 
-/// Whether the window's first responder is this web view or inside it, and the
-/// class of that responder. Tauri runs this after everything that was asked of
-/// the views before.
-fn first_responder(webview: &Webview) -> Outcome<(bool, String)> {
-    let (sender, answer) = mpsc::channel();
-    webview.with_webview(move |platform_webview| {
-        // SAFETY: On macOS, `inner` is a WKWebView, which is an NSView. Tauri
-        // runs this closure on the main thread and keeps the view alive until
-        // it returns. The reference cannot outlive it.
-        let view = unsafe { &*platform_webview.inner().cast::<NSView>() };
-        let responder = view.window().and_then(|window| window.firstResponder());
-        let _ = sender.send(responder.map_or((false, "nothing".into()), |responder| {
-            let is_inside = responder
-                .downcast_ref::<NSView>()
-                .is_some_and(|responder| responder.isDescendantOf(view));
-            let class = responder.class().name().to_string_lossy().into_owned();
-            (is_inside, class)
-        }));
-    })?;
-    Ok(answer.recv_timeout(TIME_LIMIT)?)
+/// The label of the web view that gets the keys. If none does, the class of the
+/// object that gets them instead.
+fn keyboard_owner(app: &AppHandle) -> Outcome<String> {
+    let mut class = String::new();
+    for (label, webview) in app.webviews() {
+        let (sender, answer) = mpsc::channel();
+        // Tauri runs this after everything that was asked of the views before.
+        provider_pane::with_native_webview(&webview, move |view| {
+            let responder = view.window().and_then(|window| window.firstResponder());
+            let _ = sender.send(responder.map(|responder| {
+                let is_inside = responder
+                    .downcast_ref::<NSView>()
+                    .is_some_and(|responder| responder.isDescendantOf(view));
+                (
+                    is_inside,
+                    responder.class().name().to_string_lossy().into_owned(),
+                )
+            }));
+        })?;
+        match answer.recv_timeout(TIME_LIMIT)? {
+            Some((true, _)) => return Ok(label),
+            Some((false, other)) => class = other,
+            None => {}
+        }
+    }
+    Ok(class)
 }

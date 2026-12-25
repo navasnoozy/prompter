@@ -119,7 +119,7 @@ pub(crate) async fn show_provider_webview(
         .filter(|candidate| *candidate != provider)
     {
         if let Some(webview) = app.get_webview(inactive.config().webview_label) {
-            webview.hide().map_err(|error| {
+            platform::hide_provider_pane(&webview).map_err(|error| {
                 operation_failed(format!(
                     "Could not hide the inactive embedded provider: {error}"
                 ))
@@ -289,15 +289,11 @@ pub(crate) async fn set_provider_visibility(
         let result = if should_show {
             webview.show()
         } else {
-            webview.hide()
+            platform::hide_provider_pane(&webview)
         };
         result.map_err(|error| {
             operation_failed(format!("Could not update the embedded browser: {error}"))
         })?;
-    }
-
-    if !visible {
-        platform::focus_interface(&app);
     }
     Ok(())
 }
