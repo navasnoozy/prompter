@@ -1,0 +1,303 @@
+# Architecture review, December 2026
+
+This records what an audit of Prompter found, what was decided and why. The work itself is planned
+and tracked in [implementation-plan.md](implementation-plan.md). `README.md` describes the
+architecture as it is now, and `SECURITY.md` the security boundaries.
+
+Line numbers refer to commit `d523ca6`, the state that was audited.
+
+## What was covered
+
+Read in full: all Rust source, `fill_prompt.js`, capabilities, permissions, entitlements, build and
+CI configuration, scripts, all frontend source and styles, and every document in the repository.
+Tests were read where a finding depended on them, and all of them were run.
+
+Checked by running code: the frontend, in Chromium with a fake native layer. That is how the
+findings marked *reproduced* were confirmed.
+
+Not covered: the app was not run on a Mac during the audit. Statements about AppKit, WebKit and
+macOS permissions come from source code and Apple's documentation, and say so.
+
+## Overall
+
+Prompter is in good shape for its size. The hard parts were done carefully, and most of them should
+stay as they are. The problems cluster in four places: provider state kept in two objects, settings
+writes on the main thread, frontend modules that depend on each other in circles, and interface
+states that no test covered.
+
+### Keep as it is
+
+| Part | Why it is right |
+|---|---|
+| Child webviews in one window, on Tauri 2.11 with `unstable` | It is a deliberate constraint, and the panes need real cookies and real focus. |
+| Window frame in logical points (`window_geometry.rs`) | It survives displays with different scales, which the official plugin does not. |
+| Pane position stored as insets (`provider/placement.rs`) | AppKit keeps the pane right during a resize without waiting for the frontend. |
+| Quit guard (`platform/system_quit.rs`) and its real-app test | It covers quits that Tauri never reports. |
+| Command manifest plus the capability test | One list drives the handlers, the build and the permission check. |
+| Atomic settings writes with a backup, a session and a revision per key | Late or repeated saves cannot restore old data. |
+| Clipboard transaction behind `CaptureBackend` | Each check stops a different way to lose the user's clipboard, and a fake can test it. |
+| Shortcut changes with rollback | A rejected shortcut never leaves the user without one. |
+| Navigation state ordered by generation and revision | Events and snapshots can arrive in any order. |
+| Capture results queued until the frontend confirms them | A capture made while the window is hidden is not lost. |
+| Host checks in Rust and again inside the page | The page can change between the two. |
+| Small Zustand stores with narrow selectors | State has one owner per feature, and nothing is passed down through props. |
+
+## Findings
+
+Severity: **high** can lose user data or breaks a main feature, **medium** misleads the user or makes
+change risky, **low** is small or cosmetic. The slice numbers refer to the implementation plan.
+
+### Verified defects
+
+| ID | Finding | Evidence | Severity | Slice |
+|---|---|---|---|---|
+| D1 | Quick Capture waits only for ⌘ and ⇧ to be released, but accepts shortcuts with ⌃ and ⌥. With ⌥ still held, the copy it sends is not ⌘C. | `quick_capture/macos.rs:194`, `quick_capture/shortcut.rs:39` | high | 4 |
+| D2 | An empty Accessibility answer is treated as final. VS Code publishes an empty value for selections of 500 characters or more on macOS, so capturing a long selection there fails with "not readable as text". | `quick_capture/service.rs:92`, source [12] | high | 4 |
+| D3 | Settings can open on top of the instruction editor when a capture fails for a missing permission. One Escape then closes both, and the draft is gone. *Reproduced.* | `App.tsx:41-47`, `ModalBackdrop.tsx:37` | high | 7 |
+| D4 | Stored instructions the app cannot read are replaced by defaults, or dropped one by one, without a word. The next save overwrites them for good. | `bootstrap.ts:50-52`, `instructions/storage.ts:65,93`, `instructions/store.ts:38` | high | 3 |
+| D5 | With macOS in dark mode and Prompter set to Light, half of the interface follows macOS. The status bar is dark text on near-black. After choosing a theme there is no way back to following macOS. *Reproduced.* | `foundation.css:93-125`, `theme.css`, `bootstrap.ts:32` | medium | 9 |
+| D6 | A placement can only be cancelled once its request was sent. During the steps before that, up to 25 seconds, opening a dialog cancels nothing: the pane can come back over the dialog, and the progress message can stay forever. | `providers/placement.ts:89-91`, `:231` | medium | 8 |
+| D7 | After a mouse click, the shortcut recorder has no focus, because WebKit does not focus a clicked button. Clicking elsewhere never ends the recording, so it keeps swallowing what the user types. | `ShortcutRecorder.tsx:90-95`, sources [9] and [10] | medium | 8 |
+| D8 | The sidebar says Quick Capture is ready while Accessibility permission is missing, when every capture fails. | `InstructionSidebar.tsx:29-35` | medium | 7 |
+| D9 | In the instruction editor, Escape and Close discard edits without asking, a double click on Delete deletes at once, and Escape during text composition (Japanese, Chinese and other input methods) closes the dialog. | `InstructionEditorDialog.tsx:79,154,170`, `ModalBackdrop.tsx:37`, source [11] | medium | 8 |
+| D10 | The menu-bar item always shows ⌘ ⇧ P, also after the shortcut was changed. | `app_lifecycle/tray.rs:33` | medium | 4 |
+| D11 | Recovery from poisoned locks contradicts the project rule in nine places: some report an error, some skip the update silently. | `provider/commands.rs:55-61,115,127,151,168`, `provider/navigation.rs:108`, `settings.rs:67`, `quick_capture/mod.rs:105` | medium | 2, 3, 4 |
+| D12 | Left over: a permission file for a command that no longer exists, four `event=trace` log lines, six outdated schemas and five unused index files. | `permissions/autogenerated/probe_dom_metrics.toml`, `provider/commands.rs:234,236,343,364`, `shared/schemas.ts:91-146`, `src/features/*/index.ts` | low | 1 |
+| D13 | Documentation that is not true: settings migration from localStorage, a browser control that expands on hover, option names that differ from the interface, and a comment saying unknown settings keys are dropped when the whole save is refused. | `README.md:9,12,20,75`, `settingsGateway.ts:6` | low | 1 |
+| D14 | Small interface faults: four text colours below the 4.5:1 contrast minimum (3.36, 4.34, 3.00 and 3.18), a label on an element that cannot carry one, and a check for `SVG` that never matches in HTML. | `dialogs.css:170,274`, `providers.css:183`, `StatusBar.tsx:17`, `newChat.ts:335` | low | 8, 9 |
+
+### Verified architectural weaknesses
+
+| ID | Finding | Evidence | Severity | Slice |
+|---|---|---|---|---|
+| W1 | A pane's generation and loading state are kept twice, in `ProviderLifecycle` and `ProviderNavigationCoordinator`, behind two locks. Every change must update both, and a reader between the two updates sees them disagree. | `provider/commands.rs:35-175`, `provider/navigation.rs:101-218,240-269` | medium | 2 |
+| W2 | Loading and saving settings runs on the main thread. One save asks the disk for up to three full flushes (`F_FULLFSYNC`), and selecting an instruction is a save. The window, and the page in it, wait. | `settings.rs:116,139,394,404,413`, sources [1] and [2] | medium | 3 |
+| W3 | If the settings file and its backup are both damaged, every save is refused at every launch until the user finds and deletes the file. If only the main file is damaged, the next save overwrites it without a trace. | `settings.rs:268-293,398-411` | high | 3 |
+| W4 | `place_prompt` shows the pane and moves the keyboard focus into it before the request can still be refused. | `provider/commands.rs:501-508` | low | 2 |
+| W5 | `shared` imports from `features`, and the features import each other in circles (instructions and providers, Quick Capture and settings). Nothing states which direction is allowed. | `shared/bootstrap.ts:1-17`, `shared/useAppShortcuts.ts:3-6`, `InstructionSidebar.tsx:2-10`, `quickCapture/store.ts:3` | medium | 7 |
+| W6 | Both sides of the native interface are kept in step only by comments. The outdated schemas in D12 describe version 1 of a contract that is at version 3, and nothing noticed. | `shared/schemas.ts:91-146`, `quick_capture/model.rs:3` | medium | 7 |
+| W7 | Four Objective-C calls bypass the typed bindings, so the compiler cannot check them. Typed versions exist. | `platform/macos.rs:63-68,97` | low | 5 |
+| W8 | The app asks for three hardened-runtime exceptions it does not need, and its content policy allows inline styles it does not use. | `entitlements.mac.plist`, `tauri.conf.json:28`, sources [3] to [6] | medium | 5 |
+| W9 | 21 `unsafe` blocks do not say why they are safe, or say it in the wrong place, although the project requires it. Nothing checks the rule. | `quick_capture/macos.rs` (18), `platform/macos.rs:57,90`, `platform/webview_navigation.rs:360`; Clippy's `undocumented_unsafe_blocks` | low | 5 |
+
+### Potential risks
+
+| ID | Finding | Handling |
+|---|---|---|
+| R1 | Prompter sets no time limit for Accessibility calls. An app that hangs can hold a capture, and with it a quit, for as long as macOS allows. | Limit added in slice 4. |
+| R2 | The panic hook writes formatted panic messages to the log. A message from a library can contain the text it was working on, which the privacy promise rules out. No such case is known. | Closed in slice 5. |
+| R3 | Nothing checks that the packaged app starts. A mistake in the content policy, a capability or an entitlement would reach a release. | CI start-up check in slice 6. |
+| R4 | macOS 15.4 introduced a permission for reading the clipboard from code. The clipboard fallback could then show a macOS question. Whether and when macOS asks could not be tested. | Open. Listed for the owner to try. |
+| R5 | The app says it supports macOS 10.15, but no test runs there. | Open. A product decision for the owner. |
+
+## Decisions
+
+*Necessary* fixes a verified problem. *Optional* is an improvement that was judged worth its cost.
+
+### 1. One registry owns the state of the provider panes (necessary: W1, W4, D11)
+
+- **Problem.** The same facts live in two objects, each with its own lock and its own rules for
+  failure.
+- **Today.** `ProviderLifecycle` holds the pending request, the generation and the loading flag.
+  `ProviderNavigationCoordinator` holds the generation, the revision and the full navigation state.
+- **Alternatives.** Keep both and add a wrapper that updates them together: the duplicate remains.
+  `RwLock` instead of `Mutex`: reads are rare and take nanoseconds, so it adds rules without a gain.
+  An actor with a channel: more machinery than a map of two entries deserves.
+- **Choice.** One `ProviderPanes` with one ordinary `Mutex` around a plain state machine. A pane that
+  was closed has no navigation state and no pending request, because the type has no room for them.
+- **Why.** One lock makes "which page is this, is it loading, who is waiting" one question. Tauri and
+  Tokio both recommend the ordinary mutex when no lock is held across an `await` [7].
+- **Trade-offs.** The module that serves navigation and the one that serves placement now share a type.
+- **Risks.** Changing the order in which a pane is closed. The order stays, and the tests move along.
+- **Migration.** None. Generation numbers grow from 32 to 64 bits, which also removes the code for
+  running out of them.
+
+### 2. Settings are read and written away from the main thread (necessary: W2)
+
+- **Problem.** A save blocks the window until the disk confirms up to three flushes.
+- **Today.** Commands without `async`, which Tauri runs on the main thread [1].
+- **Alternatives.** Fewer flushes: faster, but a power cut could then lose a save. A writer thread with
+  a queue: ordered, but the frontend would no longer learn whether a save worked.
+- **Choice.** Asynchronous commands that do the file work in `spawn_blocking`. The existing lock and
+  the revision per key keep late saves from winning. Quitting takes the same lock, so a save that has
+  started always finishes.
+- **Why.** It is the smallest change, and the ordering rules it needs already exist.
+- **Trade-offs.** Two saves can run in any order. That is what the revisions are for.
+- **Risks.** A save that has not started when the app quits is lost, as it was before.
+- **Migration.** None. The file does not change.
+
+### 3. Prompter never overwrites data it could not read (necessary: W3, D4)
+
+- **Problem.** Damaged settings either block every save forever or disappear at the next one.
+  Instructions the app does not understand disappear the same way.
+- **Today.** The backup is used when the main file fails for any reason, and the main file is then
+  replaced.
+- **Alternatives.** Refuse to save until the user repairs the file: safe, but it leaves someone who
+  cannot do that with a broken app. Replace it and only log: that is the problem. A native command that
+  copies the file whenever the frontend asks: one more command, and a copy at every launch.
+- **Choice.** Two rules. A file that can be read but makes no sense is **renamed** to
+  `settings.damaged-1.json` (the next free number) before anything is written, and the interface says
+  so and names it. A file that cannot be read at all is **left alone**, and saving is refused.
+  Instructions that cannot be read are kept in the settings file under `unreadablePresets`, in the same
+  atomic write that replaces them.
+- **Why.** Each side keeps what it is responsible for: Rust owns the file, the frontend owns the format
+  of the instructions. Neither can destroy what it does not understand.
+- **Trade-offs.** A main file that cannot be opened is no longer replaced from the backup. The user sees
+  an error instead of silently getting older settings.
+- **Risks.** Renaming a healthy file by mistake. Only content that was read completely and failed to
+  parse counts as damaged, and each case has a test.
+- **Migration.** None. Files written by earlier versions are read unchanged.
+
+### 4. macOS decides the appearance (necessary: D5)
+
+- **Problem.** Two mechanisms style the interface, the system setting and a CSS class, and they can
+  disagree. Provider pages follow only the first.
+- **Today.** Light or Dark, stored after the first choice. The system setting is read once at start.
+- **Alternatives.** Keep the class and remove the media queries: the title bar, menus, native controls
+  and provider pages would still follow macOS. Remove the choice, which Apple recommends [8]: it would
+  take away something users already set. Let the frontend apply the choice at start: the window is shown
+  before that code runs, so it would flash.
+- **Choice.** Three options: System, Light and Dark. The choice sets the appearance of the application
+  itself through Tauri's `set_theme`. Rust applies it before the window appears. Styles only use
+  `prefers-color-scheme`, and every colour that changes is a variable defined in one place.
+- **Why.** WebKit takes `prefers-color-scheme` from the appearance of the application, so one switch
+  reaches the interface, the title bar, the menus and the provider pages.
+- **Trade-offs.** ChatGPT and Gemini follow Prompter's choice when they are set to "System". That is
+  consistent, but new.
+- **Risks.** The chain was read in source, not seen. A test that runs a real app on macOS covers it.
+- **Migration.** None. A stored `light` or `dark` keeps its meaning. No stored value means System,
+  which is how it already behaves.
+
+### 5. The window has one place for a dialog (necessary: D3)
+
+- **Problem.** Two stores each decide whether their dialog is open, and three other modules have to
+  know all of them.
+- **Alternatives.** Close the topmost dialog only: the editor would still sit under Settings, where the
+  user cannot see it. The HTML `<dialog>` element: it manages a stack, but needs Safari 15.4.
+- **Choice.** One small store that holds the open dialog, or none. A capture that fails for a missing
+  permission opens Settings only when no dialog is open. The message is shown either way.
+- **Why.** Two dialogs at once become impossible to express, and hiding the pane needs one question
+  instead of a list that every new dialog must join.
+- **Trade-offs, risks, migration.** The store has to name the dialogs of all features. Nothing is
+  stored on disk.
+
+### 6. Frontend modules depend in one direction (necessary: W5)
+
+- **Choice.** `app` composes, `features` implement, `shared` knows neither. Among the features,
+  `instructions`, `quickCapture` and `lifecycle` stand alone, `providers` may use them, and `settings`
+  may use all. ESLint enforces it. The sidebar moves to `app`, because it puts four features together.
+- **Alternatives.** A package per feature: too much for 6,000 lines. Only writing the rule down: that is
+  what happened to the native contracts.
+- **Why.** The order already exists in the design. Six imports break it.
+- **Trade-offs, risks, migration.** Files move, so their history needs `git log --follow`.
+
+### 7. Both sides of the native interface are tested against one file (necessary: W6)
+
+- **Choice.** `contracts/ipc.json` lists the command names, settings keys and error codes, and has one
+  example of each payload. Rust tests check that Rust produces exactly these. Frontend tests check that
+  the frontend accepts them. Each feature keeps its own Zod schemas next to its gateway.
+- **Alternatives.** Generated types (`specta`, `ts-rs`): a build step and a dependency, and generated
+  types still do not check a value that arrives at run time. The Zod schemas do.
+- **Why.** The file adds nothing to the app. A change on one side alone fails a test.
+- **Trade-offs, risks, migration.** A new payload needs an example. No contract changes shape because of
+  it.
+
+### 8. An empty Accessibility answer means "unknown" (necessary: D1, D2; R1)
+
+- **Problem.** "Nothing selected" and "this editor hides long selections" look the same.
+- **Alternatives.** Compare the length of the selected range: VS Code empties that too. A list of
+  known editors: it would never be complete.
+- **Choice.** An empty answer continues with the guarded copy, like a missing one. An answer that is
+  only spaces is still a selection without text. Every Accessibility call gets a limit of one second.
+- **Trade-offs.** With nothing selected, the answer takes 1.5 seconds longer, and the message becomes
+  "Nothing was copied. Select some text", which is the better one. Editors that copy the whole line when
+  nothing is selected will do so.
+- **Risks.** An app that needs more than a second to answer now takes the copy route.
+- **Migration.** None.
+
+### 9. Least privilege and explained `unsafe` (necessary: W7, W8, W9; R2)
+
+- **Choice.** All three entitlements go. `style-src` allows only Prompter's own files, and
+  `form-action 'none'` is added. AppKit calls use the typed bindings. The log keeps where a panic
+  happened, and its message only when that is a fixed text from the source code. A Clippy lint requires
+  a safety comment on every `unsafe` block.
+- **Why.** WebKit runs page scripts in its own process, which carries its own JIT entitlement [3].
+  Apple warns that `allow-unsigned-executable-memory` exposes an app to memory-safety attacks [5].
+  Prompter sends no Apple Events: launch at login uses a launch agent. Tauri's documentation says
+  `'unsafe-inline'` has no effect in a built app, but its source shows that this is only so when the
+  page contains a `<style>` element [4]. Prompter's does not, so today the exception is in force.
+- **Alternatives.** Keep them in case they are needed: they were added by assumption, and one of the
+  three comments is wrong.
+- **Risks.** Entitlements only matter in a signed build. The CI start-up check runs one.
+
+### 10. CI starts the packaged app (optional: R3)
+
+- **Choice.** CI signs the app ad hoc, which turns on the hardened runtime, starts it, and waits until
+  the log shows that the interface has loaded its settings and that a provider pane was created.
+- **Alternatives.** A WebDriver suite: Tauri has no driver for WKWebView on macOS. A manual checklist:
+  it exists in `RELEASING.md`, and stays.
+- **Why.** One check covers the content policy, capabilities, entitlements, start-up order and pane
+  creation, on a real Mac, at every push.
+- **Trade-offs.** About a minute of CI time, and a dependency on the wording of two log lines.
+
+### 11. Toolchain policy (optional)
+
+- **Rust.** Stays at 1.88.0, edition 2021. `rust-version` and the pinned toolchain are the same number
+  on purpose: Prompter is an application, nobody builds it with another compiler, and one version means
+  CI and developers see the same lints. Raise both together, when a dependency or a security fix needs it.
+- **TypeScript.** From 5.8.3 to 6.0.3. TypeScript only fixes bugs in its newest releases. The only change
+  the code needs comes from version 6 no longer adding Node's types to every file, which is right for
+  code that runs in a browser. TypeScript 7 is not possible yet: `typescript-eslint` 8.77 requires a
+  version below 6.1.
+- **Lint.** `noUncheckedIndexedAccess` and type-aware ESLint rules are turned on. They found nothing
+  wrong in the application code, and they catch forgotten promises, which this code has many chances to
+  forget.
+- **Not upgraded.** Tauri stays at 2.11 by decision. Vite 8, Vitest 5, `plugin-react` 6 and jsdom 31 are
+  new major versions with no fix or feature Prompter needs. `npm audit` and `cargo audit` are clean.
+
+### Considered and left alone
+
+- **Context or a reducer instead of Zustand.** The stores are used outside React as well, by the
+  placement machine and native events. Context cannot do that.
+- **Events instead of commands, or the reverse.** Commands ask and answer, events announce. The code
+  already follows that.
+- **`NSPasteboard` notifications instead of polling.** AppKit offers none for changes by other apps.
+- **Reading the clipboard's text in Rust plugins.** The plugins save one text value. Prompter restores
+  every format of every item.
+
+## Sources
+
+1. Tauri 2, [Calling Rust](https://v2.tauri.app/develop/calling-rust/): commands without `async` run on
+   the main thread.
+2. Rust 1.88 standard library,
+   [`fs/unix.rs`](https://github.com/rust-lang/rust/blob/1.88.0/library/std/src/sys/fs/unix.rs):
+   `sync_all` uses `F_FULLFSYNC` on Apple systems.
+3. WebKit,
+   [`process-entitlements.sh`](https://github.com/WebKit/WebKit/blob/main/Source/WebKit/Scripts/process-entitlements.sh):
+   the web content process carries the JIT entitlement.
+4. Tauri 2, [Content Security Policy](https://v2.tauri.app/security/csp/), and tauri 2.11.6,
+   `src/manager/mod.rs` (`replace_csp_nonce`): a style nonce is only added when the page has a `<style>`.
+5. Apple, entitlements
+   [allow-jit](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.cs.allow-jit),
+   [allow-unsigned-executable-memory](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.cs.allow-unsigned-executable-memory)
+   and
+   [automation.apple-events](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.automation.apple-events).
+6. Tauri 2, [macOS Application Bundle](https://v2.tauri.app/distribute/macos-application-bundle/): only
+   add the entitlements the app needs.
+7. Tauri 2, [State Management](https://v2.tauri.app/develop/state-management/), which quotes Tokio's advice
+   on ordinary and asynchronous mutexes.
+8. Apple, [Human Interface Guidelines: Dark Mode](https://developer.apple.com/design/human-interface-guidelines/dark-mode):
+   avoid an app-specific appearance setting. For the native path: tao 0.35.3 `set_ns_theme` sets
+   `NSApplication.appearance`, and WebKit's `WebViewImpl::effectiveAppearanceIsDark` reads the view's
+   effective appearance.
+9. MDN, [`<button>`: clicking and focus](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/button#clicking_and_focus):
+   Safari does not focus a clicked button, by design.
+10. WebKit,
+    [`HTMLFormControlElement.cpp`](https://github.com/WebKit/WebKit/blob/main/Source/WebCore/html/HTMLFormControlElement.cpp),
+    `isMouseFocusable`.
+11. MDN, [`keydown`](https://developer.mozilla.org/en-US/docs/Web/API/Element/keydown_event): ignore events
+    that belong to text composition.
+12. VS Code,
+    [`textAreaEditContext.ts`](https://github.com/microsoft/vscode/blob/main/src/vs/editor/browser/controller/editContext/textArea/textAreaEditContext.ts):
+    on macOS, only selections under 500 characters are written to the field that Accessibility reads.
+13. Chromium, `browser_accessibility_cocoa.mm`: `AXSelectedText` is empty for a caret without a selection.

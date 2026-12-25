@@ -1,0 +1,490 @@
+# Implementation plan
+
+This plan carries out the decisions in [architecture-review.md](architecture-review.md). Someone who
+has read neither the code nor the review can start here. IDs such as D3 or W1 point to the findings
+in the review, where the evidence, the affected files and the severity are listed.
+
+The [progress table](#progress) says what is done and how it was checked.
+
+## Context
+
+### What Prompter does
+
+Prompter is a macOS app with a sidebar of instructions, a text box, and the real ChatGPT or Gemini
+website in a pane beside them. The user picks an instruction and enters text. Prompter puts the
+instruction and the text together and writes them into the website's own input box. It never presses
+Send.
+
+Quick Capture is the second half. A global shortcut (⇧ ⌘ P unless changed) takes the text selected in
+any app and brings it into Prompter's text box.
+
+### Stack
+
+| Part | Version | Note |
+|---|---|---|
+| Tauri | 2.11.6 with `unstable` | **Do not upgrade.** Several webviews in one window is an unstable API. |
+| wry, tao | 0.55.1, 0.35.3 | They come with Tauri. Check their behaviour in the installed source. |
+| Rust | 1.88.0, edition 2021 | Pinned in `rust-toolchain.toml`. |
+| objc2 crates | 0.6 and 0.3 | Typed AppKit and WebKit bindings. |
+| React, Zustand, Zod | 19.2, 5.0, 4.6 | The React Compiler handles memoisation. |
+| TypeScript, Vite, Vitest | 5.8.3 (6.0.3 after slice 10), 7.3, 4.1 | |
+
+### How it works today
+
+- One permanent window named `main` holds the interface, which is itself a webview. Each provider is a
+  second webview placed on top of it, in the same window. It is a native view, so it covers any HTML
+  below it. Dialogs can only be seen when the pane is hidden.
+- The frontend measures where the pane belongs and tells Rust, which stores the distance to each edge.
+- Provider pages have no access to native commands. The script that fills in the prompt answers by
+  navigating to a `prompter://` address, which Rust intercepts and checks.
+- Closing the window hides the app. The global shortcut keeps working.
+
+### Placing a prompt
+
+```mermaid
+sequenceDiagram
+    participant UI as placement.ts
+    participant Rust as provider/commands.rs
+    participant Panes as provider/panes.rs
+    participant Page as Provider page
+    UI->>Rust: place_prompt(request ID, text, instruction)
+    Rust->>Rust: compose, check the host, build the script
+    Rust->>Panes: register the request (refused while loading)
+    Rust->>Page: show, focus, run the script
+    Rust-->>UI: accepted
+    Page->>Page: check the host again, fill the editor
+    Page->>Rust: prompter://prompt-filled?request ID
+    Rust->>Panes: is this the request in progress?
+    Rust-->>UI: event prompt-filled
+```
+
+### Native interface
+
+Twenty commands, listed in `src-tauri/src/command_manifest.rs` and allowed one by one in
+`capabilities/default.json`. Every reply and event carries a `version`. Errors are
+`{version, code, message}`, and the frontend decides by `code`, never by text. After slice 7,
+`contracts/ipc.json` has an example of each payload.
+
+| Event | From | Meaning |
+|---|---|---|
+| `prompter://provider-navigation-state` | Rust | Loading, back and forward state of a pane |
+| `prompter://prompt-filled`, `prompter://provider-error` | Rust, after the page answered | Result of a placement |
+| `prompter://quick-capture-ready` | Rust | A capture result waits to be fetched |
+| `prompter://main-window-visibility` | Rust | The window was shown or closed |
+| `prompter://app-shortcut` | Rust | A menu shortcut was pressed |
+
+### Who owns which state
+
+| State | Owner | Stored in |
+|---|---|---|
+| Instructions, selection, theme, provider, new-chat settings | Frontend stores | `settings.json`, keys in `SETTINGS_KEYS` |
+| Quick Capture shortcut, window frame | Rust | `settings.json`, keys the frontend cannot write |
+| Pane generation, loading state, pending request | Rust, `provider/panes.rs` after slice 2 | Memory |
+| Captured text | Rust queue until confirmed, then the text box | Memory only, never on disk |
+| Launch at login | macOS launch agent | macOS |
+| Provider sessions | WebKit | WebKit's own storage. Prompter never touches it. |
+
+### What macOS demands
+
+- AppKit and WebKit objects are used on the main thread only. Tauri's readers (`url()`, `bounds()`,
+  `add_child()`) wait for the main thread, so they must never run while holding a lock that main-thread
+  code takes. Actions (`show()`, `eval()`) are only queued.
+- Reading other apps needs the Accessibility permission, sending ⌘C a second one. Both can be missing.
+- Permissions belong to the app's signature. A build signed differently has to ask again.
+- `.agents/skills/prompter-tauri-macos/SKILL.md` lists the traps. Read it before changing `src-tauri/`.
+
+## Problems
+
+Evidence, files and today's behaviour are in the review. This adds the cause, what should happen, and
+what it costs to leave things alone. Priority 1 means the user can lose data or a main feature fails.
+
+| ID | Root cause | Expected behaviour | If left unchanged | Priority | Risk of the change |
+|---|---|---|---|---|---|
+| D1 | The list of keys to wait for was not extended when the shortcut became configurable | A capture waits for every key a shortcut can use | Captures fail or trigger commands in other apps | 1 | Low |
+| D2 | An empty answer was taken as "nothing selected" | Continue with the copy method | Long selections in VS Code never work | 1 | Medium: more captures use the clipboard |
+| D3 | Two stores each open their own dialog | One dialog at a time | Drafts are lost | 1 | Low |
+| D4 | The decoder skips what it does not know and tells nobody | The original is kept, and the user is told | Instructions are lost, for example after going back to an older version | 1 | Medium: persistence |
+| W3 | A file that cannot be parsed counts as an error or as absent, depending on the backup | It is kept under another name, and the app goes on | Nothing can be saved, or the damaged file is overwritten | 1 | Medium: persistence |
+| W1 | Navigation state was added beside the older lifecycle state | One owner | Every change must keep two copies equal | 2 | Medium: central to placing prompts |
+| W2 | The commands were written without `async` | Saving never blocks the window | Stutter with every selection | 2 | Medium: order of saves |
+| D5 | A CSS class was added on top of system-driven colours | One source decides the appearance | Unreadable text for part of the users | 2 | Medium: every colour is touched |
+| D6 | Cancelling only looks at the request that was sent | Cancelling works at every step | The pane covers a dialog, or a message stays forever | 2 | Medium |
+| D7 | The code expects a clicked button to have focus | Recording ends when the user goes elsewhere | Typing is swallowed | 2 | Low |
+| D8 | The message only checks one of two permissions | It names what is missing | The user is told a broken feature works | 2 | Low |
+| D9 | Closing never looked at unsaved text | Ask once before losing edits or deleting | Lost edits | 2 | Low |
+| D10 | The text was written before the shortcut could change | The menu shows the current shortcut | Wrong information | 2 | Low |
+| D11 | The rule came later than the code | One rule everywhere | One crashed thread disables placement or saving | 2 | Low |
+| W5 | The direction of dependencies was never written down | Lint refuses a wrong import | Features cannot be changed alone | 2 | Low: files move |
+| W6 | Both sides describe the contract by hand | A one-sided change fails a test | The app rejects valid answers at run time | 2 | Low |
+| W8 | Exceptions were added in case they were needed | Only what the app uses | A larger attack surface | 2 | Medium: only a signed build shows a mistake |
+| R1 | No limit was set | One second per call | A frozen app delays capturing and quitting | 2 | Low |
+| R2 | The panic hook logs whatever it is given | Only fixed texts reach the log | Private text could be logged | 2 | Low |
+| R3 | CI only builds the app | CI also starts it | A build that cannot start is found by a user | 2 | Low |
+| W4 | The check comes after the action | Refuse first, then act | The pane takes the focus although nothing is placed | 3 | Low |
+| W7, W9 | Early code, older than the typed bindings and the comment rule | Typed calls, every `unsafe` explained | Mistakes the compiler could catch | 3 | Low |
+| D12, D13 | Left behind by earlier changes | Gone, or true | Readers are misled | 3 | None |
+| D14 | Never measured or tested | At least 4.5:1 contrast, labels that are read out | Harder to read and use | 3 | Low |
+
+## Target architecture
+
+```mermaid
+flowchart TB
+    subgraph Frontend
+        app["app: composition, start-up, sidebar, shortcuts"]
+        settings["features/settings"]
+        providers["features/providers"]
+        base["features/instructions, quickCapture, lifecycle"]
+        shared["shared: UI parts, notices, dialog, native settings access"]
+        app --> settings --> providers --> base --> shared
+    end
+    subgraph Rust
+        lib["lib.rs: wiring only"]
+        provider["provider: panes, placement, navigation, bridge"]
+        capture["quick_capture"]
+        lifecycle["app_lifecycle: window, tray, quit, appearance"]
+        store["settings: keys and sessions, file"]
+        platform["platform: AppKit and WebKit"]
+        lib --> provider & capture & lifecycle & store
+        provider & lifecycle --> platform
+        capture & lifecycle --> store
+    end
+    Frontend <-->|"20 allowed commands, 6 events"| Rust
+```
+
+An arrow means "may use". Each frontend layer may also use every layer below it.
+
+**Frontend.** `app` puts features together and starts the app. A feature owns its store, its access to
+native commands, its schemas and its components. `shared` knows no feature. ESLint enforces this.
+
+**Rust.** `lib.rs` only connects. Each module owns its commands, its state and its error type. Decisions
+live in plain functions or behind a trait, so tests need no Mac. `platform` holds the AppKit and WebKit
+calls, apart from those of Quick Capture, which stay in `quick_capture/macos.rs`.
+
+**State.** Every fact has one owner. In Rust that is a small `Mutex` per module, never held across an
+`await` or a call that waits for the main thread. A poisoned lock is recovered, as `AGENTS.md` requires.
+
+**Errors.** Rust returns a typed error with a code. The frontend turns it into one message in the status
+bar. Nothing fails silently: what the user cannot act on goes to the log.
+
+**Settings.** Loading and saving happen on a worker thread:
+
+```mermaid
+flowchart LR
+    read["Read settings.json"] -->|valid| use["Use it"]
+    read -->|missing| backup["Read settings.json.bak"]
+    read -->|damaged| aside["Rename to settings.damaged-N.json"] --> backup
+    read -->|cannot be opened| stop["Error. Nothing is written"]
+    backup -->|valid| use
+    backup -->|missing| defaults["Start with defaults"]
+    backup -->|damaged| aside2["Rename as well"] --> defaults
+    backup -->|cannot be opened| stop
+```
+
+**Security.** Unchanged in principle and stricter in detail: only the interface may call native
+commands, provider pages may not, every value from the page or the frontend is checked again in Rust,
+and the app holds no entitlement.
+
+**Lifetime of a pane.** Created on demand, hidden when another provider or a dialog is in front, kept
+until the app quits. Closing keeps its order: retire the generation, remove the observer, close.
+
+## How to check a slice
+
+Run `nvm use` first.
+
+- **Frontend:** `npm test`, `npm run lint`, `npm run build`
+- **Rust, on Linux:** `cargo fmt --manifest-path src-tauri/Cargo.toml -- --check` and the macOS clippy
+  command from `AGENTS.md`
+- **Rust, on a Mac:** `npm run check`
+- **CI:** a push to `main` runs all of it on macOS, builds the app and, after slice 6, starts it
+
+Tests run on Linux do not replace the macOS run. A slice counts as done when the local checks pass, and
+as verified when CI has passed on macOS.
+
+To undo a slice, revert its commit. Slices 3 and 9 also touch stored data. Their notes say why going back
+is safe.
+
+## Slices
+
+### 1. Remove what is dead or untrue
+
+1. **Objective:** the repository contains only what is used and says only what is true.
+2. **Solves:** D12, D13.
+3. **Read first:** `src-tauri/src/lib.rs` (permission test), `README.md`.
+4. **New files:** none.
+5. **Change or remove:** remove `src-tauri/permissions/autogenerated/probe_dom_metrics.toml` and the five
+   `src/features/*/index.ts`. Change `src/shared/schemas.ts`, `src/shared/settingsGateway.ts`,
+   `provider/commands.rs`, `README.md`.
+6. **Do:** delete the six unused schemas. Replace the four `event=trace` lines with one
+   `event=provider_pane_created`. Correct the README and the comment on unknown keys.
+7. **Needs:** nothing.
+8. **Contracts:** none change.
+9. **macOS:** nothing.
+10. **Tests:** a new Rust test compares the files in `permissions/autogenerated` with the command list.
+11. **Check with:** Frontend, Rust.
+12. **Done when:** no unused export or permission is left, and the new test fails if one is added.
+13. **Risk and recovery:** none.
+
+### 2. One registry for the provider panes
+
+1. **Objective:** one object answers which page a pane shows, whether it is loading, and which prompt is
+   waiting.
+2. **Solves:** W1, W4, part of D11.
+3. **Read first:** `provider/commands.rs`, `provider/navigation.rs`, `provider/bridge.rs`.
+4. **New files:** `provider/panes.rs`.
+5. **Change or remove:** `ProviderLifecycle` and `ProviderNavigationCoordinator` go. Change
+   `provider/{commands,navigation,bridge,mod}.rs`, `lib.rs`, and the size limit on counters in the
+   frontend's navigation schema.
+6. **Do:** `ProviderPanes` holds the asynchronous lock for pane operations and one `Mutex`. Each entry has
+   a generation, a revision, and an optional live part with the navigation snapshot and the pending
+   request. Closing a pane drops the live part. `place_prompt` registers the request before it shows or
+   focuses the pane, and withdraws it if any later step fails.
+7. **Needs:** slice 1, because both change `commands.rs`.
+8. **Contracts:** the payload keeps its shape. Generation and revision can exceed 32 bits.
+9. **macOS:** the order for closing a pane stays. No lock is held while calling Tauri.
+10. **Tests:** move the existing tests for both objects. Add: a closed pane reports nothing as loading or
+    pending, a retired generation cannot register a request, a panic while the lock is held does not
+    disable the registry.
+11. **Check with:** Frontend, Rust, CI.
+12. **Done when:** a pane's state is stored in one place, and all earlier behaviour is still tested.
+13. **Risk and recovery:** placing prompts depends on it. The tests of the old objects are the safety net.
+
+### 3. Settings that cannot be lost
+
+1. **Objective:** saving never blocks the window, and Prompter never overwrites what it could not read.
+2. **Solves:** W2, W3, D4, part of D11.
+3. **Read first:** `settings.rs`, `app_lifecycle/window_geometry.rs`, `src/shared/settingsGateway.ts`,
+   `src/shared/bootstrap.ts`, `src/features/instructions/{storage,store}.ts`.
+4. **New files:** `src-tauri/src/settings/mod.rs` (keys, sessions, commands) and
+   `src-tauri/src/settings/file.rs` (reading, recovering, replacing), from `settings.rs`.
+5. **Change or remove:** `lib.rs`, the callers of the string helpers, the four frontend files above,
+   `README.md`, `PRIVACY.md`.
+6. **Do:** make both commands asynchronous and do the work in `spawn_blocking`. Follow the diagram above
+   for reading. Remember a recovery until the frontend loads, and show it as a message that names the
+   file. On quit, take the settings lock once, so a save in progress finishes. In the frontend,
+   `decodeStoredInstructions` reports whether it understood everything. If not, the original goes into
+   `unreadablePresets` with the next save of the library.
+7. **Needs:** nothing.
+8. **Contracts:** `load_settings` moves to version 2 and gains `recovery`, which is `null` or
+   `{keptAs: string[], restoredFrom: "backup" | "defaults"}`. New frontend key `unreadablePresets`.
+9. **macOS:** `sync_all` is a full flush and can take long on a slow disk. Quitting waits for one save.
+   The writer never needs the main thread, so the two cannot block each other.
+10. **Tests:** one per row of the recovery table, including that no byte of a damaged file is lost, that a
+    file that cannot be opened stays as it is, and that names never collide. A realistic document from
+    the current version loads unchanged. In the frontend: an unknown version, a broken entry and a
+    duplicate each keep the original.
+11. **Check with:** Frontend, Rust, CI.
+12. **Done when:** no path replaces a file or a list of instructions that was not understood.
+13. **Risk and recovery:** see [Data safety](#data-safety).
+
+### 4. Quick Capture that works with every shortcut and editor
+
+1. **Objective:** captures work with any allowed shortcut and with long selections, and cannot hang.
+2. **Solves:** D1, D2, D10, R1, part of D11.
+3. **Read first:** `quick_capture/{mod,service,macos,shortcut}.rs`, `app_lifecycle/tray.rs`.
+4. **New files:** none.
+5. **Change or remove:** the files above, `SECURITY.md`, the project skill.
+6. **Do:** wait for ⌘, ⇧, ⌥ and ⌃. Treat an empty selected text like a missing one. Set the time limit for
+   Accessibility once, on the system-wide element, which applies it to the whole process. Keep the tray's
+   menu item and update its text after every registration change.
+7. **Needs:** nothing.
+8. **Contracts:** none change.
+9. **macOS:** menu items may only change on the main thread. Tauri's `set_text` takes care of it, but waits,
+   so no lock may be held.
+10. **Tests:** an empty answer continues with the copy, spaces do not. Each of the four keys counts as held,
+    caps lock does not. The tray text for a working and a refused shortcut.
+11. **Check with:** Rust, CI.
+12. **Done when:** the tests pass, and the list for the owner names what to try by hand.
+13. **Risk and recovery:** more captures use the clipboard. The guarded order of steps is unchanged.
+
+### 5. Typed native calls and least privilege
+
+1. **Objective:** the compiler checks native calls, and the app asks for nothing it does not use.
+2. **Solves:** W7, W8, W9, R2.
+3. **Read first:** `platform/*.rs`, `quick_capture/macos.rs`, `lib.rs`, `tauri.conf.json`,
+   `entitlements.mac.plist`.
+4. **New files:** none.
+5. **Change or remove:** remove `entitlements.mac.plist`. Change the files above, `Cargo.toml`,
+   `SECURITY.md`.
+6. **Do:** one typed function prepares a pane (corners and resizing). The four observed keys become a list.
+   Explain every `unsafe` block, and turn on the Clippy lint that requires it. Log a panic's message only
+   if it is a fixed text. Limit `style-src` to `'self'` and add `form-action 'none'`.
+7. **Needs:** nothing.
+8. **Contracts:** none change.
+9. **macOS:** the pane is only prepared on the main thread. Without the JIT entitlement, WebKit still
+   compiles page scripts, because it does so in its own process.
+10. **Tests:** which panic messages may be logged. The built interface runs in Chromium under the new
+    policy without a violation.
+11. **Check with:** Frontend, Rust, CI. Slice 6 is the real proof.
+12. **Done when:** no `msg_send!` remains where a typed call exists, and no entitlement is left.
+13. **Risk and recovery:** a missing entitlement only shows in a signed build. Push it together with
+    slice 6. To go back, restore the file and its line in `tauri.conf.json`.
+
+### 6. CI starts the packaged app
+
+1. **Objective:** a build that cannot start never reaches `main` unnoticed.
+2. **Solves:** R3.
+3. **Read first:** `.github/workflows/ci.yml`, `RELEASING.md`.
+4. **New files:** `scripts/check-app-starts.sh`.
+5. **Change or remove:** `ci.yml`, `settings/mod.rs` (one log line), `RELEASING.md`.
+6. **Do:** sign ad hoc in CI, confirm that the hardened runtime is on, start the app, and wait until its
+   log reports `settings_loaded` and `provider_pane_created`. Fail on a panic or after a time limit, and
+   print the log.
+7. **Needs:** slices 1 (pane log line) and 5.
+8. **Contracts:** the script depends on two log lines. A comment at each says so.
+9. **macOS:** CI machines have a logged-in desktop, as `tests/system_quit.rs` already relies on.
+10. **Tests:** the step itself.
+11. **Check with:** CI.
+12. **Done when:** the step passes on `main`.
+13. **Risk and recovery:** a slow machine could make it unreliable. The time limit is generous, and the check
+    does not wait for the provider's website.
+
+### 7. Frontend layers, one dialog, one contract file
+
+1. **Objective:** modules depend in one direction, only one dialog can be open, and both sides of the
+   native interface are tested against the same examples.
+2. **Solves:** D3, D8, W5, W6.
+3. **Read first:** `src/App.tsx`, `src/shared/*`, all stores, `InstructionSidebar.tsx`.
+4. **New files:** `src/app/`, `src/shared/dialog.ts`, a `schemas.ts` in each feature that talks to Rust,
+   `contracts/ipc.json`, and a contract test on each side.
+5. **Change or remove:** move `App.tsx`, `bootstrap.ts`, `useAppShortcuts.ts` and the sidebar to
+   `src/app/`. Remove `src/shared/schemas.ts` and `src/shared/contracts.ts`. Change `eslint.config.js`.
+6. **Do:** the dialog store holds nothing, the settings, or the editor with the ID of an instruction. A
+   failed capture opens Settings only if nothing is open. The sidebar's message covers both permissions.
+   Replace the hand-written parsers by Zod schemas with the same names.
+7. **Needs:** slices 2, 3 and 4, so the contracts are final.
+8. **Contracts:** none change shape. From here on, `contracts/ipc.json` describes them.
+9. **macOS:** the pane is hidden whenever a dialog is open, now by asking one store.
+10. **Tests:** the case that lost a draft. Every state of the sidebar's message. Rust produces, and the
+    frontend accepts, each example. The lists of commands, keys and error codes are equal.
+11. **Check with:** Frontend, Rust, CI.
+12. **Done when:** ESLint rejects an import against the direction, and a changed field fails a test.
+13. **Risk and recovery:** many files move without changing. Moves and changes go into separate commits.
+
+### 8. Interaction faults
+
+1. **Objective:** what the user does has the effect they expect, and nothing is lost by accident.
+2. **Solves:** D6, D7, D9, part of D14.
+3. **Read first:** `placement.ts`, `ShortcutRecorder.tsx`, `ModalBackdrop.tsx`,
+   `InstructionEditorDialog.tsx`, `StatusBar.tsx`, `newChat.ts`.
+4. **New files:** none.
+5. **Change or remove:** the files above and their styles.
+6. **Do:** cancelling a placement ends it at every step and clears its message. The recorder takes the focus
+   when it starts. Escape is ignored during text composition. Closing the editor with unsaved changes asks
+   once, in place. Confirming a deletion needs a second, separate click. Correct the status label and the
+   check for `svg`.
+7. **Needs:** slice 7.
+8. **Contracts:** none change.
+9. **macOS:** WebKit does not focus a clicked button. Every flow that relies on focus must set it.
+10. **Tests:** one for each fault, written so that it fails on the old code.
+11. **Check with:** Frontend, and by hand in Chromium.
+12. **Done when:** each fault has a test.
+13. **Risk and recovery:** placement is the main feature. Its existing tests must pass unchanged.
+
+### 9. One source for the appearance
+
+1. **Objective:** Prompter looks right in every combination of the macOS setting and its own.
+2. **Solves:** D5, the contrast part of D14.
+3. **Read first:** `src/styles/*.css`, the feature styles, `settings/store.ts`, `SettingsDialog.tsx`,
+   `app_lifecycle/mod.rs`.
+4. **New files:** `app_lifecycle/appearance.rs`, `src-tauri/tests/appearance.rs`.
+5. **Change or remove:** remove `src/styles/theme.css`. Change the styles, the settings store and dialog,
+   `capabilities/default.json`, `README.md`, `PRIVACY.md`.
+6. **Do:** System, Light and Dark. Rust applies the stored choice before the window is shown, the frontend
+   applies a new one through Tauri's `set_app_theme`. Colours that differ between light and dark become
+   variables, defined once for each, chosen by `prefers-color-scheme`.
+7. **Needs:** slices 3 and 7.
+8. **Contracts:** the stored `theme` may also be `system`. New permission `core:app:allow-set-app-theme`,
+   the only one this plan adds.
+9. **macOS:** provider pages follow Prompter's choice if they are set to follow the system.
+10. **Tests:** which stored values mean what. A real app on macOS: after each choice, a page sees the right
+    `prefers-color-scheme`. Computed colours of every element before and after, in both appearances. Contrast
+    of all text.
+11. **Check with:** Frontend, Rust, CI.
+12. **Done when:** light and dark look as before where they were right, mixed combinations are gone, and no
+    text is below 4.5:1.
+13. **Risk and recovery:** an older version ignores `system` and follows macOS, so going back is safe.
+
+### 10. TypeScript 6 and stricter checks
+
+1. **Objective:** the compiler and linter find mistakes that today only show at run time.
+2. **Solves:** the toolchain policy (decision 11).
+3. **Read first:** `tsconfig*.json`, `eslint.config.js`, `package.json`.
+4. **New files:** none.
+5. **Change or remove:** the files above, `package-lock.json`, and the six places
+   `noUncheckedIndexedAccess` points at.
+6. **Do:** TypeScript 6.0.3, explicit `types`, `noUncheckedIndexedAccess`, `noImplicitOverride`,
+   `verbatimModuleSyntax`, and type-aware ESLint rules.
+7. **Needs:** slice 8, so the code is final.
+8. **Contracts:** none change.
+9. **macOS:** nothing.
+10. **Tests:** the existing ones.
+11. **Check with:** `npm ci`, Frontend, and a comparison of the built files.
+12. **Done when:** all checks pass without a suppressed rule.
+13. **Risk and recovery:** build tools only. Restoring `package.json` and the lock file undoes it.
+
+## Data safety
+
+**What is stored.** `~/Library/Application Support/app.prompter.desktop/settings.json` and its backup
+`settings.json.bak`: one JSON object, at most 16 MiB, readable by the user only. WebKit keeps provider
+sessions in its own folders. macOS keeps the launch agent and the permissions.
+
+**Format and compatibility.** Unknown keys are preserved. Instructions exist in three shapes: a plain list,
+version 1 and version 2. All three stay readable. The other keys keep their meaning. The current release can
+read files written after this work: it ignores `unreadablePresets`, preserves it, and treats the theme
+`system` as "not chosen".
+
+**Is a migration needed?** No. Nothing that is stored changes its shape, so there is no migration code.
+
+**Protection.** Writes go to a temporary file, are flushed, and replace the old file in one step, after the
+old one was copied to the backup. That stays as it is. New is that content Prompter does not understand is
+moved or kept, never replaced. If moving fails, saving fails too, and the user is told.
+
+**Failure in the middle.** A power cut leaves either the old or the new file, and the backup. A crash between
+moving a damaged file and the next save leaves no main file, which the next start handles by using the
+backup.
+
+**Going back.** `settings.damaged-N.json` and `unreadablePresets` are ordinary JSON files and lists that can
+be put back by hand. `README.md` says how.
+
+## Testing
+
+| Boundary | How |
+|---|---|
+| Decisions in Rust | Unit tests of plain functions, with fakes for the clipboard and the window |
+| Files | Real files in a temporary folder, including damaged and unreadable ones |
+| Native interface | The same examples on both sides, `contracts/ipc.json` |
+| Permissions | Command list, capability and generated files must agree |
+| Stores and components | Vitest with Testing Library, native calls mocked at `invoke` |
+| Fill script | Runs the real script against a page in jsdom |
+| AppKit | Real apps on macOS CI: quitting, appearance, start-up of the packaged app |
+| Provider websites | By hand. They change without notice, and automated logins are not acceptable |
+
+A test exists for behaviour that would hurt the user if it broke. There is no target for the number of
+tests or for coverage.
+
+## Handover
+
+**Must not change:** the Tauri version and its `unstable` feature, the bundle identifier, the origin checks
+in Rust and in the page, the order of steps in a capture and in closing a pane, and that Prompter never
+presses Send.
+
+**To continue:** find the first slice in the table that is not verified, read its entry and the findings it
+solves, and run the checks before changing anything.
+
+## Progress
+
+| Slice | State | Evidence |
+|---|---|---|
+| 1 | Planned | |
+| 2 | Planned | |
+| 3 | Planned | |
+| 4 | Planned | |
+| 5 | Planned | |
+| 6 | Planned | |
+| 7 | Planned | |
+| 8 | Planned | |
+| 9 | Planned | |
+| 10 | Planned | |
+
+Before the first change, at `d523ca6`: 173 frontend tests, ESLint, build, version check, `cargo fmt` and
+Clippy for macOS passed on Linux. The Rust tests, `cargo audit` and the universal build passed on macOS CI.
