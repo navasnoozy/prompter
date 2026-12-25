@@ -1,9 +1,8 @@
 // @vitest-environment jsdom
 import { renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { useInstructionStore } from "../features/instructions/store";
 import { useProviderStore } from "../features/providers/store";
-import { useSettingsStore } from "../features/settings/store";
+import { closeDialog, openDialog, type Dialog } from "../shared/dialog";
 import { useAppShortcuts } from "./useAppShortcuts";
 
 const native = vi.hoisted(() => ({
@@ -30,8 +29,7 @@ describe("application shortcuts", () => {
     native.handler = undefined;
     native.unlisten.mockReset();
     native.placeCurrentPrompt.mockReset();
-    useSettingsStore.setState({ showSettings: false });
-    useInstructionStore.setState({ editorTarget: null });
+    closeDialog();
     useProviderStore.setState({ isPlacing: false });
   });
 
@@ -52,18 +50,32 @@ describe("application shortcuts", () => {
     expect(native.unlisten).toHaveBeenCalledTimes(1);
   });
 
-  it("ignores malformed events and shortcuts while a dialog is open", async () => {
+  it("ignores malformed events", async () => {
     const setProvider = vi.fn();
     useProviderStore.setState({ setProvider });
-    useSettingsStore.setState({ showSettings: true });
     renderHook(() => useAppShortcuts());
     await waitFor(() => expect(native.handler).toBeTypeOf("function"));
 
     native.handler?.({ payload: { version: 99, action: "select_gemini" } });
-    native.handler?.({
-      payload: { version: 1, action: "select_gemini" },
-    });
+    native.handler?.({ payload: { version: 1, action: "select_other" } });
 
     expect(setProvider).not.toHaveBeenCalled();
+  });
+
+  it.each<Dialog>([
+    { kind: "settings" },
+    { kind: "instructionEditor", instructionId: null },
+  ])("ignores shortcuts while the dialog $kind is open", async (dialog) => {
+    const setProvider = vi.fn();
+    useProviderStore.setState({ setProvider });
+    openDialog(dialog);
+    renderHook(() => useAppShortcuts());
+    await waitFor(() => expect(native.handler).toBeTypeOf("function"));
+
+    native.handler?.({ payload: { version: 1, action: "select_gemini" } });
+    native.handler?.({ payload: { version: 1, action: "place_prompt" } });
+
+    expect(setProvider).not.toHaveBeenCalled();
+    expect(native.placeCurrentPrompt).not.toHaveBeenCalled();
   });
 });

@@ -22,18 +22,14 @@ import type {
 import { normalizeInstructionDraft } from "./model";
 import { encodeLibrary, type StoredInstructions } from "./storage";
 
-export type EditorTarget = "new" | InstructionPreset | null;
-
 type InstructionState = {
   library: InstructionLibrary;
   /** Stored data that every save has to keep, see `StoredInstructions`. */
   unreadable: StoredInstructions["unreadable"];
-  editorTarget: EditorTarget;
   select: (id: string) => void;
-  saveDraft: (draft: InstructionDraft) => void;
+  /** Says why and returns `false` if the draft cannot be an instruction. */
+  saveDraft: (draft: InstructionDraft) => boolean;
   deleteInstruction: (id: string) => void;
-  openEditor: (target: Exclude<EditorTarget, null>) => void;
-  closeEditor: () => void;
 };
 
 let persistenceSequence = 0;
@@ -59,7 +55,6 @@ function persistLibrary(
 export const useInstructionStore = create<InstructionState>()((set, get) => ({
   library: createInstructionLibrary(createDefaultInstructions()),
   unreadable: [],
-  editorTarget: null,
 
   select: (id) => {
     set((state) => ({ library: selectInstruction(state.library, id) }));
@@ -76,7 +71,7 @@ export const useInstructionStore = create<InstructionState>()((set, get) => ({
         "error",
         "An instruction needs both a name and before-text instruction.",
       );
-      return;
+      return false;
     }
 
     const instruction: InstructionPreset = {
@@ -87,21 +82,15 @@ export const useInstructionStore = create<InstructionState>()((set, get) => ({
       library: normalized.id
         ? updateInstruction(state.library, instruction)
         : addInstruction(state.library, instruction),
-      editorTarget: null,
     }));
     persistLibrary(get(), "Instruction saved");
+    return true;
   },
 
   deleteInstruction: (id) => {
-    set((state) => ({
-      library: removeInstruction(state.library, id),
-      editorTarget: null,
-    }));
+    set((state) => ({ library: removeInstruction(state.library, id) }));
     persistLibrary(get(), "Instruction deleted");
   },
-
-  openEditor: (target) => set({ editorTarget: target }),
-  closeEditor: () => set({ editorTarget: null }),
 }));
 
 export function selectedInstructionOf(state: {

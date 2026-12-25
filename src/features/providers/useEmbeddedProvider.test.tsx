@@ -1,9 +1,8 @@
 // @vitest-environment jsdom
-import { render, waitFor } from "@testing-library/react";
+import { act, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useInstructionStore } from "../instructions/store";
+import { closeDialog, openDialog, type Dialog } from "../../shared/dialog";
 import { useLifecycleStore } from "../lifecycle/store";
-import { useSettingsStore } from "../settings/store";
 import { providerGateway } from "./gateway";
 import { useProviderStore } from "./store";
 import { useEmbeddedProvider } from "./useEmbeddedProvider";
@@ -59,14 +58,39 @@ describe("useEmbeddedProvider", () => {
         mainWindowVisible: true,
       },
     });
-    useInstructionStore.setState({ editorTarget: null });
-    useSettingsStore.setState({ showSettings: false });
+    closeDialog();
     useProviderStore.setState({ provider: "chatgpt", panelOpen: false });
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it.each<Dialog>([
+    { kind: "settings" },
+    { kind: "instructionEditor", instructionId: null },
+  ])("hides the pane while the dialog $kind is open", async (dialog) => {
+    const view = render(<Harness />);
+    await waitFor(() =>
+      expect(useProviderStore.getState().panelOpen).toBe(true),
+    );
+
+    act(() => openDialog(dialog));
+    expect(providerGateway.setVisibility).toHaveBeenLastCalledWith(
+      "chatgpt",
+      false,
+    );
+    expect(useProviderStore.getState().panelOpen).toBe(false);
+
+    act(closeDialog);
+    await waitFor(() =>
+      expect(providerGateway.setVisibility).toHaveBeenLastCalledWith(
+        "chatgpt",
+        true,
+      ),
+    );
+    view.unmount();
   });
 
   it("uses window resize events when ResizeObserver is unavailable", async () => {

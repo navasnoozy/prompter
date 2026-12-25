@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { closeDialog } from "../../shared/dialog";
 import { Icon } from "../../shared/Icon";
 import { ModalBackdrop } from "../../shared/ModalBackdrop";
 import type { InstructionDraft } from "./model";
@@ -9,27 +10,33 @@ const VALIDATION_ID = "instruction-editor-validation";
 const MAX_NAME_LENGTH = 100;
 const MAX_INSTRUCTION_LENGTH = 100_000;
 
-export function InstructionEditorDialog() {
-  const editorTarget = useInstructionStore((state) => state.editorTarget);
-  const canDelete = useInstructionStore(
-    (state) => state.library.instructions.length > 1,
-  );
+const NEW_DRAFT: InstructionDraft = {
+  name: "",
+  beforeText: "",
+  afterText: "",
+  color: "rose",
+};
+
+type InstructionEditorDialogProps = {
+  /** The instruction to edit, or `null` to create one. */
+  instructionId: string | null;
+};
+
+export function InstructionEditorDialog({
+  instructionId,
+}: InstructionEditorDialogProps) {
+  const instructions = useInstructionStore((state) => state.library.instructions);
   const saveDraft = useInstructionStore((state) => state.saveDraft);
   const deleteInstruction = useInstructionStore(
     (state) => state.deleteInstruction,
   );
-  const closeEditor = useInstructionStore((state) => state.closeEditor);
 
-  const instruction = editorTarget === "new" ? null : editorTarget;
-  const [draft, setDraft] = useState<InstructionDraft>(() =>
-    instruction
-      ? { ...instruction }
-      : { name: "", beforeText: "", afterText: "", color: "rose" },
+  const canDelete = instructions.length > 1;
+  const [draft, setDraft] = useState<InstructionDraft>(
+    () => instructions.find(({ id }) => id === instructionId) ?? NEW_DRAFT,
   );
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
-
-  if (editorTarget === null) return null;
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -54,11 +61,16 @@ export function InstructionEditorDialog() {
       );
       return;
     }
-    saveDraft(draft);
+    if (saveDraft(draft)) closeDialog();
+  }
+
+  function remove(id: string) {
+    deleteInstruction(id);
+    closeDialog();
   }
 
   return (
-    <ModalBackdrop onClose={closeEditor}>
+    <ModalBackdrop onClose={closeDialog}>
       <form
         aria-labelledby={TITLE_ID}
         aria-modal="true"
@@ -70,13 +82,13 @@ export function InstructionEditorDialog() {
           <div>
             <p className="eyebrow">Custom behaviour</p>
             <h2 id={TITLE_ID}>
-              {instruction ? "Edit instruction" : "Create instruction"}
+              {instructionId === null ? "Create instruction" : "Edit instruction"}
             </h2>
           </div>
           <button
             aria-label="Close"
             className="icon-button"
-            onClick={closeEditor}
+            onClick={closeDialog}
             type="button"
           >
             <Icon name="close" />
@@ -146,13 +158,13 @@ export function InstructionEditorDialog() {
         </label>
 
         <div className="modal-actions">
-          {instruction && (
+          {instructionId !== null && (
             <button
               className="danger-button"
               disabled={!canDelete}
               onClick={() =>
                 confirmingDelete
-                  ? deleteInstruction(instruction.id)
+                  ? remove(instructionId)
                   : setConfirmingDelete(true)
               }
               title={
@@ -167,7 +179,7 @@ export function InstructionEditorDialog() {
           <span />
           <button
             className="secondary-button"
-            onClick={closeEditor}
+            onClick={closeDialog}
             type="button"
           >
             Cancel

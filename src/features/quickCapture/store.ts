@@ -1,6 +1,6 @@
 import { create } from "zustand";
+import { openDialog } from "../../shared/dialog";
 import { publishNotice } from "../../shared/notices";
-import { useSettingsStore } from "../settings/store";
 import { normalizeQuickCaptureError, quickCaptureGateway } from "./gateway";
 import type { CaptureOutcome, QuickCaptureStatus } from "./model";
 
@@ -216,7 +216,7 @@ function applyOutcome(outcome: CaptureOutcome): void {
     outcome.code === "permission_required" ||
     outcome.code === "accessibility_permission_required"
   ) {
-    useSettingsStore.getState().openSettings();
+    openDialog({ kind: "settings" });
   }
 }
 

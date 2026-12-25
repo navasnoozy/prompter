@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { closeDialog, openDialog, useDialogStore } from "../../shared/dialog";
 import { useNoticeStore } from "../../shared/notices";
 import { quickCaptureGateway } from "./gateway";
 import type { QuickCaptureStatus } from "./model";
@@ -38,6 +39,7 @@ const status = (permission: "granted" | "required"): QuickCaptureStatus => ({
 describe("Quick Capture store", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    closeDialog();
     useCaptureStore.setState({
       sourceText: "",
       status: null,
@@ -156,6 +158,44 @@ describe("Quick Capture store", () => {
       isCapturingClipboard: false,
     });
     expect(useNoticeStore.getState().notice.message).toBe("Ready");
+  });
+
+  describe("when a capture fails for a missing permission", () => {
+    beforeEach(() => {
+      vi.mocked(quickCaptureGateway.listPendingOutcomes).mockResolvedValueOnce([
+        {
+          kind: "failure",
+          version: 3,
+          requestId: "capture-80",
+          code: "accessibility_permission_required",
+          message: "Quick Capture needs Accessibility permission.",
+          permission: "granted",
+          accessibility: "required",
+          durationMs: 3,
+        },
+      ]);
+      vi.mocked(quickCaptureGateway.acknowledgeOutcomes).mockResolvedValue();
+    });
+
+    it("says so and opens Settings", async () => {
+      await drainPendingOutcomes();
+
+      expect(useDialogStore.getState().dialog).toEqual({ kind: "settings" });
+      expect(useNoticeStore.getState().notice).toMatchObject({
+        kind: "error",
+        message: "Quick Capture needs Accessibility permission.",
+      });
+    });
+
+    it("says so and leaves the instruction that is being edited open", async () => {
+      const editor = { kind: "instructionEditor", instructionId: "a" } as const;
+      openDialog(editor);
+
+      await drainPendingOutcomes();
+
+      expect(useDialogStore.getState().dialog).toEqual(editor);
+      expect(useNoticeStore.getState().notice.kind).toBe("error");
+    });
   });
 
   it("retries failed acknowledgements without applying an outcome twice", async () => {

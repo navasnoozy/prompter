@@ -4,10 +4,9 @@ import {
   useRef,
   type RefObject,
 } from "react";
+import { useDialogStore } from "../../shared/dialog";
 import { publishNotice } from "../../shared/notices";
-import { useInstructionStore } from "../instructions/store";
 import { useLifecycleStore } from "../lifecycle/store";
-import { useSettingsStore } from "../settings/store";
 import { providerGateway } from "./gateway";
 import { type Provider, type ProviderBounds } from "./model";
 import {
@@ -40,9 +39,8 @@ export function useEmbeddedProvider(): UseEmbeddedProviderResult {
   const mainWindowVisible = useLifecycleStore(
     (state) => state.status?.mainWindowVisible === true,
   );
-  const editorOpen = useInstructionStore((state) => state.editorTarget !== null);
-  const settingsOpen = useSettingsStore((state) => state.showSettings);
-  const visible = mainWindowVisible && !editorOpen && !settingsOpen;
+  const dialogOpen = useDialogStore((state) => state.dialog !== null);
+  const visible = mainWindowVisible && !dialogOpen;
 
   const hostRef = useRef<HTMLDivElement | null>(null);
   const currentProviderRef = useRef(provider);

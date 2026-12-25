@@ -28,28 +28,25 @@ describe("instruction store", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     initializeInstructionStore({ instructions: [BASE], unreadable: [] }, "base");
-    useInstructionStore.setState({ editorTarget: null });
     useNoticeStore.setState({
       notice: { id: 0, kind: "info", message: "Ready" },
     });
   });
 
   it("announces a save only after the durable write succeeds", async () => {
-    useInstructionStore.getState().openEditor("new");
-
-    useInstructionStore.getState().saveDraft({
+    const accepted = useInstructionStore.getState().saveDraft({
       name: " Friendly ",
       beforeText: " Rewrite warmly ",
       afterText: "",
       color: "rose",
     });
 
+    expect(accepted).toBe(true);
     const library = libraryState();
     expect(library.instructions).toHaveLength(2);
     const saved = library.instructions[1];
     expect(saved.name).toBe("Friendly");
     expect(library.selectedId).toBe(saved.id);
-    expect(useInstructionStore.getState().editorTarget).toBeNull();
     expect(settingsGateway.writeMany).toHaveBeenCalledWith({
       presets: { version: 2, instructions: library.instructions },
       selectedInstructionId: saved.id,
@@ -106,18 +103,16 @@ describe("instruction store", () => {
     );
   });
 
-  it("rejects drafts without a name or before-text and keeps the editor open", () => {
-    useInstructionStore.getState().openEditor("new");
-
-    useInstructionStore.getState().saveDraft({
+  it("rejects drafts without a name or before-text", () => {
+    const accepted = useInstructionStore.getState().saveDraft({
       name: "  ",
       beforeText: "Something",
       afterText: "",
       color: "blue",
     });
 
+    expect(accepted).toBe(false);
     expect(libraryState().instructions).toHaveLength(1);
-    expect(useInstructionStore.getState().editorTarget).toBe("new");
     expect(useNoticeStore.getState().notice.kind).toBe("error");
     expect(settingsGateway.writeMany).not.toHaveBeenCalled();
   });

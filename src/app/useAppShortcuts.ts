@@ -1,10 +1,9 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useEffect } from "react";
-import { useInstructionStore } from "../features/instructions/store";
 import { placeCurrentPrompt } from "../features/providers/placement";
 import { useProviderStore } from "../features/providers/store";
-import { useSettingsStore } from "../features/settings/store";
 import { isRecord } from "../shared/contracts";
+import { isDialogOpen } from "../shared/dialog";
 
 const APP_SHORTCUT_EVENT = "prompter://app-shortcut";
 
@@ -22,15 +21,8 @@ function parseAction(value: unknown): AppShortcutAction | null {
     : null;
 }
 
-function dialogsAreOpen(): boolean {
-  return (
-    useSettingsStore.getState().showSettings ||
-    useInstructionStore.getState().editorTarget !== null
-  );
-}
-
 function runAction(action: AppShortcutAction): void {
-  if (dialogsAreOpen()) return;
+  if (isDialogOpen()) return;
 
   if (action === "place_prompt") {
     if (!useProviderStore.getState().isPlacing) void placeCurrentPrompt();
@@ -55,7 +47,7 @@ function attachBrowserFallback(): () => void {
           : event.key === "2"
             ? "select_gemini"
             : null;
-    if (!action || dialogsAreOpen()) return;
+    if (!action || isDialogOpen()) return;
     event.preventDefault();
     runAction(action);
   };

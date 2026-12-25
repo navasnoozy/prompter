@@ -66,13 +66,15 @@ The identity is local only — no other Mac trusts it, and nothing about it is c
 
 The code is organized by responsibility. Frontend state lives in per-feature zustand stores; components subscribe with narrow selectors, hooks only bind native events to stores, and `App.tsx` is a composition root with no state props. The React Compiler handles memoization at build time.
 
-- `src/app/App.tsx` mounts the binder hooks and lays out the shell; no data flows through it.
+Frontend modules depend in one direction, and ESLint enforces it. `app` may import everything. Among the features, `settings` may import all others, `providers` may import `instructions`, `lifecycle` and `quickCapture`, and those three import no other feature. `shared` imports neither `app` nor a feature.
+
+- `src/app` puts the features together: `App.tsx` mounts the binder hooks and lays out the shell, `bootstrap.ts` fills the stores with the saved settings before the first render, and the sidebar and the menu shortcuts live here because they concern several features.
 - `src/features/instructions` owns instruction models, the tolerant payload decoder, collection rules, the instruction store, and instruction UI.
 - `src/features/lifecycle` owns the versioned native lifecycle contract, the lifecycle store, and window-visibility binding.
 - `src/features/providers` owns provider metadata, the typed Tauri gateway with structured `{version, code, message}` errors, the provider store, the placement request machine (`placement.ts`), and WebView lifecycle.
 - `src/features/quickCapture` owns versioned native contracts, runtime validation, the capture store with durable event draining, and permission actions.
-- `src/features/settings` owns the theme/dialog store and settings UI.
-- `src/shared` contains UI primitives, the notice store (severity + auto-expiry), the fixed-path native settings gateway, the boot loader, and the keyboard shortcut layer.
+- `src/features/settings` owns the theme store and settings UI.
+- `src/shared` contains UI primitives, the notice store (severity + auto-expiry), the one dialog that can be open (`dialog.ts`), and the fixed-path native settings gateway.
 - `src-tauri/src/prompt.rs` owns prompt validation and composition; `place_prompt` composes and fills in a single IPC round trip.
 - `src-tauri/src/app_lifecycle` owns the single permanent native window, close-to-background behavior, activation serialization, Dock/second-launch/tray handling, and Launch at Login integration.
 - `src-tauri/src/provider` is split by concern: `config` (providers + the hosts whose new windows stay in the pane), `geometry` (bounds + derived title-bar offset), `panes` (the state of each pane behind one lock: generation, loading, history, and the placement in progress), `bridge` (`prompter://` response correlation), `commands` (webview commands), `new_chat` (matcher and new-chat-URL validation), `error` (the typed command error contract).

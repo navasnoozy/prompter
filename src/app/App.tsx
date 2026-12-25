@@ -1,6 +1,5 @@
 import "../styles/index.css";
 import { InstructionEditorDialog } from "../features/instructions/InstructionEditorDialog";
-import { useInstructionStore } from "../features/instructions/store";
 import { useAppLifecycle } from "../features/lifecycle/useAppLifecycle";
 import { PromptDock } from "../features/providers/PromptDock";
 import { ProviderBrowser } from "../features/providers/ProviderBrowser";
@@ -10,6 +9,7 @@ import { useProviderNavigation } from "../features/providers/useProviderNavigati
 import { useQuickCapture } from "../features/quickCapture/useQuickCapture";
 import { SettingsDialog } from "../features/settings/SettingsDialog";
 import { useSettingsStore } from "../features/settings/store";
+import { useDialogStore } from "../shared/dialog";
 import { StatusBar } from "../shared/StatusBar";
 import { Sidebar } from "./Sidebar";
 import { useAppShortcuts } from "./useAppShortcuts";
@@ -25,8 +25,7 @@ function App() {
   const { hostRef } = useEmbeddedProvider();
 
   const theme = useSettingsStore((state) => state.theme);
-  const showSettings = useSettingsStore((state) => state.showSettings);
-  const editorTarget = useInstructionStore((state) => state.editorTarget);
+  const dialog = useDialogStore((state) => state.dialog);
 
   return (
     <div className={`app-shell theme-${theme}`}>
@@ -38,13 +37,13 @@ function App() {
         <StatusBar />
       </main>
 
-      {editorTarget !== null && (
+      {dialog?.kind === "instructionEditor" && (
         <InstructionEditorDialog
-          key={editorTarget === "new" ? "new" : editorTarget.id}
+          instructionId={dialog.instructionId}
+          key={dialog.instructionId}
         />
       )}
-
-      {showSettings && <SettingsDialog />}
+      {dialog?.kind === "settings" && <SettingsDialog />}
     </div>
   );
 }

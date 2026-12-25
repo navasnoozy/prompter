@@ -1,46 +1,116 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { closeDialog, openDialog, useDialogStore } from "../../shared/dialog";
+import { settingsGateway } from "../../shared/settingsGateway";
 import { InstructionEditorDialog } from "./InstructionEditorDialog";
-import { useInstructionStore } from "./store";
+import { InstructionList } from "./InstructionList";
+import type { InstructionPreset } from "./model";
+import { initializeInstructionStore, useInstructionStore } from "./store";
 
-const defaultSaveDraft = useInstructionStore.getState().saveDraft;
+const CLEARER: InstructionPreset = {
+  id: "clearer",
+  name: "Clearer",
+  beforeText: "Rewrite clearly",
+  afterText: "Only the text",
+  color: "violet",
+};
+const SHORTER: InstructionPreset = { ...CLEARER, id: "shorter", name: "Shorter" };
 
-function DialogHarness() {
+/** The list with the dialog it opens, as in the app. */
+function Instructions() {
+  const dialog = useDialogStore((state) => state.dialog);
   return (
     <>
-      <button
-        onClick={() => useInstructionStore.getState().openEditor("new")}
-        type="button"
-      >
-        Create instruction
-      </button>
-      <InstructionEditorDialog />
+      <InstructionList />
+      {dialog?.kind === "instructionEditor" && (
+        <InstructionEditorDialog instructionId={dialog.instructionId} />
+      )}
     </>
   );
 }
 
+function press(name: string): HTMLElement {
+  const button = screen.getByRole("button", { name });
+  button.focus();
+  fireEvent.click(button);
+  return button;
+}
+
+function type(label: string, value: string): void {
+  fireEvent.change(screen.getByLabelText(label), { target: { value } });
+}
+
+function valueOf(label: string): string {
+  return screen.getByLabelText<HTMLInputElement>(label).value;
+}
+
+function names(): string[] {
+  return useInstructionStore
+    .getState()
+    .library.instructions.map(({ name }) => name);
+}
+
 describe("InstructionEditorDialog", () => {
-  afterEach(() => {
-    cleanup();
-    useInstructionStore.setState({
-      editorTarget: null,
-      saveDraft: defaultSaveDraft,
-    });
+  beforeEach(() => {
+    vi.spyOn(settingsGateway, "writeMany").mockResolvedValue(true);
+    initializeInstructionStore(
+      { instructions: [CLEARER, SHORTER], unreadable: [] },
+      "clearer",
+    );
+    closeDialog();
   });
 
-  it("reports whitespace-only required fields inside the dialog", () => {
-    const saveDraft = vi.fn();
-    useInstructionStore.setState({ editorTarget: "new", saveDraft });
-    render(<InstructionEditorDialog />);
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
 
-    fireEvent.change(screen.getByLabelText("Name"), {
-      target: { value: "   " },
-    });
-    fireEvent.change(screen.getByLabelText("Instruction before text"), {
-      target: { value: "\n  " },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Save instruction" }));
+  it("creates an instruction, closes, and returns to the button", () => {
+    render(<Instructions />);
+    const opener = press("Create instruction");
+
+    expect(document.activeElement).toBe(screen.getByLabelText("Name"));
+    type("Name", "Friendly");
+    type("Instruction before text", "Rewrite warmly");
+    press("Save instruction");
+
+    expect(names()).toEqual(["Clearer", "Shorter", "Friendly"]);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it("edits the instruction whose button was pressed", () => {
+    render(<Instructions />);
+    press("Edit Shorter");
+
+    expect(valueOf("Name")).toBe("Shorter");
+    expect(valueOf("Instruction after text (optional)")).toBe("Only the text");
+    type("Name", "Much shorter");
+    press("Save instruction");
+
+    expect(names()).toEqual(["Clearer", "Much shorter"]);
+  });
+
+  it("deletes the instruction and closes", () => {
+    render(<Instructions />);
+    press("Edit Shorter");
+
+    press("Delete");
+    expect(names()).toEqual(["Clearer", "Shorter"]);
+    press("Confirm delete");
+
+    expect(names()).toEqual(["Clearer"]);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("reports whitespace-only required fields and stays open", () => {
+    render(<Instructions />);
+    press("Create instruction");
+
+    type("Name", "   ");
+    type("Instruction before text", "\n  ");
+    press("Save instruction");
 
     expect(screen.getByRole("alert").textContent).toContain(
       "Enter a name and an instruction",
@@ -48,40 +118,26 @@ describe("InstructionEditorDialog", () => {
     expect(screen.getByLabelText("Name").getAttribute("aria-invalid")).toBe(
       "true",
     );
-    expect(saveDraft).not.toHaveBeenCalled();
+    expect(names()).toEqual(["Clearer", "Shorter"]);
   });
 
   it("restores focus to the opener when cancelled", () => {
-    render(<DialogHarness />);
-    const opener = screen.getByRole("button", { name: "Create instruction" });
-    opener.focus();
-    fireEvent.click(opener);
+    render(<Instructions />);
+    const opener = press("Create instruction");
 
-    expect(document.activeElement).toBe(screen.getByLabelText("Name"));
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    press("Cancel");
 
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.activeElement).toBe(opener);
   });
 
-  it("restores focus to the opener after a successful save", () => {
-    const saveDraft = vi.fn(() => {
-      useInstructionStore.setState({ editorTarget: null });
-    });
-    useInstructionStore.setState({ saveDraft });
-    render(<DialogHarness />);
-    const opener = screen.getByRole("button", { name: "Create instruction" });
-    opener.focus();
-    fireEvent.click(opener);
-    fireEvent.change(screen.getByLabelText("Name"), {
-      target: { value: "Focused" },
-    });
-    fireEvent.change(screen.getByLabelText("Instruction before text"), {
-      target: { value: "Rewrite clearly" },
-    });
+  it("keeps the draft when something else asks for a dialog", () => {
+    render(<Instructions />);
+    press("Create instruction");
+    type("Name", "My careful draft");
 
-    fireEvent.click(screen.getByRole("button", { name: "Save instruction" }));
+    openDialog({ kind: "settings" });
 
-    expect(saveDraft).toHaveBeenCalledOnce();
-    expect(document.activeElement).toBe(opener);
+    expect(valueOf("Name")).toBe("My careful draft");
   });
 });

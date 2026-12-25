@@ -65,9 +65,10 @@ and that runs on macOS. Removing a command means undoing the same steps.
 - Use `get_window` and `get_webview`. `get_webview_window` returns `None`, and a `WebviewWindow`
   command argument is rejected, as soon as a window holds a second webview **(version)**. It works
   until the first pane opens, so a quick test misses it.
-- A pane is a native view that always covers the HTML, and no `z-index` changes that. A new dialog
-  or overlay above the pane must also be part of `visible` in
-  `src/features/providers/useEmbeddedProvider.ts`, which hides the pane.
+- A pane is a native view that always covers the HTML, and no `z-index` changes that. Open a dialog
+  with `openDialog` from `src/shared/dialog.ts`, because the pane is hidden while that store holds
+  one. Any other overlay above the pane must be part of `visible` in
+  `src/features/providers/useEmbeddedProvider.ts`.
 - `provider/placement.rs` is the only place that sets pane bounds. The frontend reports the layout,
   and the backend stores it as insets. Do not position a pane from anywhere else.
 - Convert units once, with the window's scale factor. Do not estimate the title bar height;

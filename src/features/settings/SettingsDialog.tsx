@@ -1,7 +1,9 @@
+import { closeDialog } from "../../shared/dialog";
 import { Icon } from "../../shared/Icon";
 import { ModalBackdrop } from "../../shared/ModalBackdrop";
 import { useLifecycleStore } from "../lifecycle/store";
 import { NewChatSettings } from "../providers/NewChatSettings";
+import { hasPermissions } from "../quickCapture/model";
 import { ShortcutRecorder } from "../quickCapture/ShortcutRecorder";
 import { useCaptureStore } from "../quickCapture/store";
 import { useSettingsStore } from "./store";
@@ -11,7 +13,6 @@ const TITLE_ID = "settings-title";
 export function SettingsDialog() {
   const theme = useSettingsStore((state) => state.theme);
   const setTheme = useSettingsStore((state) => state.setTheme);
-  const closeSettings = useSettingsStore((state) => state.closeSettings);
 
   const launchAtLogin = useLifecycleStore(
     (state) => state.status?.launchAtLogin ?? null,
@@ -41,13 +42,13 @@ export function SettingsDialog() {
   const registrationReady = quickCaptureStatus?.registration === "registered";
   const permissionReady = quickCaptureStatus?.permission === "granted";
   const accessibilityReady = quickCaptureStatus?.accessibility === "granted";
-  const anyPermissionMissing =
-    Boolean(quickCaptureStatus) && (!permissionReady || !accessibilityReady);
+  const permissionMissing =
+    quickCaptureStatus !== null && !hasPermissions(quickCaptureStatus);
   const launchAtLoginEnabled = launchAtLogin === "enabled";
   const launchAtLoginUnavailable = launchAtLogin === "unavailable";
 
   return (
-    <ModalBackdrop onClose={closeSettings}>
+    <ModalBackdrop onClose={closeDialog}>
       <section
         aria-labelledby={TITLE_ID}
         aria-modal="true"
@@ -62,7 +63,7 @@ export function SettingsDialog() {
           <button
             aria-label="Close settings"
             className="icon-button"
-            onClick={closeSettings}
+            onClick={closeDialog}
             type="button"
           >
             <Icon name="close" />
@@ -216,7 +217,7 @@ export function SettingsDialog() {
           </div>
 
           <div className="settings-action-row">
-            {anyPermissionMissing && (
+            {permissionMissing && (
               <button
                 className="primary-button settings-action-button"
                 disabled={isRequestingPermission}
@@ -226,7 +227,7 @@ export function SettingsDialog() {
                 {isRequestingPermission ? "Requesting…" : "Enable Quick Capture"}
               </button>
             )}
-            {anyPermissionMissing && (
+            {permissionMissing && (
               <button
                 className="secondary-button settings-action-button"
                 onClick={() => void openSystemSettings()}

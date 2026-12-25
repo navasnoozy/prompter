@@ -50,6 +50,11 @@ export type QuickCaptureStatus = {
   accessibility: PermissionState;
 };
 
+/** Every capture needs both. macOS grants them one by one. */
+export function hasPermissions(status: QuickCaptureStatus): boolean {
+  return status.permission === "granted" && status.accessibility === "granted";
+}
+
 export type CaptureWarning = {
   code: CaptureWarningCode;
   message: string;
