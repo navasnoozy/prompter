@@ -66,7 +66,7 @@ The identity is local only — no other Mac trusts it, and nothing about it is c
 
 The code is organized by responsibility. Frontend state lives in per-feature zustand stores; components subscribe with narrow selectors, hooks only bind native events to stores, and `App.tsx` is a composition root with no state props. The React Compiler handles memoization at build time.
 
-- `src/App.tsx` mounts the binder hooks and lays out the shell; no data flows through it.
+- `src/app/App.tsx` mounts the binder hooks and lays out the shell; no data flows through it.
 - `src/features/instructions` owns instruction models, the tolerant payload decoder, collection rules, the instruction store, and instruction UI.
 - `src/features/lifecycle` owns the versioned native lifecycle contract, the lifecycle store, and window-visibility binding.
 - `src/features/providers` owns provider metadata, the typed Tauri gateway with structured `{version, code, message}` errors, the provider store, the placement request machine (`placement.ts`), and WebView lifecycle.

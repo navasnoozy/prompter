@@ -1,8 +1,8 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
-import App from "./App";
+import App from "./app/App";
+import { bootstrapStores } from "./app/bootstrap";
 import { ErrorBoundary } from "./shared/ErrorBoundary";
-import { bootstrapStores } from "./shared/bootstrap";
 
 const root = ReactDOM.createRoot(
   document.getElementById("root") as HTMLElement,

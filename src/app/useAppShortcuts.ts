@@ -4,7 +4,7 @@ import { useInstructionStore } from "../features/instructions/store";
 import { placeCurrentPrompt } from "../features/providers/placement";
 import { useProviderStore } from "../features/providers/store";
 import { useSettingsStore } from "../features/settings/store";
-import { isRecord } from "./contracts";
+import { isRecord } from "../shared/contracts";
 
 const APP_SHORTCUT_EVENT = "prompter://app-shortcut";
 

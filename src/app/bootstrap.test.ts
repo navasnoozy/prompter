@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useInstructionStore } from "../features/instructions/store";
 import { useProviderStore } from "../features/providers/store";
 import { useSettingsStore } from "../features/settings/store";
-import { useNoticeStore } from "./notices";
+import { useNoticeStore } from "../shared/notices";
 import { bootstrapStores } from "./bootstrap";
 
 const native = vi.hoisted(() => ({

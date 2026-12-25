@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { ProviderNavigationState } from "../providers/model";
+import type { ProviderNavigationState } from "../features/providers/model";
 import {
   initializeProviderStore,
   useProviderStore,
-} from "../providers/store";
-import { InstructionSidebar } from "./InstructionSidebar";
+} from "../features/providers/store";
+import { Sidebar } from "./Sidebar";
 
 function navigation(
   overrides: Partial<ProviderNavigationState> = {},
@@ -24,7 +24,7 @@ function navigation(
   };
 }
 
-describe("InstructionSidebar", () => {
+describe("Sidebar", () => {
   beforeEach(() => {
     initializeProviderStore("chatgpt");
   });
@@ -37,7 +37,7 @@ describe("InstructionSidebar", () => {
       useProviderStore.setState({ panelOpen: true });
     });
 
-    render(<InstructionSidebar />);
+    render(<Sidebar />);
 
     expect(
       screen.getByRole("navigation", { name: "ChatGPT browser controls" }),
@@ -53,7 +53,7 @@ describe("InstructionSidebar", () => {
       useProviderStore.setState({ panelOpen: false });
     });
 
-    render(<InstructionSidebar />);
+    render(<Sidebar />);
 
     expect(
       screen.queryByRole("navigation", { name: "ChatGPT browser controls" }),
@@ -68,7 +68,7 @@ describe("InstructionSidebar", () => {
       useProviderStore.setState({ panelOpen: true });
     });
 
-    render(<InstructionSidebar />);
+    render(<Sidebar />);
 
     expect(
       screen.queryByRole("navigation", { name: "ChatGPT browser controls" }),

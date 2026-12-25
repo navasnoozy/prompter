@@ -1,15 +1,13 @@
-import { Icon } from "../../shared/Icon";
-import { ProviderNavigationCapsule } from "../providers/ProviderNavigationCapsule";
-import { useProviderStore } from "../providers/store";
-import {
-  DEFAULT_SHORTCUT_DISPLAY,
-} from "../quickCapture/model";
-import { useCaptureStore } from "../quickCapture/store";
-import { beginWindowDrag } from "../../shared/windowGateway";
-import { useSettingsStore } from "../settings/store";
-import { useInstructionStore } from "./store";
+import { useInstructionStore } from "../features/instructions/store";
+import { ProviderNavigationCapsule } from "../features/providers/ProviderNavigationCapsule";
+import { useProviderStore } from "../features/providers/store";
+import { DEFAULT_SHORTCUT_DISPLAY } from "../features/quickCapture/model";
+import { useCaptureStore } from "../features/quickCapture/store";
+import { useSettingsStore } from "../features/settings/store";
+import { Icon } from "../shared/Icon";
+import { beginWindowDrag } from "../shared/windowGateway";
 
-export function InstructionSidebar() {
+export function Sidebar() {
   const instructions = useInstructionStore((state) => state.library.instructions);
   const selectedId = useInstructionStore((state) => state.library.selectedId);
   const select = useInstructionStore((state) => state.select);

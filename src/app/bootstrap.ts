@@ -10,12 +10,12 @@ import {
   initializeSettingsStore,
   type AppTheme,
 } from "../features/settings/store";
-import { publishNotice } from "./notices";
+import { publishNotice } from "../shared/notices";
 import {
   settingsGateway,
   type SettingsDocument,
   type SettingsRecovery,
-} from "./settingsGateway";
+} from "../shared/settingsGateway";
 
 function systemTheme(): AppTheme {
   return typeof window !== "undefined" &&
