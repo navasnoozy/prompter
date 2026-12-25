@@ -45,7 +45,8 @@ if ! openssl version | grep -q LibreSSL; then
 fi
 
 password=$(openssl rand -hex 16)
-openssl pkcs12 -export "${legacy_flag[@]}" \
+# The bash of macOS, version 3.2, takes an empty array for an unset variable.
+openssl pkcs12 -export ${legacy_flag[@]+"${legacy_flag[@]}"} \
   -in "$workdir/dev.crt" -inkey "$workdir/dev.key" \
   -name "$IDENTITY" \
   -out "$workdir/dev.p12" -password "pass:$password"
