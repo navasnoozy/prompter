@@ -1,9 +1,11 @@
-import { describe, expect, expectTypeOf, it } from "vitest";
+import { invoke } from "@tauri-apps/api/core";
+import { describe, expect, expectTypeOf, it, vi } from "vitest";
 import contract from "../../contracts/ipc.json";
 import capability from "../../src-tauri/capabilities/default.json";
 import {
   APP_LIFECYCLE_COMMANDS,
   APP_LIFECYCLE_EVENTS,
+  appLifecycleGateway,
 } from "../features/lifecycle/gateway";
 import {
   AppLifecycleErrorSchema,
@@ -11,7 +13,11 @@ import {
   LaunchAtLoginSchema,
   MainWindowVisibilitySchema,
 } from "../features/lifecycle/model";
-import { TAURI_COMMANDS, TAURI_EVENTS } from "../features/providers/gateway";
+import {
+  providerGateway,
+  TAURI_COMMANDS,
+  TAURI_EVENTS,
+} from "../features/providers/gateway";
 import {
   PROVIDER_NAVIGATION_ACTIONS,
   PROVIDERS,
@@ -37,6 +43,7 @@ import { MIN_PROVIDER_SIZE } from "../features/providers/useEmbeddedProvider";
 import {
   QUICK_CAPTURE_COMMANDS,
   QUICK_CAPTURE_EVENTS,
+  quickCaptureGateway,
 } from "../features/quickCapture/gateway";
 import {
   CaptureCommandErrorSchema,
@@ -56,6 +63,7 @@ import {
   RestoredFromSchema,
   SETTINGS_COMMANDS,
   SETTINGS_KEYS,
+  settingsGateway,
   SettingsLoadResponseSchema,
 } from "../shared/settingsGateway";
 import { WINDOW_COMMANDS } from "../shared/windowGateway";
@@ -65,6 +73,15 @@ import {
   AppShortcutActionSchema,
   AppShortcutEventSchema,
 } from "./useAppShortcuts";
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+
+const APP_COMMANDS = [
+  ...Object.values(APP_LIFECYCLE_COMMANDS),
+  ...Object.values(QUICK_CAPTURE_COMMANDS),
+  ...Object.values(SETTINGS_COMMANDS),
+  ...Object.values(TAURI_COMMANDS),
+];
 
 function sorted(lists: Record<string, readonly string[]>) {
   return Object.fromEntries(
@@ -87,15 +104,59 @@ function parsed(
 // The tests in `src-tauri` compare the native side with the same file. See
 // `src-tauri/src/contract.rs`.
 describe("contracts/ipc.json", () => {
-  it("lists the commands, keys, states and codes the frontend uses", () => {
+  it("holds every command with the arguments the frontend sends", async () => {
+    const { place_prompt, show_provider_webview } = contract.commands;
+    const { bounds } = show_provider_webview;
+    const { composition, newChat } = place_prompt;
+    // The type check compares these two, not the test run.
+    expectTypeOf(bounds).toEqualTypeOf<ProviderBounds>();
+    expectTypeOf(composition).toEqualTypeOf<PromptComposition>();
+
+    const sent: Record<string, unknown> = {};
+    vi.mocked(invoke).mockImplementation((command, args = {}) => {
+      sent[command] = args;
+      return Promise.resolve(
+        command === SETTINGS_COMMANDS.load ? contract.replies.settings : null,
+      );
+    });
+
+    // Saving needs the session that loading starts.
+    await settingsGateway.load();
+    // Most of these want a reply. Here only what they send matters.
+    await Promise.allSettled([
+      settingsGateway.write("theme", "dark"),
+      providerGateway.getNavigationState("chatgpt"),
+      providerGateway.controlNavigation("chatgpt", 1, "reload"),
+      providerGateway.show("chatgpt", bounds),
+      providerGateway.resize("chatgpt", bounds),
+      providerGateway.setVisibility("chatgpt", true),
+      providerGateway.placePrompt("chatgpt", composition, "request-1", {
+        matcher: NewChatMatcherSchema.parse(newChat.matcher),
+      }),
+      providerGateway.openNewChat(
+        "gemini",
+        "https://gemini.google.com/app/new",
+      ),
+      quickCaptureGateway.getStatus(),
+      quickCaptureGateway.requestPermission(),
+      quickCaptureGateway.openSystemSettings(),
+      quickCaptureGateway.retryRegistration(),
+      quickCaptureGateway.setShortcut("shift+super+KeyP"),
+      quickCaptureGateway.resetShortcut(),
+      quickCaptureGateway.readClipboardText(),
+      quickCaptureGateway.listPendingOutcomes(),
+      quickCaptureGateway.acknowledgeOutcomes(["capture-1"]),
+      appLifecycleGateway.getStatus(),
+      appLifecycleGateway.setLaunchAtLogin(true),
+    ]);
+
+    expect(sent).toEqual(contract.commands);
+    expect(Object.keys(sent).sort()).toEqual([...APP_COMMANDS].sort());
+  });
+
+  it("lists the keys, states and codes the frontend uses", () => {
     expect(
       sorted({
-        command: [
-          ...Object.values(APP_LIFECYCLE_COMMANDS),
-          ...Object.values(QUICK_CAPTURE_COMMANDS),
-          ...Object.values(SETTINGS_COMMANDS),
-          ...Object.values(TAURI_COMMANDS),
-        ],
         settingsKey: Object.values(SETTINGS_KEYS),
         theme: ThemeSchema.options,
         settingsRestoredFrom: RestoredFromSchema.options,
@@ -165,17 +226,6 @@ describe("contracts/ipc.json", () => {
     ).toEqual(contract.errors);
   });
 
-  it("holds the arguments as the frontend sends them", () => {
-    const { bounds, composition, newChat } = contract.arguments;
-
-    // The type check compares these two, not the test run.
-    expectTypeOf(bounds).toEqualTypeOf<ProviderBounds>();
-    expectTypeOf(composition).toEqualTypeOf<PromptComposition>();
-    expect(NewChatMatcherSchema.parse(newChat.matcher)).toEqual(
-      newChat.matcher,
-    );
-  });
-
   it("holds the shortcut the frontend shows before it has a status", () => {
     expect(contract.replies.quickCaptureStatus.shortcut).toEqual({
       accelerator: DEFAULT_ACCELERATOR,
@@ -186,10 +236,7 @@ describe("contracts/ipc.json", () => {
 
 // The app rejects a command without a permission, and only when it is called.
 it("may call every command it uses", () => {
-  const commands = [
-    ...contract.values.command,
-    ...Object.values(WINDOW_COMMANDS),
-  ];
+  const commands = [...APP_COMMANDS, ...Object.values(WINDOW_COMMANDS)];
   const needed = commands.map((command) =>
     command
       .replace(/^plugin:(.+)\|/, "core:$1:")

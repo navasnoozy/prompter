@@ -194,14 +194,16 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
 
 ### 7. Both sides of the native interface are tested against one file (necessary: W6)
 
-- **Choice.** `contracts/ipc.json` lists the command names, settings keys and error codes, and has one
-  example of each payload. Rust tests check that Rust produces exactly these. Frontend tests check that
-  the frontend accepts them. Each feature keeps its own Zod schemas next to its gateway.
+- **Choice.** `contracts/ipc.json` lists the settings keys and error codes, and has one example of each
+  command's arguments and of each payload. Rust tests check that Rust takes these arguments and produces
+  exactly these payloads. Frontend tests check that the frontend sends and accepts them. Each feature
+  keeps its own Zod schemas next to its gateway.
 - **Alternatives.** Generated types (`specta`, `ts-rs`): a build step and a dependency, and generated
   types still do not check a value that arrives at run time. The Zod schemas do.
 - **Why.** The file adds nothing to the app. A change on one side alone fails a test.
-- **Trade-offs, risks, migration.** A new payload needs an example. No contract changes shape because of
-  it.
+- **Trade-offs, risks, migration.** A new command or payload needs an example. The file does not say
+  which reply belongs to which command; the schemas check that when a reply arrives. No contract changes
+  shape because of it.
 
 ### 8. An empty Accessibility answer means "unknown" (necessary: D1, D2; R1)
 

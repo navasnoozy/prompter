@@ -244,7 +244,8 @@ mod tests {
 
     #[test]
     fn the_frontend_reports_an_area_as_agreed() {
-        let bounds: ProviderBounds = serde_json::from_value(contract::entry("arguments", "bounds"))
+        let call = contract::entry("commands", "show_provider_webview");
+        let bounds: ProviderBounds = serde_json::from_value(call["bounds"].clone())
             .expect("the frontend's measurement should be readable");
 
         assert_eq!(

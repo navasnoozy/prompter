@@ -1,27 +1,77 @@
 {
+  "commands": {
+    "get_provider_navigation_state": {
+      "provider": "chatgpt"
+    },
+    "control_provider_navigation": {
+      "provider": "chatgpt",
+      "generation": 1,
+      "action": "reload"
+    },
+    "show_provider_webview": {
+      "provider": "chatgpt",
+      "bounds": { "x": 270, "y": 48.5, "width": 910, "height": 590 }
+    },
+    "resize_provider_webview": {
+      "provider": "chatgpt",
+      "bounds": { "x": 270, "y": 48.5, "width": 910, "height": 590 }
+    },
+    "set_provider_visibility": {
+      "provider": "chatgpt",
+      "visible": true
+    },
+    "place_prompt": {
+      "provider": "chatgpt",
+      "composition": {
+        "beforeText": "Shorten this.",
+        "text": "Some long text",
+        "afterText": "Return only the text."
+      },
+      "requestId": "request-1",
+      "newChat": {
+        "matcher": {
+          "testId": "create-new-chat-button",
+          "label": "New chat",
+          "href": "/",
+          "attributes": [
+            {
+              "name": "data-sidebar-item",
+              "value": "true"
+            }
+          ]
+        }
+      }
+    },
+    "open_provider_new_chat": {
+      "provider": "gemini",
+      "url": "https://gemini.google.com/app/new"
+    },
+    "get_quick_capture_status": {},
+    "request_quick_capture_permission": {},
+    "open_quick_capture_settings": {},
+    "retry_quick_capture_registration": {},
+    "set_quick_capture_shortcut": {
+      "accelerator": "shift+super+KeyP"
+    },
+    "reset_quick_capture_shortcut": {},
+    "read_clipboard_text": {},
+    "list_quick_capture_outcomes": {},
+    "acknowledge_quick_capture_outcomes": {
+      "requestIds": ["capture-1"]
+    },
+    "get_app_lifecycle_status": {},
+    "set_launch_at_login": {
+      "enabled": true
+    },
+    "load_settings": {},
+    "save_settings": {
+      "entries": { "theme": "dark" },
+      "sessionId": 1,
+      "revision": 1
+    }
+  },
+
   "values": {
-    "command": [
-      "get_provider_navigation_state",
-      "control_provider_navigation",
-      "show_provider_webview",
-      "resize_provider_webview",
-      "set_provider_visibility",
-      "place_prompt",
-      "open_provider_new_chat",
-      "get_quick_capture_status",
-      "request_quick_capture_permission",
-      "open_quick_capture_settings",
-      "retry_quick_capture_registration",
-      "set_quick_capture_shortcut",
-      "reset_quick_capture_shortcut",
-      "read_clipboard_text",
-      "list_quick_capture_outcomes",
-      "acknowledge_quick_capture_outcomes",
-      "get_app_lifecycle_status",
-      "set_launch_at_login",
-      "load_settings",
-      "save_settings"
-    ],
     "settingsKey": [
       "presets",
       "unreadablePresets",
@@ -140,33 +190,6 @@
     "KeyP": "needs_modifier",
     "shift+KeyP": "needs_modifier",
     "super+KeyC": "used_to_copy"
-  },
-
-  "arguments": {
-    "bounds": {
-      "x": 270,
-      "y": 48.5,
-      "width": 910,
-      "height": 590
-    },
-    "composition": {
-      "beforeText": "Shorten this.",
-      "text": "Some long text",
-      "afterText": "Return only the text."
-    },
-    "newChat": {
-      "matcher": {
-        "testId": "create-new-chat-button",
-        "label": "New chat",
-        "href": "/",
-        "attributes": [
-          {
-            "name": "data-sidebar-item",
-            "value": "true"
-          }
-        ]
-      }
-    }
   },
 
   "events": {

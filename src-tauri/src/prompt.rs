@@ -70,9 +70,9 @@ mod tests {
 
     #[test]
     fn a_prompt_from_the_frontend_is_read_as_agreed() {
-        let input: PromptInput =
-            serde_json::from_value(contract::entry("arguments", "composition"))
-                .expect("the frontend's prompt should be readable");
+        let call = contract::entry("commands", "place_prompt");
+        let input: PromptInput = serde_json::from_value(call["composition"].clone())
+            .expect("the frontend's prompt should be readable");
 
         assert_eq!(
             input.compose().unwrap(),

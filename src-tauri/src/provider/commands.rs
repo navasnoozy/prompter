@@ -489,11 +489,14 @@ mod tests {
 
     #[test]
     fn a_new_chat_request_from_the_frontend_is_read_as_agreed() {
-        let example = contract::entry("arguments", "newChat");
-        let request: NewChatRequest = serde_json::from_value(example.clone())
+        let call = contract::entry("commands", "place_prompt");
+        let request: NewChatRequest = serde_json::from_value(call["newChat"].clone())
             .expect("the frontend's request should be readable");
 
-        assert_eq!(serde_json::json!({ "matcher": request.matcher }), example);
+        assert_eq!(
+            serde_json::json!({ "matcher": request.matcher }),
+            call["newChat"]
+        );
     }
 
     fn new_chat_input(provider: Provider, matcher: Option<&NewChatMatcher>) -> NewChatScriptInput {

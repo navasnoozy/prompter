@@ -1,6 +1,7 @@
 //! `contracts/ipc.json` holds what the native side and the frontend send each
 //! other. The tests of both sides compare themselves with it, so a change on
-//! one side alone fails a test instead of failing in the app.
+//! one side alone fails a test instead of failing in the app. It does not say
+//! which reply belongs to which command.
 
 use serde_json::{Map, Value};
 

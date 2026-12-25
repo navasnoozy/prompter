@@ -111,16 +111,65 @@ pub fn run() {
 
 #[cfg(test)]
 mod command_manifest_tests {
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
 
     use super::{contract, APP_COMMAND_NAMES};
 
+    /// The names of the arguments each command takes from the frontend. Only
+    /// the source tells them: Tauri keeps them inside the code it generates.
+    fn arguments_of_every_command() -> BTreeMap<String, BTreeSet<String>> {
+        let sources = [
+            include_str!("app_lifecycle/mod.rs"),
+            include_str!("provider/commands.rs"),
+            include_str!("provider/navigation.rs"),
+            include_str!("quick_capture/mod.rs"),
+            include_str!("settings/mod.rs"),
+        ];
+        let commands = sources
+            .iter()
+            .flat_map(|source| source.split("#[tauri::command]").skip(1));
+        commands
+            .map(|code| {
+                let (_, code) = code.split_once("fn ").unwrap();
+                let (name, code) = code.split_once('(').unwrap();
+                let (parameters, _) = code.split_once(')').unwrap();
+                // "app: AppHandle, request_id: String" becomes "app",
+                // "AppHandle, request_id" and "String".
+                let pieces: Vec<&str> = parameters.split(": ").collect();
+                let arguments = pieces
+                    .windows(2)
+                    .filter(|pair| !pair[1].starts_with("AppHandle"))
+                    .filter(|pair| !pair[1].starts_with("State<"))
+                    .map(|pair| camel_case(pair[0].split_whitespace().last().unwrap()))
+                    .collect();
+                (name.replace("<R: Runtime>", ""), arguments)
+            })
+            .collect()
+    }
+
+    fn camel_case(name: &str) -> String {
+        let mut words = name.split('_');
+        let first = words.next().unwrap().to_string();
+        words.fold(first, |name, word| {
+            name + &word[..1].to_uppercase() + &word[1..]
+        })
+    }
+
+    /// Tauri ignores an argument that a command does not have and takes a
+    /// missing optional one as `None`, so a renamed one would go unnoticed.
     #[test]
-    fn the_frontend_knows_every_command() {
-        assert_eq!(
-            serde_json::json!(APP_COMMAND_NAMES),
-            contract::entry("values", "command")
-        );
+    fn the_frontend_knows_every_command_and_its_arguments() {
+        let agreed: BTreeMap<String, BTreeSet<String>> = contract::section("commands")
+            .into_iter()
+            .map(|(command, example)| {
+                let arguments = example.as_object().unwrap().keys().cloned().collect();
+                (command, arguments)
+            })
+            .collect();
+        assert_eq!(arguments_of_every_command(), agreed);
+
+        let names: BTreeSet<&str> = APP_COMMAND_NAMES.iter().copied().collect();
+        assert!(agreed.keys().eq(names.iter()), "{names:?}");
     }
 
     #[test]

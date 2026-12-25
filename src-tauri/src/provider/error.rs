@@ -70,6 +70,8 @@ impl From<crate::prompt::PromptComposeError> for ProviderCommandError {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use serde_json::json;
 
     use super::*;
@@ -102,6 +104,27 @@ mod tests {
             )),
             contract::entry("errors", "provider")
         );
+    }
+
+    /// Prompter ignores an answer with an unknown code, so the user would wait
+    /// for the time limit and never read the message.
+    #[test]
+    fn every_code_of_the_page_script_is_known() {
+        let mut codes: BTreeSet<&str> = include_str!("fill_prompt.js")
+            .split('"')
+            .filter(|text| text.contains('_'))
+            .filter(|text| text.bytes().all(|c| c == b'_' || c.is_ascii_lowercase()))
+            .collect();
+        assert!(codes.contains("wrong_host"), "found only {codes:?}");
+        // What the script sends when it names no code.
+        codes.insert("internal");
+
+        for code in codes {
+            assert!(
+                ProviderErrorCode::from_bridge_value(code).is_some(),
+                "{code}"
+            );
+        }
     }
 
     #[test]
