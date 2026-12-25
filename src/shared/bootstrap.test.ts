@@ -1,10 +1,14 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { useInstructionStore } from "../features/instructions/store";
+import { useProviderStore } from "../features/providers/store";
+import { useSettingsStore } from "../features/settings/store";
 import { useNoticeStore } from "./notices";
-import { loadBootState } from "./bootstrap";
+import { bootstrapStores } from "./bootstrap";
 
 const native = vi.hoisted(() => ({
-  storeData: new Map<string, unknown>(),
+  entries: {} as Record<string, unknown>,
+  recovery: null as unknown,
   failLoad: false,
 }));
 
@@ -15,9 +19,10 @@ vi.mock("@tauri-apps/api/core", () => ({
         return native.failLoad
           ? Promise.reject(new Error("load failed"))
           : Promise.resolve({
-              version: 1,
+              version: 2,
               sessionId: 11,
-              entries: Object.fromEntries(native.storeData),
+              entries: native.entries,
+              recovery: native.recovery,
             });
       }
       return Promise.reject(new Error(`Unexpected command: ${command}`));
@@ -35,12 +40,30 @@ const CUSTOM_PRESETS = {
       afterText: "",
       color: "rose",
     },
+    {
+      id: "second",
+      name: "Second",
+      beforeText: "Rewrite briefly",
+      afterText: "",
+      color: "blue",
+    },
   ],
 };
 
+async function boot() {
+  await bootstrapStores();
+  return {
+    library: useInstructionStore.getState().library,
+    theme: useSettingsStore.getState().theme,
+    provider: useProviderStore.getState().provider,
+    notice: useNoticeStore.getState().notice,
+  };
+}
+
 describe("bootstrap", () => {
   beforeEach(() => {
-    native.storeData.clear();
+    native.entries = {};
+    native.recovery = null;
     native.failLoad = false;
     useNoticeStore.setState({
       notice: { id: 0, kind: "info", message: "Ready" },
@@ -48,61 +71,96 @@ describe("bootstrap", () => {
   });
 
   it("falls back to defaults when nothing is persisted", async () => {
-    const boot = await loadBootState();
+    const { library, provider, theme, notice } = await boot();
 
-    expect(boot.instructions[0].id).toBe("clearer");
-    expect(boot.provider).toBe("chatgpt");
-    expect(["light", "dark"]).toContain(boot.theme);
-    expect(boot.selectedId).toBeUndefined();
+    expect(library.instructions[0].id).toBe("clearer");
+    expect(library.selectedId).toBe("clearer");
+    expect(provider).toBe("chatgpt");
+    expect(["light", "dark"]).toContain(theme);
+    expect(notice.message).toBe("Ready");
   });
 
   it("loads durable settings when present", async () => {
-    native.storeData.set("presets", CUSTOM_PRESETS);
-    native.storeData.set("selectedInstructionId", "custom");
-    native.storeData.set("theme", "dark");
-    native.storeData.set("provider", "gemini");
+    native.entries = {
+      presets: CUSTOM_PRESETS,
+      selectedInstructionId: "second",
+      theme: "dark",
+      provider: "gemini",
+    };
 
-    const boot = await loadBootState();
+    const { library, provider, theme, notice } = await boot();
 
-    expect(boot.instructions).toEqual(CUSTOM_PRESETS.instructions);
-    expect(boot.selectedId).toBe("custom");
-    expect(boot.theme).toBe("dark");
-    expect(boot.provider).toBe("gemini");
+    expect(library.instructions).toEqual(CUSTOM_PRESETS.instructions);
+    expect(library.selectedId).toBe("second");
+    expect(theme).toBe("dark");
+    expect(provider).toBe("gemini");
+    expect(notice.message).toBe("Ready");
   });
 
   it("surfaces durable load failures gracefully", async () => {
     native.failLoad = true;
 
-    const boot = await loadBootState();
+    const { library, provider, notice } = await boot();
 
-    expect(boot.instructions[0].id).toBe("clearer");
-    expect(boot.provider).toBe("chatgpt");
-    expect(useNoticeStore.getState().notice.message).toContain(
-      "could not load saved settings",
+    expect(library.instructions[0].id).toBe("clearer");
+    expect(provider).toBe("chatgpt");
+    expect(notice.kind).toBe("error");
+    expect(notice.message).toContain("could not load saved settings");
+  });
+
+  it.each(["nonexistent-id", 42, null])(
+    "ignores the selected instruction ID %s, which matches no instruction",
+    async (selectedInstructionId) => {
+      native.entries = { presets: CUSTOM_PRESETS, selectedInstructionId };
+
+      const { library } = await boot();
+
+      expect(library.instructions).toEqual(CUSTOM_PRESETS.instructions);
+      expect(library.selectedId).toBe("custom");
+    },
+  );
+
+  it("falls back to chatgpt when an invalid provider is persisted", async () => {
+    native.entries = { provider: "invalid-provider" };
+
+    expect((await boot()).provider).toBe("chatgpt");
+  });
+
+  it("says what happened to a damaged settings file", async () => {
+    native.recovery = {
+      keptAs: ["settings.damaged-1.json"],
+      restoredFrom: "backup",
+    };
+    expect((await boot()).notice).toMatchObject({
+      kind: "error",
+      message:
+        "Your settings file was damaged. Prompter restored the last backup and kept the damaged file as settings.damaged-1.json.",
+    });
+
+    native.recovery = {
+      keptAs: ["settings.damaged-1.json", "settings.damaged-2.json"],
+      restoredFrom: "defaults",
+    };
+    expect((await boot()).notice.message).toBe(
+      "Your settings file was damaged. Prompter started with default settings and kept the damaged files as settings.damaged-1.json and settings.damaged-2.json.",
     );
   });
 
-  it("ignores a selected instruction ID that does not match any preset", async () => {
-    native.storeData.set("presets", CUSTOM_PRESETS);
-    native.storeData.set("selectedInstructionId", "nonexistent-id");
+  it("says when instructions could not be read, and keeps them for the next save", async () => {
+    const presets = { version: 3, instructions: CUSTOM_PRESETS.instructions };
+    native.entries = { presets };
+    native.recovery = {
+      keptAs: ["settings.damaged-1.json"],
+      restoredFrom: "backup",
+    };
 
-    const boot = await loadBootState();
+    const { library, notice } = await boot();
 
-    expect(boot.instructions).toEqual(CUSTOM_PRESETS.instructions);
-    expect(boot.selectedId).toBeUndefined();
-  });
-
-  it("uses system theme when no theme is persisted", async () => {
-    const boot = await loadBootState();
-
-    expect(["light", "dark"]).toContain(boot.theme);
-  });
-
-  it("falls back to chatgpt when an invalid provider is persisted", async () => {
-    native.storeData.set("provider", "invalid-provider");
-
-    const boot = await loadBootState();
-
-    expect(boot.provider).toBe("chatgpt");
+    expect(library.instructions[0].id).toBe("clearer");
+    expect(useInstructionStore.getState().unreadable).toEqual([presets]);
+    expect(notice.message).toContain("settings.damaged-1.json");
+    expect(notice.message).toContain(
+      "could not read all of your saved instructions",
+    );
   });
 });

@@ -250,15 +250,18 @@ describe("placement machine", () => {
 
   it("composes the current prompt from the instruction and capture stores", async () => {
     initializeInstructionStore(
-      [
-        {
-          id: "tone",
-          name: "Tone",
-          beforeText: "Make it warm",
-          afterText: "Return only the text",
-          color: "violet",
-        },
-      ],
+      {
+        instructions: [
+          {
+            id: "tone",
+            name: "Tone",
+            beforeText: "Make it warm",
+            afterText: "Return only the text",
+            color: "violet",
+          },
+        ],
+        unreadable: [],
+      },
       "tone",
     );
     useCaptureStore.setState({ sourceText: "Captured text" });

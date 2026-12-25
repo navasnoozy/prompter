@@ -144,8 +144,9 @@ A provider page is a remote website inside the app, so treat everything it sends
   `terminate:` to AppKit, and tao has no `applicationShouldTerminate:`, so Tauri only learns of them
   at `RunEvent::Exit`. `platform/system_quit.rs` adds that method. Anything that must delay a quit
   belongs in `quick_capture::defer_exit_if_capturing`, which it and the tray's Quit both ask.
-- Put work that must always run in `RunEvent::Exit`, but do not wait there for another thread. The
-  main thread is blocked by then, and a capture can need it.
+- Put work that must always run in `RunEvent::Exit`, but do not wait there for a thread that can need
+  the main thread, as a capture does. The main thread is blocked by then. Waiting for the settings
+  worker is safe because it only touches files.
 - Never call `terminate:` from a Tauri callback. tao holds a lock while the callback runs and takes
   it again to shut down, so the app hangs **(version)**. Use `AppHandle::exit`.
 - `src-tauri/tests/system_quit.rs` quits a real app the way the Dock does. It has its own `main`

@@ -118,7 +118,10 @@ pub fn run() {
         // and so never reached the arm above, and a quit that macOS starts does
         // not raise it at all. Every termination path that runs the event
         // loop's teardown reaches this one.
-        tauri::RunEvent::Exit => app_lifecycle::persist_window_geometry(app),
+        tauri::RunEvent::Exit => {
+            app_lifecycle::persist_window_geometry(app);
+            settings::finish_saves(app);
+        }
         _ => {}
     });
 }

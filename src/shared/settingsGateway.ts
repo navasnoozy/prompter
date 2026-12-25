@@ -1,13 +1,18 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { z } from "zod";
 import { publishNotice } from "./notices";
-import { SettingsLoadResponseSchema } from "./schemas";
+import {
+  SettingsLoadResponseSchema,
+  type SettingsRecoverySchema,
+} from "./schemas";
 
 /**
- * Mirrors `ALLOWED_KEYS` in `src-tauri/src/settings.rs`. `save_settings` refuses
+ * Mirrors `ALLOWED_KEYS` in `src-tauri/src/settings/mod.rs`. `save_settings` refuses
  * the whole update if it contains any other key, so the two lists move together.
  */
 export const SETTINGS_KEYS = {
   presets: "presets",
+  unreadablePresets: "unreadablePresets",
   selectedInstructionId: "selectedInstructionId",
   theme: "theme",
   provider: "provider",
@@ -17,6 +22,13 @@ export const SETTINGS_KEYS = {
 
 export type SettingsKey = (typeof SETTINGS_KEYS)[keyof typeof SETTINGS_KEYS];
 export type SettingsDocument = Partial<Record<SettingsKey, unknown>>;
+export type SettingsRecovery = z.infer<typeof SettingsRecoverySchema>;
+
+export type LoadedSettings = {
+  entries: SettingsDocument;
+  /** What the native side did because the settings file was damaged. */
+  recovery: SettingsRecovery | null;
+};
 
 export const SETTINGS_COMMANDS = {
   load: "load_settings",
@@ -26,21 +38,21 @@ export const SETTINGS_COMMANDS = {
 let activeSessionId: number | null = null;
 let nextRevision = 0;
 
-function parseLoadResponse(value: unknown): SettingsDocument {
+function parseLoadResponse(value: unknown): LoadedSettings {
   const result = SettingsLoadResponseSchema.safeParse(value);
   if (!result.success) {
     throw new Error("The native settings response was invalid.");
   }
 
-  const document: SettingsDocument = {};
+  const entries: SettingsDocument = {};
   for (const key of Object.values(SETTINGS_KEYS)) {
     if (Object.prototype.hasOwnProperty.call(result.data.entries, key)) {
-      document[key] = result.data.entries[key];
+      entries[key] = result.data.entries[key];
     }
   }
   activeSessionId = result.data.sessionId;
   nextRevision = 0;
-  return document;
+  return { entries, recovery: result.data.recovery };
 }
 
 async function dispatchWrite(entries: SettingsDocument): Promise<boolean> {
@@ -72,7 +84,7 @@ async function dispatchWrite(entries: SettingsDocument): Promise<boolean> {
 }
 
 export const settingsGateway = {
-  async load(): Promise<SettingsDocument> {
+  async load(): Promise<LoadedSettings> {
     activeSessionId = null;
     return parseLoadResponse(await invoke<unknown>(SETTINGS_COMMANDS.load));
   },

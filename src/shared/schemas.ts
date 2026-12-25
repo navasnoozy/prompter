@@ -1,9 +1,15 @@
 import { z } from "zod";
 
+export const SettingsRecoverySchema = z.strictObject({
+  keptAs: z.array(z.string().min(1)).min(1),
+  restoredFrom: z.enum(["backup", "defaults"]),
+});
+
 export const SettingsLoadResponseSchema = z.strictObject({
-  version: z.literal(1),
+  version: z.literal(2),
   sessionId: z.int().min(1),
   entries: z.record(z.string(), z.unknown()),
+  recovery: SettingsRecoverySchema.nullable(),
 });
 
 export const ProviderSchema = z.enum(["chatgpt", "gemini"]);

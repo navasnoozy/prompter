@@ -17,7 +17,7 @@ Prompter is a macOS-first Tauri 2 companion for rewriting selected text with a u
 - Quick Capture (`Shift + Command + P` by default, rebindable from Settings) first reads selected text directly through macOS Accessibility. For controls that do not expose selection text, it snapshots the clipboard, checks the focused control, frontmost process, and pasteboard change count, and attempts restoration only while the observed change count still matches its capture transaction. It never sends the text automatically.
 - A menu-bar item keeps the background app discoverable: open the window or quit from there at any time.
 - Keyboard-first: `Command + Return` places the prompt, `Command + 1` / `Command + 2` switch between ChatGPT and Gemini, and a finished Quick Capture focuses the text box directly.
-- Instructions, theme, and selections persist in a settings file in Application Support instead of depending on purgeable WKWebView storage.
+- Instructions, theme, and selections persist in a settings file in Application Support instead of depending on purgeable WKWebView storage. Prompter never overwrites saved data that it cannot read; see [If saved settings are damaged](#if-saved-settings-are-damaged).
 
 ## Requirements
 
@@ -79,13 +79,22 @@ The code is organized by responsibility. Frontend state lives in per-feature zus
 - `src-tauri/src/provider/navigation.rs` owns the browser-control commands and tells the frontend about changes, as versioned states ordered by generation and revision. They hold capability/loading booleans only—never provider URLs or titles.
 - `src-tauri/src/platform` isolates native window, system-quit, and provider WebView behavior, including typed WKWebView navigation and KVO observation of loading/back/forward state so SPA history, failures, and stopped loads remain authoritative.
 - `src-tauri/src/quick_capture` separates shortcut coordination, accelerator parsing and rendering, typed outcomes, direct Accessibility selection reads, guarded pasteboard fallback transactions, and macOS permission APIs.
-- `src-tauri/src/settings.rs` owns the fixed settings path, key allowlist, size limit, serialization lock, and atomic sync-and-rename writes; the frontend has no generic filesystem-store capability.
+- `src-tauri/src/settings` owns the settings file. `mod` has the fixed path, the key allowlist, the lock that puts reads and writes in order, and the commands, which work on a worker thread; `file` has the size limit, the recovery of damaged files, and atomic sync-and-rename writes. The frontend has no generic filesystem-store capability.
 
 Quick Capture logs registration state, outcome codes, and timings to the standard Tauri application log directory. Selected text and clipboard contents are never logged.
 
 The configured `main` window is created once and never reconstructed during normal operation. Red-close hides the application, while Dock reopen, Quick Capture, and a second launch all activate the same native window on the user's currently active macOS Desktop/Space. `Command + Q`, Quit in the Dock, Quit in the menu-bar item, and a logout all exit; if a clipboard capture is active, exit waits for the transaction to finish so Prompter never intentionally terminates halfway through restoration. A logout that arrives during a capture is cancelled, Prompter quits when the capture ends, and the logout has to be started again.
 
 Provider websites can change their editor DOM. Update each provider's selector list in `src-tauri/src/provider/config.rs`, then run the adapter tests and manually verify both providers. The same file holds the built-in new-chat selectors, labels, and addresses; the split of responsibility is that Rust enforces the safety boundary (shape, bounds, allowed attribute families, same-origin URLs) while `src/features/providers/newChat.ts` applies the quality filter that decides which pasted signals are durable enough to keep.
+
+## If saved settings are damaged
+
+Settings are in `~/Library/Application Support/app.prompter.desktop/settings.json`, next to `settings.json.bak`, the version before the last change.
+
+- If the file is damaged, Prompter renames it to `settings.damaged-1.json` or the next free number. It continues with the backup, or with the defaults if there is no usable backup, and says so at the bottom of the window.
+- If only some instructions cannot be read, Prompter shows the others. The original list stays in the file, and the next change to an instruction moves it to `unreadablePresets`.
+
+To get something back, quit Prompter first. Then correct the JSON with a text editor and copy the instructions into `presets`, or rename the corrected file to `settings.json`.
 
 ## Verify
 

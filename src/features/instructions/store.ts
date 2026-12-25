@@ -20,11 +20,14 @@ import type {
   InstructionPreset,
 } from "./model";
 import { normalizeInstructionDraft } from "./model";
+import { encodeLibrary, type StoredInstructions } from "./storage";
 
 export type EditorTarget = "new" | InstructionPreset | null;
 
 type InstructionState = {
   library: InstructionLibrary;
+  /** Stored data that every save has to keep, see `StoredInstructions`. */
+  unreadable: StoredInstructions["unreadable"];
   editorTarget: EditorTarget;
   select: (id: string) => void;
   saveDraft: (draft: InstructionDraft) => void;
@@ -36,7 +39,7 @@ type InstructionState = {
 let persistenceSequence = 0;
 
 function persistLibrary(
-  library: InstructionLibrary,
+  { library, unreadable }: InstructionState,
   successMessage: string,
 ): void {
   const sequence = ++persistenceSequence;
@@ -44,21 +47,18 @@ function persistLibrary(
     "progress",
     "Saving instruction library…",
   );
-  void settingsGateway.writeMany({
-    [SETTINGS_KEYS.presets]: {
-      version: 2,
-      instructions: library.instructions,
-    },
-    [SETTINGS_KEYS.selectedInstructionId]: library.selectedId,
-  }).then((saved) => {
-    if (saved && sequence === persistenceSequence) {
-      publishNoticeIfCurrent(progressNoticeId, "success", successMessage);
-    }
-  });
+  void settingsGateway
+    .writeMany(encodeLibrary(library, unreadable))
+    .then((saved) => {
+      if (saved && sequence === persistenceSequence) {
+        publishNoticeIfCurrent(progressNoticeId, "success", successMessage);
+      }
+    });
 }
 
 export const useInstructionStore = create<InstructionState>()((set, get) => ({
   library: createInstructionLibrary(createDefaultInstructions()),
+  unreadable: [],
   editorTarget: null,
 
   select: (id) => {
@@ -89,7 +89,7 @@ export const useInstructionStore = create<InstructionState>()((set, get) => ({
         : addInstruction(state.library, instruction),
       editorTarget: null,
     }));
-    persistLibrary(get().library, "Instruction saved");
+    persistLibrary(get(), "Instruction saved");
   },
 
   deleteInstruction: (id) => {
@@ -97,7 +97,7 @@ export const useInstructionStore = create<InstructionState>()((set, get) => ({
       library: removeInstruction(state.library, id),
       editorTarget: null,
     }));
-    persistLibrary(get().library, "Instruction deleted");
+    persistLibrary(get(), "Instruction deleted");
   },
 
   openEditor: (target) => set({ editorTarget: target }),
@@ -111,10 +111,11 @@ export function selectedInstructionOf(state: {
 }
 
 export function initializeInstructionStore(
-  instructions: InstructionPreset[],
-  selectedId: string | undefined,
+  { instructions, unreadable }: StoredInstructions,
+  selectedId: unknown,
 ): void {
   useInstructionStore.setState({
     library: createInstructionLibrary(instructions, selectedId),
+    unreadable,
   });
 }

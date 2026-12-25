@@ -1,13 +1,9 @@
-import { createDefaultInstructions } from "../features/instructions/defaults";
-import type { InstructionPreset } from "../features/instructions/model";
 import { decodeStoredInstructions } from "../features/instructions/storage";
 import { initializeInstructionStore } from "../features/instructions/store";
-import { isProvider, type Provider } from "../features/providers/model";
+import { isProvider } from "../features/providers/model";
 import {
   decodeStoredNewChatMode,
   decodeStoredNewChatOverrides,
-  type NewChatMode,
-  type NewChatOverrides,
 } from "../features/providers/newChat";
 import { initializeProviderStore } from "../features/providers/store";
 import {
@@ -18,16 +14,8 @@ import { publishNotice } from "./notices";
 import {
   settingsGateway,
   type SettingsDocument,
+  type SettingsRecovery,
 } from "./settingsGateway";
-
-export type BootState = {
-  instructions: InstructionPreset[];
-  selectedId: string | undefined;
-  theme: AppTheme;
-  provider: Provider;
-  newChatMode: NewChatMode;
-  newChatOverrides: NewChatOverrides;
-};
 
 function systemTheme(): AppTheme {
   return typeof window !== "undefined" &&
@@ -36,53 +24,46 @@ function systemTheme(): AppTheme {
     : "light";
 }
 
-export async function loadBootState(): Promise<BootState> {
-  let durable: SettingsDocument = {};
+function describeRecovery({ keptAs, restoredFrom }: SettingsRecovery): string {
+  const outcome =
+    restoredFrom === "backup"
+      ? "Prompter restored the last backup"
+      : "Prompter started with default settings";
+  const files = keptAs.length === 1 ? "file" : "files";
+  return `Your settings file was damaged. ${outcome} and kept the damaged ${files} as ${keptAs.join(" and ")}.`;
+}
+
+/** Fills the stores with the saved settings, before the first render. */
+export async function bootstrapStores(): Promise<void> {
+  const problems: string[] = [];
+  let entries: SettingsDocument = {};
   try {
-    durable = await settingsGateway.load();
+    const loaded = await settingsGateway.load();
+    entries = loaded.entries;
+    if (loaded.recovery) problems.push(describeRecovery(loaded.recovery));
   } catch {
-    publishNotice(
-      "error",
+    problems.push(
       "Prompter could not load saved settings. Defaults are being used for this session.",
     );
   }
 
-  const instructions = decodeStoredInstructions(durable.presets);
-  const resolvedInstructions =
-    instructions.length > 0 ? instructions : createDefaultInstructions();
+  const instructions = decodeStoredInstructions(entries);
+  if (instructions.unreadable.length > 0) {
+    problems.push(
+      "Prompter could not read all of your saved instructions. The unreadable ones stay in its settings file.",
+    );
+  }
 
-  const selectedInstructionId =
-    typeof durable.selectedInstructionId === "string" &&
-    resolvedInstructions.some(
-      ({ id }) => id === durable.selectedInstructionId,
-    )
-      ? (durable.selectedInstructionId as string)
-      : undefined;
-
-  const theme =
-    durable.theme === "light" || durable.theme === "dark"
-      ? durable.theme
-      : systemTheme();
-
-  const provider = isProvider(durable.provider) ? durable.provider : "chatgpt";
-
-  return {
-    instructions: resolvedInstructions,
-    selectedId: selectedInstructionId,
-    theme,
-    provider,
-    newChatMode: decodeStoredNewChatMode(durable.newChatMode),
-    newChatOverrides: decodeStoredNewChatOverrides(durable.newChatOverrides),
-  };
-}
-
-export async function bootstrapStores(): Promise<void> {
-  const boot = await loadBootState();
-  initializeInstructionStore(boot.instructions, boot.selectedId);
-  initializeSettingsStore(boot.theme);
-  initializeProviderStore(
-    boot.provider,
-    boot.newChatMode,
-    boot.newChatOverrides,
+  initializeInstructionStore(instructions, entries.selectedInstructionId);
+  initializeSettingsStore(
+    entries.theme === "light" || entries.theme === "dark"
+      ? entries.theme
+      : systemTheme(),
   );
+  initializeProviderStore(
+    isProvider(entries.provider) ? entries.provider : "chatgpt",
+    decodeStoredNewChatMode(entries.newChatMode),
+    decodeStoredNewChatOverrides(entries.newChatOverrides),
+  );
+  if (problems.length > 0) publishNotice("error", problems.join(" "));
 }

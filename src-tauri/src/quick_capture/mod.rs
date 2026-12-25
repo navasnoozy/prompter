@@ -19,8 +19,7 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutEvent, ShortcutSta
 
 use crate::{
     app_lifecycle::{self, ActivationSource},
-    settings::{self, SettingsCoordinator},
-    MAIN_WINDOW_LABEL,
+    settings, MAIN_WINDOW_LABEL,
 };
 
 use self::{
@@ -228,12 +227,7 @@ pub(crate) fn initialize<R: Runtime>(app: &AppHandle<R>) {
 /// resolves degrades to the default rather than leaving the app with no
 /// shortcut at all.
 fn load_configured_shortcut<R: Runtime>(app: &AppHandle<R>) -> ResolvedShortcut {
-    let settings_coordinator = app.state::<SettingsCoordinator>();
-    let Some(stored) = settings::read_backend_string(
-        app,
-        &settings_coordinator,
-        settings::QUICK_CAPTURE_SHORTCUT_KEY,
-    ) else {
+    let Some(stored) = settings::read_string(app, settings::QUICK_CAPTURE_SHORTCUT_KEY) else {
         return shortcut::default_resolved();
     };
 
@@ -313,13 +307,9 @@ fn apply_shortcut<R: Runtime>(
         ));
     }
 
-    let settings_coordinator = app.state::<SettingsCoordinator>();
-    if let Err(persist_error) = settings::write_backend_string(
-        app,
-        &settings_coordinator,
-        settings::QUICK_CAPTURE_SHORTCUT_KEY,
-        &next.accelerator,
-    ) {
+    if let Err(persist_error) =
+        settings::write_backend_string(app, settings::QUICK_CAPTURE_SHORTCUT_KEY, &next.accelerator)
+    {
         // Accepting a choice that silently reverts on the next launch is worse
         // than refusing it, so the successful registration is undone.
         warn!(

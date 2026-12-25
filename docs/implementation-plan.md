@@ -259,13 +259,13 @@ is safe.
    `README.md`, `PRIVACY.md`.
 6. **Do:** make both commands asynchronous and do the work in `spawn_blocking`. Follow the diagram above
    for reading. Remember a recovery until the frontend loads, and show it as a message that names the
-   file. On quit, take the settings lock once, so a save in progress finishes. In the frontend,
+   file. On quit, take the settings lock once, so the saves in the queue finish. In the frontend,
    `decodeStoredInstructions` reports whether it understood everything. If not, the original goes into
    `unreadablePresets` with the next save of the library.
 7. **Needs:** nothing.
 8. **Contracts:** `load_settings` moves to version 2 and gains `recovery`, which is `null` or
    `{keptAs: string[], restoredFrom: "backup" | "defaults"}`. New frontend key `unreadablePresets`.
-9. **macOS:** `sync_all` is a full flush and can take long on a slow disk. Quitting waits for one save.
+9. **macOS:** `sync_all` is a full flush and can take long on a slow disk. Quitting waits for it.
    The writer never needs the main thread, so the two cannot block each other.
 10. **Tests:** one per row of the recovery table, including that no byte of a damaged file is lost, that a
     file that cannot be opened stays as it is, and that names never collide. A realistic document from
@@ -476,7 +476,7 @@ solves, and run the checks before changing anything.
 |---|---|---|
 | 1 | Done | New test `generated_permissions_match_the_native_manifest` fails with the old leftover file and passes without it. |
 | 2 | Done | 106 Rust tests on Linux, among them nine for the registry. Clippy for macOS. |
-| 3 | Planned | |
+| 3 | Done | 114 Rust tests on Linux, 191 frontend tests. The recovery table and a file from the release before are tested with real files. |
 | 4 | Planned | |
 | 5 | Planned | |
 | 6 | Planned | |

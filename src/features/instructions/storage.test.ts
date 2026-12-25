@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { decodeStoredInstructions } from "./storage";
+import type { InstructionLibrary } from "./model";
+import { decodeStoredInstructions, encodeLibrary } from "./storage";
+
+function readable(presets: unknown) {
+  return decodeStoredInstructions({ presets }).instructions;
+}
 
 const legacyInstruction = {
   id: "friendly",
@@ -18,7 +23,7 @@ const versionTwoInstruction = {
 
 describe("instruction storage decoder", () => {
   it("migrates the original raw-array format into before and after fields", () => {
-    expect(decodeStoredInstructions([legacyInstruction])).toEqual([
+    expect(readable([legacyInstruction])).toEqual([
       {
         id: "friendly",
         name: "Friendly email",
@@ -31,7 +36,7 @@ describe("instruction storage decoder", () => {
 
   it("migrates version-one objects without losing custom instructions", () => {
     expect(
-      decodeStoredInstructions({
+      readable({
         version: 1,
         instructions: [legacyInstruction],
       }),
@@ -48,7 +53,7 @@ describe("instruction storage decoder", () => {
 
   it("reads version two, trims fields, and accepts an empty after instruction", () => {
     expect(
-      decodeStoredInstructions({
+      readable({
         version: 2,
         instructions: [
           versionTwoInstruction,
@@ -80,7 +85,7 @@ describe("instruction storage decoder", () => {
 
   it("drops malformed version-two entries and duplicate identifiers", () => {
     expect(
-      decodeStoredInstructions({
+      readable({
         version: 2,
         instructions: [
           versionTwoInstruction,
@@ -96,12 +101,91 @@ describe("instruction storage decoder", () => {
 
   it("rejects unknown storage versions and invalid roots", () => {
     expect(
-      decodeStoredInstructions({
-        version: 3,
-        instructions: [versionTwoInstruction],
-      }),
+      readable({ version: 3, instructions: [versionTwoInstruction] }),
     ).toEqual([]);
-    expect(decodeStoredInstructions("invalid")).toEqual([]);
-    expect(decodeStoredInstructions(null)).toEqual([]);
+    expect(readable("invalid")).toEqual([]);
+    expect(readable(null)).toEqual([]);
+  });
+
+  it.each([
+    ["nothing", undefined],
+    ["the first format", [legacyInstruction]],
+    ["version one", { version: 1, presets: [legacyInstruction] }],
+    ["version two", { version: 2, instructions: [versionTwoInstruction] }],
+    ["an empty list", { version: 2, instructions: [] }],
+  ])("has nothing to keep after reading %s", (_name, presets) => {
+    expect(
+      decodeStoredInstructions({ presets, unreadablePresets: ["earlier"] })
+        .unreadable,
+    ).toEqual([]);
+  });
+
+  it.each([
+    ["a newer version", { version: 3, instructions: [versionTwoInstruction] }],
+    ["something else", "invalid"],
+    [
+      "an unknown color",
+      {
+        version: 2,
+        instructions: [
+          versionTwoInstruction,
+          { ...versionTwoInstruction, id: "other", color: "red" },
+        ],
+      },
+    ],
+    [
+      "a repeated ID",
+      {
+        version: 2,
+        instructions: [
+          versionTwoInstruction,
+          { ...versionTwoInstruction, beforeText: "Different" },
+        ],
+      },
+    ],
+    ["one bad entry in the first format", [legacyInstruction, { id: "x" }]],
+  ])("keeps the original when it contains %s", (_name, presets) => {
+    expect(decodeStoredInstructions({ presets }).unreadable).toEqual([presets]);
+    expect(
+      decodeStoredInstructions({ presets, unreadablePresets: ["earlier"] })
+        .unreadable,
+    ).toEqual(["earlier", presets]);
+    expect(
+      decodeStoredInstructions({ presets, unreadablePresets: { edited: true } })
+        .unreadable,
+    ).toEqual([{ edited: true }, presets]);
+  });
+
+  it("reads back exactly what it stored", () => {
+    const library: InstructionLibrary = {
+      instructions: [
+        {
+          id: "one",
+          name: "Übersetzen 🇯🇵",
+          beforeText: 'Line one\nLine "two"\t\u2028end',
+          afterText: "",
+          color: "violet",
+        },
+        {
+          id: "two",
+          name: "Two",
+          beforeText: "Before",
+          afterText: "After",
+          color: "rose",
+        },
+      ],
+      selectedId: "two",
+    };
+
+    const stored = JSON.parse(
+      JSON.stringify(encodeLibrary(library, [])),
+    ) as Record<string, unknown>;
+
+    expect(decodeStoredInstructions(stored)).toEqual({
+      instructions: library.instructions,
+      unreadable: [],
+    });
+    expect(stored.selectedInstructionId).toBe("two");
+    expect(stored).not.toHaveProperty("unreadablePresets");
   });
 });

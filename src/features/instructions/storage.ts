@@ -1,94 +1,126 @@
-import { isRecord } from "../../shared/contracts";
+import { z } from "zod";
+import {
+  SETTINGS_KEYS,
+  type SettingsDocument,
+} from "../../shared/settingsGateway";
 import {
   INSTRUCTION_COLORS,
-  type InstructionColor,
+  type InstructionLibrary,
   type InstructionPreset,
 } from "./model";
 
 const STORAGE_VERSION = 2;
 
-function isInstructionColor(value: unknown): value is InstructionColor {
-  return (
-    typeof value === "string" &&
-    (INSTRUCTION_COLORS as readonly string[]).includes(value)
-  );
-}
+const BaseInstructionSchema = z.object({
+  id: z.string().trim().min(1),
+  name: z.string().trim().min(1),
+  color: z.enum(INSTRUCTION_COLORS),
+});
 
-function parseBaseFields(value: Record<string, unknown>) {
-  const id = typeof value.id === "string" ? value.id.trim() : "";
-  const name = typeof value.name === "string" ? value.name.trim() : "";
+const InstructionSchema = BaseInstructionSchema.extend({
+  beforeText: z.string().trim().min(1),
+  afterText: z.string().trim().default(""),
+});
 
-  if (!id || !name || !isInstructionColor(value.color)) return null;
-  return { id, name, color: value.color };
-}
+// Up to version 1, an instruction had a single text. It became the text that
+// goes before the user's own.
+const LegacyInstructionSchema = BaseInstructionSchema.extend({
+  instruction: z.string().trim().min(1),
+}).transform(({ instruction, ...base }) => ({
+  ...base,
+  beforeText: instruction,
+  afterText: "",
+}));
 
-function parseVersionTwoInstruction(value: unknown): InstructionPreset | null {
-  if (!isRecord(value)) return null;
+const EntriesSchema = z.array(z.unknown());
 
-  const base = parseBaseFields(value);
-  if (
-    typeof value.beforeText !== "string" ||
-    (value.afterText !== undefined && typeof value.afterText !== "string")
-  ) {
-    return null;
-  }
-  const beforeText = value.beforeText.trim();
-  const afterText =
-    typeof value.afterText === "string" ? value.afterText.trim() : "";
+const LibrarySchema = z.object({
+  version: z.literal(STORAGE_VERSION),
+  instructions: EntriesSchema,
+});
 
-  if (!base || !beforeText) return null;
-  return { ...base, beforeText, afterText };
-}
+// The first release stored the list itself, and version 1 used two names.
+const LegacyLibrarySchema = z.union([
+  EntriesSchema.transform((instructions) => ({ instructions })),
+  z.object({ version: z.literal(1), instructions: EntriesSchema }),
+  z
+    .object({ version: z.literal(1), presets: EntriesSchema })
+    .transform(({ presets }) => ({ instructions: presets })),
+]);
 
-function migrateLegacyInstruction(value: unknown): InstructionPreset | null {
-  if (!isRecord(value)) return null;
+type InstructionParser = (entry: unknown) => InstructionPreset | undefined;
 
-  const base = parseBaseFields(value);
-  const beforeText =
-    typeof value.instruction === "string" ? value.instruction.trim() : "";
-
-  if (!base || !beforeText) return null;
-  return { ...base, beforeText, afterText: "" };
-}
-
-function parseInstructionList(
-  value: unknown,
-  parseEntry: (entry: unknown) => InstructionPreset | null,
-): InstructionPreset[] {
-  if (!Array.isArray(value)) return [];
-
-  const seenIds = new Set<string>();
-  const instructions: InstructionPreset[] = [];
-
-  for (const entry of value) {
-    const instruction = parseEntry(entry);
-    if (!instruction || seenIds.has(instruction.id)) continue;
-    seenIds.add(instruction.id);
-    instructions.push(instruction);
+function findStoredEntries(
+  presets: unknown,
+): { entries: unknown[]; parse: InstructionParser } | null {
+  const current = LibrarySchema.safeParse(presets);
+  if (current.success) {
+    return {
+      entries: current.data.instructions,
+      parse: (entry) => InstructionSchema.safeParse(entry).data,
+    };
   }
 
-  return instructions;
+  const legacy = LegacyLibrarySchema.safeParse(presets);
+  if (legacy.success) {
+    return {
+      entries: legacy.data.instructions,
+      parse: (entry) => LegacyInstructionSchema.safeParse(entry).data,
+    };
+  }
+
+  return null;
 }
 
-// Tolerant decoder for every payload shape Prompter has ever persisted:
-// the original raw array, the version-1 object, and the current version 2.
-export function decodeStoredInstructions(value: unknown): InstructionPreset[] {
-  // The first release stored its instruction array directly.
-  if (Array.isArray(value)) {
-    return parseInstructionList(value, migrateLegacyInstruction);
-  }
-  if (!isRecord(value)) return [];
+export type StoredInstructions = {
+  instructions: InstructionPreset[];
+  /**
+   * Set when something stored is missing from `instructions`, because it could
+   * not be read or repeats an ID. Then every save has to include this, or it
+   * would delete the user's data.
+   */
+  unreadable: readonly unknown[];
+};
 
-  if (value.version === 1) {
-    return parseInstructionList(
-      value.instructions ?? value.presets,
-      migrateLegacyInstruction,
-    );
+/** Reads every format in which Prompter has ever stored instructions. */
+export function decodeStoredInstructions(
+  stored: Pick<SettingsDocument, "presets" | "unreadablePresets">,
+): StoredInstructions {
+  const { presets, unreadablePresets } = stored;
+  if (presets === undefined || presets === null) {
+    return { instructions: [], unreadable: [] };
   }
 
-  if (value.version === STORAGE_VERSION) {
-    return parseInstructionList(value.instructions, parseVersionTwoInstruction);
+  const found = findStoredEntries(presets);
+  const instructions = new Map<string, InstructionPreset>();
+  for (const entry of found?.entries ?? []) {
+    const instruction = found?.parse(entry);
+    if (instruction && !instructions.has(instruction.id)) {
+      instructions.set(instruction.id, instruction);
+    }
   }
 
-  return [];
+  const isComplete = found?.entries.length === instructions.size;
+  // Kept even if someone changed it into something other than a list.
+  const keptEarlier = [unreadablePresets ?? []].flat();
+  return {
+    instructions: [...instructions.values()],
+    unreadable: isComplete ? [] : [...keptEarlier, presets],
+  };
+}
+
+export function encodeLibrary(
+  library: InstructionLibrary,
+  unreadable: readonly unknown[],
+): SettingsDocument {
+  return {
+    [SETTINGS_KEYS.presets]: {
+      version: STORAGE_VERSION,
+      instructions: library.instructions,
+    },
+    [SETTINGS_KEYS.selectedInstructionId]: library.selectedId,
+    ...(unreadable.length > 0 && {
+      [SETTINGS_KEYS.unreadablePresets]: unreadable,
+    }),
+  };
 }

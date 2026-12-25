@@ -4,15 +4,9 @@ import { publishNotice, useNoticeStore } from "../../shared/notices";
 import type { InstructionPreset } from "./model";
 import { initializeInstructionStore, useInstructionStore } from "./store";
 
-vi.mock("../../shared/settingsGateway", () => ({
-  SETTINGS_KEYS: {
-    presets: "presets",
-    selectedInstructionId: "selectedInstructionId",
-    theme: "theme",
-    provider: "provider",
-  },
+vi.mock("../../shared/settingsGateway", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   settingsGateway: {
-    read: vi.fn(),
     write: vi.fn().mockResolvedValue(true),
     writeMany: vi.fn().mockResolvedValue(true),
   },
@@ -33,7 +27,7 @@ function libraryState() {
 describe("instruction store", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    initializeInstructionStore([BASE], "base");
+    initializeInstructionStore({ instructions: [BASE], unreadable: [] }, "base");
     useInstructionStore.setState({ editorTarget: null });
     useNoticeStore.setState({
       notice: { id: 0, kind: "info", message: "Ready" },
@@ -67,6 +61,23 @@ describe("instruction store", () => {
         message: "Instruction saved",
       }),
     );
+  });
+
+  it("keeps what it could not read in every save", () => {
+    const original = { version: 3, instructions: ["from a newer Prompter"] };
+    initializeInstructionStore(
+      { instructions: [BASE], unreadable: [original] },
+      "base",
+    );
+
+    useInstructionStore.getState().saveDraft({ ...BASE, name: "Renamed" });
+    useInstructionStore.getState().saveDraft({ ...BASE, id: undefined });
+    useInstructionStore.getState().deleteInstruction("base");
+
+    expect(settingsGateway.writeMany).toHaveBeenCalledTimes(3);
+    for (const [entries] of vi.mocked(settingsGateway.writeMany).mock.calls) {
+      expect(entries.unreadablePresets).toEqual([original]);
+    }
   });
 
   it("does not let an older save success replace a newer persistence error", async () => {
@@ -139,7 +150,10 @@ describe("instruction store", () => {
 
   it("persists selection changes", () => {
     initializeInstructionStore(
-      [BASE, { ...BASE, id: "second", name: "Second" }],
+      {
+        instructions: [BASE, { ...BASE, id: "second", name: "Second" }],
+        unreadable: [],
+      },
       "base",
     );
 

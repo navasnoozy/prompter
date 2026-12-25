@@ -1,21 +1,21 @@
 import { createDefaultInstructions } from "./defaults";
 import type { InstructionLibrary, InstructionPreset } from "./model";
 
+/**
+ * A library always has an instruction, and one of them is selected. The ID may
+ * come straight from the settings file, so it can be anything.
+ */
 export function createInstructionLibrary(
   instructions: InstructionPreset[],
-  selectedId?: string,
+  selectedId?: unknown,
 ): InstructionLibrary {
   const safeInstructions =
     instructions.length > 0 ? instructions : createDefaultInstructions();
-  const validSelection = safeInstructions.some(
-    (instruction) => instruction.id === selectedId,
-  );
+  const selected =
+    safeInstructions.find(({ id }) => id === selectedId) ??
+    safeInstructions[0];
 
-  return {
-    instructions: safeInstructions,
-    selectedId:
-      validSelection && selectedId ? selectedId : safeInstructions[0].id,
-  };
+  return { instructions: safeInstructions, selectedId: selected.id };
 }
 
 export function selectInstruction(

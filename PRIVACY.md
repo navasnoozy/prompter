@@ -4,7 +4,7 @@ Prompter is a local-first desktop interface. It has no Prompter-operated account
 
 ## Data stored on the Mac
 
-Prompter stores instruction presets, the selected instruction, the selected provider, theme preference, window state, and Launch at Login preference locally. Settings are written to Prompter's Application Support directory. Captured source text is held in application memory and is not included in the settings file or Prompter logs.
+Prompter stores instruction presets, the selected instruction, the selected provider, new-chat settings, the Quick Capture shortcut, theme preference, window state, and Launch at Login preference locally. Settings are written to Prompter's Application Support directory, together with a backup of the previous version. If a settings file is damaged, Prompter keeps it there under another name until you delete it. Captured source text is held in application memory and is not included in the settings file or Prompter logs.
 
 Quick Capture first asks macOS Accessibility for the focused control's selected text. If that control does not expose selection text, Prompter temporarily uses the system clipboard and attempts to restore its prior contents. It stops before Copy when its bounded snapshot or observed focus/process checks fail, and it does not overwrite the clipboard when the observed pasteboard change count no longer matches its capture transaction.
 

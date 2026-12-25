@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { settingsGateway, SETTINGS_KEYS } from "./settingsGateway";
 
 const native = vi.hoisted(() => ({
-  loadValue: { version: 1, sessionId: 7, entries: {} } as unknown,
+  loadValue: undefined as unknown,
   saveCalls: [] as Array<{
     entries: Record<string, unknown>;
     sessionId: number;
@@ -37,26 +37,45 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 describe("settings gateway", () => {
   beforeEach(() => {
-    native.loadValue = { version: 1, sessionId: 7, entries: {} };
+    native.loadValue = { version: 2, sessionId: 7, entries: {}, recovery: null };
     native.saveCalls.length = 0;
     native.resolvers.length = 0;
   });
 
   it("returns only the fixed settings schema", async () => {
+    const recovery = {
+      keptAs: ["settings.damaged-1.json"],
+      restoredFrom: "backup",
+    };
     native.loadValue = {
-      version: 1,
+      version: 2,
       sessionId: 7,
       entries: {
         theme: "dark",
         provider: "gemini",
         unexpected: "not exposed",
       },
+      recovery,
     };
 
     await expect(settingsGateway.load()).resolves.toEqual({
-      theme: "dark",
-      provider: "gemini",
+      entries: { theme: "dark", provider: "gemini" },
+      recovery,
     });
+  });
+
+  it.each([
+    { version: 1, sessionId: 7, entries: {} },
+    { version: 2, sessionId: 0, entries: {}, recovery: null },
+    { version: 2, sessionId: 7, entries: {}, recovery: { keptAs: [] } },
+  ])("refuses the invalid response %j and every write after it", async (value) => {
+    native.loadValue = value;
+
+    await expect(settingsGateway.load()).rejects.toThrow("invalid");
+    await expect(
+      settingsGateway.write(SETTINGS_KEYS.theme, "dark"),
+    ).resolves.toBe(false);
+    expect(native.saveCalls).toHaveLength(0);
   });
 
   it("dispatches writes immediately with ordered native revisions", async () => {

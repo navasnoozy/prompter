@@ -368,13 +368,9 @@ pub(crate) fn persist<R: Runtime>(app: &tauri::AppHandle<R>) {
         return;
     };
 
-    let coordinator = app.state::<settings::SettingsCoordinator>();
-    if let Err(error) = settings::write_backend_string(
-        app,
-        &coordinator,
-        settings::WINDOW_FRAME_KEY,
-        &frame.encode(),
-    ) {
+    if let Err(error) =
+        settings::write_backend_string(app, settings::WINDOW_FRAME_KEY, &frame.encode())
+    {
         warn!(
             target: "prompter::lifecycle",
             "event=window_frame_persist outcome=failure reason={error:?}"
@@ -391,11 +387,7 @@ pub(crate) fn persist<R: Runtime>(app: &tauri::AppHandle<R>) {
 /// this module exists. Reporting the size alone centres the window once, after
 /// which the frame written here takes over.
 fn read<R: Runtime>(app: &tauri::AppHandle<R>) -> Option<Stored> {
-    let coordinator = app.state::<settings::SettingsCoordinator>();
-
-    if let Some(stored) =
-        settings::read_backend_string(app, &coordinator, settings::WINDOW_FRAME_KEY)
-    {
+    if let Some(stored) = settings::read_string(app, settings::WINDOW_FRAME_KEY) {
         return match Frame::decode(&stored) {
             Some(frame) => Some(Stored::Frame(frame)),
             None => {
@@ -408,8 +400,7 @@ fn read<R: Runtime>(app: &tauri::AppHandle<R>) -> Option<Stored> {
         };
     }
 
-    let legacy =
-        settings::read_backend_string(app, &coordinator, settings::LEGACY_WINDOW_SIZE_KEY)?;
+    let legacy = settings::read_string(app, settings::LEGACY_WINDOW_SIZE_KEY)?;
     let (width, height) = legacy.split_once('x')?;
     let width: f64 = width.trim().parse().ok()?;
     let height: f64 = height.trim().parse().ok()?;
