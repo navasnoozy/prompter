@@ -3,7 +3,8 @@ use std::ptr::NonNull;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSWindow, NSWindowCollectionBehavior, NSWorkspace};
 use objc2_foundation::{NSString, NSURL};
-use tauri::{Runtime, Window};
+use objc2_web_kit::WKWebView;
+use tauri::{Runtime, Webview, Window};
 
 const PROVIDER_CORNER_RADIUS: f64 = 16.0;
 
@@ -52,27 +53,25 @@ pub(crate) fn open_in_default_browser(url: &str) -> Result<(), String> {
     }
 }
 
-pub(crate) fn apply_provider_corner_radius(webview: &tauri::Webview) -> Result<(), String> {
-    webview
-        .with_webview(|platform_webview| unsafe {
-            // SAFETY: Tauri guarantees that PlatformWebview::inner is a valid WKWebView
-            // pointer for the duration of this callback. WKWebView inherits from NSView,
-            // which implements these layer-related selectors.
-            let view = platform_webview.inner().cast::<objc2::runtime::AnyObject>();
-
-            let _: () = objc2::msg_send![view, setWantsLayer: true];
-            let layer: *mut objc2::runtime::AnyObject = objc2::msg_send![view, layer];
-
-            if let Some(layer) = layer.as_ref() {
-                let _: () = objc2::msg_send![layer, setCornerRadius: PROVIDER_CORNER_RADIUS];
-                let _: () = objc2::msg_send![layer, setMasksToBounds: true];
-            }
-        })
-        .map_err(|error| format!("Could not round the embedded browser: {error}"))
+/// Runs `action` with the native view of a provider pane, on the main thread.
+///
+/// From any other thread this only queues the action, so `Ok` does not mean
+/// that it ran.
+pub(super) fn with_native_webview(
+    webview: &Webview,
+    action: impl FnOnce(&WKWebView) + Send + 'static,
+) -> tauri::Result<()> {
+    webview.with_webview(|platform_webview| {
+        // SAFETY: On macOS, `inner` is the pane's WKWebView. Tauri runs this
+        // closure on the main thread and keeps the view alive until it returns.
+        // The reference cannot outlive it.
+        let native_webview = unsafe { &*platform_webview.inner().cast::<WKWebView>() };
+        action(native_webview);
+    })
 }
 
-/// Pins a provider pane to all four edges of the view that hosts it, so AppKit
-/// resizes it in the same frame as the window.
+/// Rounds the corners of a provider pane, and pins it to all four edges of the
+/// view that hosts it, so AppKit resizes it in the same frame as the window.
 ///
 /// wry creates child WebViews with `NSViewMinYMargin` — a fixed-size view held
 /// against the top of its host. That leaves the pane the wrong size the instant
@@ -85,18 +84,19 @@ pub(crate) fn apply_provider_corner_radius(webview: &tauri::Webview) -> Result<(
 /// Placement still re-derives the pane's rect after the window settles. The
 /// mask keeps it right during the change; the re-derivation keeps it right
 /// afterwards, when the layout itself — not just the window — may have moved.
-pub(crate) fn pin_provider_webview_edges(webview: &tauri::Webview) -> Result<(), String> {
-    webview
-        .with_webview(|platform_webview| unsafe {
-            // SAFETY: Tauri guarantees that PlatformWebview::inner is a valid
-            // WKWebView pointer for the duration of this callback. WKWebView
-            // inherits from NSView, which declares `setAutoresizingMask:`.
-            let view = platform_webview.inner().cast::<objc2::runtime::AnyObject>();
-            let mask = NSAutoresizingMaskOptions::ViewWidthSizable
-                | NSAutoresizingMaskOptions::ViewHeightSizable;
-            let _: () = objc2::msg_send![view, setAutoresizingMask: mask];
-        })
-        .map_err(|error| format!("Could not pin the embedded browser to the window: {error}"))
+pub(crate) fn style_provider_pane(webview: &Webview) -> Result<(), String> {
+    with_native_webview(webview, |view| {
+        view.setWantsLayer(true);
+        if let Some(layer) = view.layer() {
+            layer.setCornerRadius(PROVIDER_CORNER_RADIUS);
+            layer.setMasksToBounds(true);
+        }
+        view.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+    })
+    .map_err(|error| format!("Could not prepare the embedded browser: {error}"))
 }
 
 #[cfg(test)]

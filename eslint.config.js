@@ -9,10 +9,27 @@ export default tseslint.config(
     files: ["src/**/*.{ts,tsx}"],
     extends: [js.configs.recommended, ...tseslint.configs.recommended],
     plugins: { "react-hooks": reactHooks },
-    rules: { ...reactHooks.configs.recommended.rules },
+    rules: {
+      ...reactHooks.configs.recommended.rules,
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: [
+            {
+              name: "zod",
+              message: "Import z from shared/zod, which configures it.",
+            },
+          ],
+        },
+      ],
+    },
     languageOptions: {
       globals: globals.browser,
     },
+  },
+  {
+    files: ["src/shared/zod.ts"],
+    rules: { "no-restricted-imports": "off" },
   },
   {
     // The provider fill script runs inside the provider page, not the app

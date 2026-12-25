@@ -301,12 +301,13 @@ is safe.
 2. **Solves:** W7, W8, W9, R2.
 3. **Read first:** `platform/*.rs`, `quick_capture/macos.rs`, `lib.rs`, `tauri.conf.json`,
    `entitlements.mac.plist`.
-4. **New files:** none.
+4. **New files:** `quick_capture/accessibility.rs`, `panic_log.rs`, `src/shared/zod.ts`.
 5. **Change or remove:** remove `entitlements.mac.plist`. Change the files above, `Cargo.toml`,
    `SECURITY.md`.
 6. **Do:** one typed function prepares a pane (corners and resizing). The four observed keys become a list.
    Explain every `unsafe` block, and turn on the Clippy lint that requires it. Log a panic's message only
-   if it is a fixed text. Limit `style-src` to `'self'` and add `form-action 'none'`.
+   if it is a fixed text. Allow only Prompter's own styles and add `form-action 'none'`. Set Zod to work
+   without generated code. Test the clipboard round trip, which so far was always skipped.
 7. **Needs:** nothing.
 8. **Contracts:** none change.
 9. **macOS:** the pane is only prepared on the main thread. Without the JIT entitlement, WebKit still
@@ -478,7 +479,7 @@ solves, and run the checks before changing anything.
 | 2 | Done | 106 Rust tests on Linux, among them nine for the registry. Clippy for macOS. |
 | 3 | Done | 114 Rust tests on Linux, 191 frontend tests. The recovery table and a file from the release before are tested with real files. |
 | 4 | Done | 117 Rust tests on Linux. The test for the modifier keys needs macOS and runs in CI. |
-| 5 | Planned | |
+| 5 | Done | 118 Rust tests on Linux, 192 frontend tests. In Chromium, the built interface runs under the new policy without a violation, and a stricter policy as a control fails. Two clipboard tests need macOS and run in CI. |
 | 6 | Planned | |
 | 7 | Planned | |
 | 8 | Planned | |

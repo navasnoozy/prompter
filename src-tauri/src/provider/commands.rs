@@ -129,8 +129,7 @@ pub(crate) async fn show_provider_webview(
 
     if let Some(webview) = app.get_webview(config.webview_label) {
         if panes.open_generation(provider).is_some() {
-            platform::apply_provider_corner_radius(&webview).map_err(operation_failed)?;
-            platform::pin_provider_webview_edges(&webview).map_err(operation_failed)?;
+            platform::style_provider_pane(&webview).map_err(operation_failed)?;
             placement::apply(&app, provider, &webview, rect)?;
             webview.show().map_err(|error| {
                 operation_failed(format!("Could not show the embedded browser: {error}"))
@@ -216,9 +215,7 @@ pub(crate) async fn show_provider_webview(
             operation_failed(format!("Could not embed the provider browser: {error}"))
         })?;
 
-    if let Err(error) = platform::apply_provider_corner_radius(&webview)
-        .and_then(|()| platform::pin_provider_webview_edges(&webview))
-    {
+    if let Err(error) = platform::style_provider_pane(&webview) {
         discard_failed_provider_webview(&app, provider, &webview).await;
         return Err(operation_failed(error));
     }

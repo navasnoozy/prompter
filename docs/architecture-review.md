@@ -89,6 +89,7 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
 | R3 | Nothing checks that the packaged app starts. A mistake in the content policy, a capability or an entitlement would reach a release. | CI start-up check in slice 6. |
 | R4 | macOS 15.4 introduced a permission for reading the clipboard from code. The clipboard fallback could then show a macOS question. Whether and when macOS asks could not be tested. | Open. Listed for the owner to try. |
 | R5 | The app says it supports macOS 10.15, but no test runs there. | Open. A product decision for the owner. |
+| R6 | Tauri 2.11 keeps one reference to the native view for each `with_webview` call, so a closed pane stays in memory. Prompter closes a pane only when its setup failed, so nothing builds up. Found during slice 5. | Open. Tauri 2.12 fixed it. Releasing the reference by hand would crash the app after that update. |
 
 ## Decisions
 
@@ -217,8 +218,9 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
 
 ### 9. Least privilege and explained `unsafe` (necessary: W7, W8, W9; R2)
 
-- **Choice.** All three entitlements go. `style-src` allows only Prompter's own files, and
-  `form-action 'none'` is added. AppKit calls use the typed bindings. The log keeps where a panic
+- **Choice.** All three entitlements go. The content policy allows only Prompter's own styles, and
+  `form-action 'none'` is added. Zod no longer tries to compile its schemas, which the policy refused at
+  every start. AppKit calls use the typed bindings. The log keeps where a panic
   happened, and its message only when that is a fixed text from the source code. A Clippy lint requires
   a safety comment on every `unsafe` block.
 - **Why.** WebKit runs page scripts in its own process, which carries its own JIT entitlement [3].

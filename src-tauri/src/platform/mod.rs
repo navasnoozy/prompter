@@ -3,8 +3,7 @@ mod system_quit;
 mod webview_navigation;
 
 pub(crate) use macos::{
-    apply_provider_corner_radius, configure_main_window_active_space, open_in_default_browser,
-    pin_provider_webview_edges,
+    configure_main_window_active_space, open_in_default_browser, style_provider_pane,
 };
 pub(crate) use system_quit::hold_system_quit_while;
 pub(crate) use webview_navigation::{

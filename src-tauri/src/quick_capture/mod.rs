@@ -1,3 +1,4 @@
+mod accessibility;
 mod macos;
 mod model;
 mod service;

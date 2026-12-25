@@ -78,6 +78,9 @@ and that runs on macOS. Removing a command means undoing the same steps.
   observer for page state and `on_new_window` for links that open a window.
 - Close a pane in the order `close_provider_webview` uses: retire the generation, remove the KVO
   observer, then close.
+- Each `with_webview` call keeps one reference to the native view for good **(version)**, so a closed
+  pane is never freed. Prompter closes one only when its setup failed. Do not release the reference by
+  hand: Tauri 2.12 no longer keeps it, and your release would then crash the app.
 
 ## What a provider page may do
 
@@ -98,24 +101,27 @@ A provider page is a remote website inside the app, so treat everything it sends
   threading mistake into undefined behaviour.
 - Prefer the typed methods in the `objc2-*` crates to `msg_send!`, where the compiler cannot check
   the types. In `define_class!`, a wrong method signature is undefined behaviour with no warning.
-- The pointer from `with_webview` is valid only inside the closure. Call `retain()` to keep the
-  object, and keep it on the main thread.
+- Reach a pane's native view through `with_native_webview` in `platform/macos.rs`. The reference is
+  valid only inside the closure. Call `retain()` to keep the object, and keep it on the main thread.
 - Remove every KVO registration in `Drop`, one for each that was added.
 - Wrap Objective-C work on your own threads in `objc2::rc::autoreleasepool`, or temporary objects
   pile up.
 - Give every `unsafe` block a `// SAFETY:` comment that says why it holds here: which thread, who
-  owns the pointer and how long it lives. `platform/` is the model to follow.
+  owns the pointer and how long it lives. Clippy rejects a block without one.
+- The app has no entitlements. If a new native call seems to need one, check Apple's documentation for
+  that entitlement first, and say in `SECURITY.md` why it is there.
 
 ## Quick Capture
 
-**Accessibility**
+**Accessibility** (`quick_capture/accessibility.rs` holds every one of these calls)
 - A function with `Create` or `Copy` in its name gives you ownership: use
   `wrap_under_create_rule`. `Get` does not: use `wrap_under_get_rule`. Swapping them leaks or
   crashes. Both panic on null, so check for null first.
-- Check `CFGetTypeID` before treating a value as a string. The other app decides what it returns.
+- Check the type of every answer before using it (`type_of`, `downcast_into`). The other app decides
+  what it returns.
 - Check every returned code, and keep `AX_ERROR_API_DISABLED` (permission missing) separate from
   "no value". Only the first is something the user can fix.
-- A frozen app blocks the call. `focused_accessibility_element` limits every Accessibility call of the
+- A frozen app blocks the call. `AccessibilityElement::focused` limits every Accessibility call of the
   process to one second, so start there. Quitting waits for a running capture, so every call you add
   can still delay it by that second.
 - Some editors publish an empty selection although text is selected. Treat empty like missing and let

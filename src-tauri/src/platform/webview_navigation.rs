@@ -24,6 +24,8 @@ use objc2_web_kit::WKWebView;
 use tauri::{AppHandle, Webview};
 use tokio::{sync::oneshot, time::timeout};
 
+use super::macos::with_native_webview;
+
 const MAIN_THREAD_OPERATION_TIMEOUT: Duration = Duration::from_secs(5);
 const OPERATION_PENDING: u8 = 0;
 const OPERATION_CLAIMED: u8 = 1;
@@ -93,6 +95,20 @@ define_class!(
     unsafe impl NSObjectProtocol for NavigationObserver {}
 );
 
+/// The properties of the web view whose changes are reported.
+///
+/// The URL is observed only as a change signal. Its value is never read,
+/// serialized, emitted, or logged. It covers same-document history changes,
+/// where loading and history availability can stay unchanged.
+fn observed_key_paths() -> [&'static NSString; 4] {
+    [
+        ns_string!("loading"),
+        ns_string!("canGoBack"),
+        ns_string!("canGoForward"),
+        ns_string!("URL"),
+    ]
+}
+
 impl NavigationObserver {
     fn new(
         webview: Retained<WKWebView>,
@@ -103,51 +119,21 @@ impl NavigationObserver {
             Self::alloc(main_thread).set_ivars(NavigationObserverIvars { webview, handler });
         // SAFETY: NSObject's init signature is stable and the ivars were set.
         let observer: Retained<Self> = unsafe { msg_send![super(observer), init] };
-        let options = NSKeyValueObservingOptions::New;
-
-        // SAFETY: The observer is retained in OBSERVERS until all four
-        // registrations are removed by its Drop implementation.
-        unsafe {
-            observer
-                .ivars()
-                .webview
-                .addObserver_forKeyPath_options_context(
-                    &observer,
-                    ns_string!("loading"),
-                    options,
-                    null_mut(),
-                );
-            observer
-                .ivars()
-                .webview
-                .addObserver_forKeyPath_options_context(
-                    &observer,
-                    ns_string!("canGoBack"),
-                    options,
-                    null_mut(),
-                );
-            observer
-                .ivars()
-                .webview
-                .addObserver_forKeyPath_options_context(
-                    &observer,
-                    ns_string!("canGoForward"),
-                    options,
-                    null_mut(),
-                );
-            // URL is observed only as a change signal. Its value is never
-            // read, serialized, emitted, or logged. This covers same-document
-            // history changes where loading and history availability can stay
-            // unchanged.
-            observer
-                .ivars()
-                .webview
-                .addObserver_forKeyPath_options_context(
-                    &observer,
-                    ns_string!("URL"),
-                    options,
-                    null_mut(),
-                );
+        for key_path in observed_key_paths() {
+            // SAFETY: The observer implements the method that the change is
+            // reported to. `Drop` removes the registration before either object
+            // goes away. The context is not used and may be null.
+            unsafe {
+                observer
+                    .ivars()
+                    .webview
+                    .addObserver_forKeyPath_options_context(
+                        &observer,
+                        key_path,
+                        NSKeyValueObservingOptions::New,
+                        null_mut(),
+                    );
+            }
         }
 
         // Publish one explicit baseline after all registrations are active.
@@ -162,21 +148,14 @@ impl NavigationObserver {
 
 impl Drop for NavigationObserver {
     fn drop(&mut self) {
-        // SAFETY: These exact registrations are installed in new, and Drop
-        // runs on the main thread before the retained WKWebView is released.
-        unsafe {
-            self.ivars()
-                .webview
-                .removeObserver_forKeyPath(self, ns_string!("loading"));
-            self.ivars()
-                .webview
-                .removeObserver_forKeyPath(self, ns_string!("canGoBack"));
-            self.ivars()
-                .webview
-                .removeObserver_forKeyPath(self, ns_string!("canGoForward"));
-            self.ivars()
-                .webview
-                .removeObserver_forKeyPath(self, ns_string!("URL"));
+        for key_path in observed_key_paths() {
+            // SAFETY: `new` added exactly these registrations, and the observer
+            // still retains the web view.
+            unsafe {
+                self.ivars()
+                    .webview
+                    .removeObserver_forKeyPath(self, key_path);
+            }
         }
     }
 }
@@ -255,52 +234,47 @@ pub(crate) async fn observe_provider_navigation(
     let label = webview.label().to_string();
     let callback_label = label.clone();
     let (sender, receiver) = oneshot::channel();
-    webview
-        .with_webview(move |platform_webview| {
-            if sender.is_closed() {
-                return;
-            }
-            let Some(main_thread) = MainThreadMarker::new() else {
-                let _ = sender.send(Err(
-                    "The embedded browser observer was not created on the main thread.".to_string(),
-                ));
-                return;
-            };
+    with_native_webview(webview, move |native_webview| {
+        if sender.is_closed() {
+            return;
+        }
+        let Some(main_thread) = MainThreadMarker::new() else {
+            let _ = sender.send(Err(
+                "The embedded browser observer was not created on the main thread.".to_string(),
+            ));
+            return;
+        };
 
-            // SAFETY: Tauri guarantees this is a valid WKWebView pointer for
-            // the callback duration. Retaining it extends its lifetime until
-            // the observer is explicitly detached.
-            let native_webview = unsafe { &*platform_webview.inner().cast::<WKWebView>() };
-            let native_identity = native_webview as *const WKWebView as usize;
-            let observer =
-                NavigationObserver::new(native_webview.retain(), Box::new(handler), main_thread);
+        let native_identity = native_webview as *const WKWebView as usize;
+        let observer =
+            NavigationObserver::new(native_webview.retain(), Box::new(handler), main_thread);
+        OBSERVERS.with(|observers| {
+            observers.borrow_mut().insert(
+                callback_label.clone(),
+                ObserverRegistration {
+                    generation,
+                    native_identity,
+                    _observer: observer,
+                },
+            );
+        });
+
+        if sender.send(Ok(())).is_err() {
+            // The caller timed out or was dropped while setup was running.
+            // Remove only the registration installed by this callback.
             OBSERVERS.with(|observers| {
-                observers.borrow_mut().insert(
-                    callback_label.clone(),
-                    ObserverRegistration {
-                        generation,
-                        native_identity,
-                        _observer: observer,
-                    },
-                );
-            });
-
-            if sender.send(Ok(())).is_err() {
-                // The caller timed out or was dropped while setup was running.
-                // Remove only the registration installed by this callback.
-                OBSERVERS.with(|observers| {
-                    let mut observers = observers.borrow_mut();
-                    let is_same = observers.get(&callback_label).is_some_and(|registration| {
-                        registration.generation == generation
-                            && registration.native_identity == native_identity
-                    });
-                    if is_same {
-                        observers.remove(&callback_label);
-                    }
+                let mut observers = observers.borrow_mut();
+                let is_same = observers.get(&callback_label).is_some_and(|registration| {
+                    registration.generation == generation
+                        && registration.native_identity == native_identity
                 });
-            }
-        })
-        .map_err(|error| format!("Could not schedule embedded browser observation: {error}"))?;
+                if is_same {
+                    observers.remove(&callback_label);
+                }
+            });
+        }
+    })
+    .map_err(|error| format!("Could not schedule embedded browser observation: {error}"))?;
 
     await_main_thread_result(receiver, "starting embedded browser observation").await
 }
@@ -336,48 +310,46 @@ pub(crate) async fn control_provider_navigation(
         claim: Arc::clone(&claim),
     };
     let callback_claim = Arc::clone(&claim);
-    webview
-        .with_webview(move |platform_webview| {
-            if callback_claim
-                .compare_exchange(
-                    OPERATION_PENDING,
-                    OPERATION_CLAIMED,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                )
-                .is_err()
-            {
-                return;
-            }
-            if !should_run() {
-                let _ = sender.send(Ok(None));
-                return;
-            }
+    with_native_webview(webview, move |native_webview| {
+        if callback_claim
+            .compare_exchange(
+                OPERATION_PENDING,
+                OPERATION_CLAIMED,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_err()
+        {
+            return;
+        }
+        if !should_run() {
+            let _ = sender.send(Ok(None));
+            return;
+        }
 
-            // SAFETY: Tauri invokes with_webview on the main thread with a
-            // valid WKWebView pointer. Every action uses WebKit's typed API.
-            let webview = unsafe { &*platform_webview.inner().cast::<WKWebView>() };
-            unsafe {
-                match action {
-                    NativeNavigationAction::Back if webview.canGoBack() => {
-                        webview.goBack();
-                    }
-                    NativeNavigationAction::Forward if webview.canGoForward() => {
-                        webview.goForward();
-                    }
-                    NativeNavigationAction::Reload if !webview.isLoading() => {
-                        webview.reload();
-                    }
-                    NativeNavigationAction::Stop if webview.isLoading() => {
-                        webview.stopLoading();
-                    }
-                    _ => {}
+        // SAFETY: The view is alive, and this closure runs on the main
+        // thread. The methods have no other requirements.
+        unsafe {
+            match action {
+                NativeNavigationAction::Back if native_webview.canGoBack() => {
+                    native_webview.goBack();
                 }
+                NativeNavigationAction::Forward if native_webview.canGoForward() => {
+                    native_webview.goForward();
+                }
+                NativeNavigationAction::Reload if !native_webview.isLoading() => {
+                    native_webview.reload();
+                }
+                NativeNavigationAction::Stop if native_webview.isLoading() => {
+                    native_webview.stopLoading();
+                }
+                _ => {}
             }
+        }
 
-            let _ = sender.send(Ok(Some(snapshot(webview))));
-        })
-        .map_err(|error| format!("Could not schedule embedded browser navigation: {error}"))?;
+        let _ = sender.send(Ok(Some(snapshot(native_webview))));
+    })
+    .map_err(|error| format!("Could not schedule embedded browser navigation: {error}"))?;
 
     await_cancellable_main_thread_result(
         receiver,

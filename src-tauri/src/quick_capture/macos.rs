@@ -1,14 +1,11 @@
 use std::{
-    ffi::c_void,
     ptr, thread,
     time::{Duration, Instant},
 };
 
 use core_foundation::{
-    base::{Boolean, CFEqual, CFIndex, CFRange, CFType, CFTypeRef, TCFType},
-    boolean::CFBoolean,
-    dictionary::{CFDictionary, CFDictionaryRef},
-    string::{kCFStringEncodingUTF8, CFString, CFStringGetBytes, CFStringGetTypeID, CFStringRef},
+    base::{Boolean, CFIndex, CFRange, TCFType},
+    string::{kCFStringEncodingUTF8, CFString, CFStringGetBytes},
 };
 
 use core_graphics::{
@@ -26,16 +23,15 @@ use objc2_core_graphics::{
 };
 use objc2_foundation::{NSArray, NSData, NSString, NSURL};
 
-use super::service::{
-    BackendFailure, CaptureBackend, CapturePermissions, ClipboardSnapshot, RestoreDisposition,
-    MAX_CAPTURE_BYTES,
+use super::{
+    accessibility::{self, AccessibilityElement},
+    service::{
+        BackendFailure, CaptureBackend, CapturePermissions, ClipboardSnapshot, RestoreDisposition,
+        MAX_CAPTURE_BYTES,
+    },
 };
 
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
-/// How long one Accessibility call may wait for an app that does not answer.
-/// Such an app would otherwise hold up the capture, and a quit that waits for
-/// the capture, for as long as macOS allows.
-const ACCESSIBILITY_TIMEOUT_SECONDS: f32 = 1.0;
 const MAX_CLIPBOARD_ITEMS: usize = 128;
 const MAX_REPRESENTATIONS_PER_ITEM: usize = 128;
 const MAX_CLIPBOARD_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
@@ -66,30 +62,6 @@ pub(crate) struct PasteboardSnapshot {
     items: Vec<PasteboardItemSnapshot>,
 }
 
-type AXUIElementRef = *const c_void;
-type AXError = i32;
-const AX_SUCCESS: AXError = 0;
-/// Returned by every Accessibility call when the process is not trusted in
-/// System Settings → Privacy & Security → Accessibility. It is the one AX
-/// error that means "ask the user for permission" rather than "this element
-/// has nothing to offer".
-const AX_ERROR_API_DISABLED: AXError = -25211;
-
-#[link(name = "ApplicationServices", kind = "framework")]
-unsafe extern "C" {
-    fn AXUIElementCreateSystemWide() -> AXUIElementRef;
-    fn AXUIElementCopyAttributeValue(
-        element: AXUIElementRef,
-        attribute: CFStringRef,
-        value: *mut CFTypeRef,
-    ) -> AXError;
-    fn AXUIElementGetPid(element: AXUIElementRef, pid: *mut i32) -> AXError;
-    fn AXUIElementSetMessagingTimeout(element: AXUIElementRef, timeout_in_seconds: f32) -> AXError;
-    fn AXIsProcessTrusted() -> Boolean;
-    fn AXIsProcessTrustedWithOptions(options: CFDictionaryRef) -> Boolean;
-    static kAXTrustedCheckOptionPrompt: CFStringRef;
-}
-
 /// What a capture is aimed at, at the best fidelity the frontmost application
 /// is willing to publish.
 ///
@@ -99,15 +71,20 @@ unsafe extern "C" {
 /// process identity there rather than failing: the synthesized ⌘C never needed
 /// Accessibility, only the guard did.
 enum CaptureTarget {
-    FocusedElement { pid: i32, element: CFType },
-    Process { pid: i32 },
+    FocusedElement {
+        pid: i32,
+        element: AccessibilityElement,
+    },
+    Process {
+        pid: i32,
+    },
 }
 
 impl CaptureTarget {
     fn resolve() -> Result<Self, BackendFailure> {
         let pid = frontmost_process_id()?;
-        match focused_accessibility_element()? {
-            Some(element) if accessibility_element_pid(&element) == Some(pid) => {
+        match AccessibilityElement::focused()? {
+            Some(element) if element.process_id() == Some(pid) => {
                 Ok(Self::FocusedElement { pid, element })
             }
             _ => Ok(Self::Process { pid }),
@@ -130,12 +107,10 @@ impl CaptureTarget {
         let Self::FocusedElement { pid, element } = self else {
             return Ok(true);
         };
-        let Some(focused_now) = focused_accessibility_element()? else {
+        let Some(focused_now) = AccessibilityElement::focused()? else {
             return Ok(false);
         };
-        let same_element =
-            unsafe { CFEqual(element.as_CFTypeRef(), focused_now.as_CFTypeRef()) != 0 as Boolean };
-        Ok(same_element && accessibility_element_pid(&focused_now) == Some(*pid))
+        Ok(focused_now == *element && focused_now.process_id() == Some(*pid))
     }
 }
 
@@ -156,7 +131,7 @@ impl MacCaptureBackend {
     pub(crate) fn permission_state() -> CapturePermissions {
         CapturePermissions {
             post_event: CGPreflightPostEventAccess(),
-            accessibility: unsafe { AXIsProcessTrusted() != 0 as Boolean },
+            accessibility: accessibility::is_trusted(),
         }
     }
 
@@ -166,7 +141,7 @@ impl MacCaptureBackend {
             let _ = CGRequestPostEventAccess();
         }
         if !current.accessibility {
-            request_accessibility_trust();
+            accessibility::request_trust();
         }
         Self::permission_state()
     }
@@ -273,7 +248,11 @@ impl CaptureBackend for MacCaptureBackend {
         snapshot: Self::Snapshot,
         expected_change_count: isize,
     ) -> Result<RestoreDisposition, BackendFailure> {
-        restore_general_pasteboard(snapshot, expected_change_count)
+        restore_pasteboard_items(
+            &NSPasteboard::generalPasteboard(),
+            snapshot.items,
+            expected_change_count,
+        )
     }
 }
 
@@ -298,8 +277,10 @@ fn read_general_pasteboard_text(
         return Err(BackendFailure::ClipboardChanged);
     }
 
+    // SAFETY: AppKit defines this constant string, and it never changes.
+    let plain_text = unsafe { NSPasteboardTypeString };
     let value = pasteboard
-        .stringForType(unsafe { NSPasteboardTypeString })
+        .stringForType(plain_text)
         .ok_or(BackendFailure::NoText)?;
     let text =
         ns_string_to_bounded_utf8(&value, MAX_CAPTURE_BYTES).map_err(|failure| match failure {
@@ -318,28 +299,14 @@ fn read_general_pasteboard_text(
 /// faster and safer than touching the clipboard. Unsupported controls fall
 /// back to the guarded clipboard transaction below.
 fn read_accessibility_selected_text() -> Result<Option<String>, BackendFailure> {
-    let Some(focused) = focused_accessibility_element()? else {
+    let target = CaptureTarget::resolve()?;
+    let CaptureTarget::FocusedElement { element, .. } = &target else {
         return Ok(None);
     };
-
-    let Some(focused_pid) = accessibility_element_pid(&focused) else {
+    let Some(selected) = element.selected_text()? else {
         return Ok(None);
     };
-    if frontmost_process_id()? != focused_pid {
-        return Ok(None);
-    }
-
-    let Some(selected) = copy_accessibility_attribute(&focused, "AXSelectedText")? else {
-        return Ok(None);
-    };
-    if unsafe { core_foundation::base::CFGetTypeID(selected.as_CFTypeRef()) }
-        != unsafe { CFStringGetTypeID() }
-    {
-        return Ok(None);
-    }
-
-    let selected_string = unsafe { CFString::wrap_under_get_rule(selected.as_CFTypeRef().cast()) };
-    let text = match cf_string_to_bounded_utf8(&selected_string, MAX_CAPTURE_BYTES) {
+    let text = match cf_string_to_bounded_utf8(&selected, MAX_CAPTURE_BYTES) {
         Ok(text) => text,
         // A malformed Accessibility string is unsupported, so use the guarded
         // clipboard fallback instead of calling conversion APIs that assume
@@ -348,76 +315,10 @@ fn read_accessibility_selected_text() -> Result<Option<String>, BackendFailure> 
         Err(StringConversionFailure::TooLarge) => return Err(BackendFailure::SelectionTooLarge),
     };
 
-    let Some(focused_after) = focused_accessibility_element()? else {
-        return Err(BackendFailure::ClipboardChanged);
-    };
-    let same_element =
-        unsafe { CFEqual(focused.as_CFTypeRef(), focused_after.as_CFTypeRef()) != 0 as Boolean };
-    if !same_element
-        || accessibility_element_pid(&focused_after) != Some(focused_pid)
-        || frontmost_process_id()? != focused_pid
-    {
+    if !target.is_still_current()? {
         return Err(BackendFailure::ClipboardChanged);
     }
-
     Ok(Some(text))
-}
-
-fn request_accessibility_trust() {
-    let options = CFDictionary::from_CFType_pairs(&[(
-        unsafe { CFString::wrap_under_get_rule(kAXTrustedCheckOptionPrompt) },
-        CFBoolean::true_value(),
-    )]);
-    // The prompt is advisory: macOS only records the grant once the user
-    // toggles Prompter in System Settings, so the refreshed status is what the
-    // caller reports, not this return value.
-    let _ = unsafe { AXIsProcessTrustedWithOptions(options.as_concrete_TypeRef()) };
-}
-
-fn focused_accessibility_element() -> Result<Option<CFType>, BackendFailure> {
-    let system_ref = unsafe { AXUIElementCreateSystemWide() };
-    if system_ref.is_null() {
-        return Ok(None);
-    }
-    let system = unsafe { CFType::wrap_under_create_rule(system_ref.cast()) };
-    // Set on the system-wide element, the limit applies to every Accessibility
-    // call of this process, and every capture starts here. If it were refused,
-    // the limit of macOS would stay in place.
-    let _ = unsafe { AXUIElementSetMessagingTimeout(system_ref, ACCESSIBILITY_TIMEOUT_SECONDS) };
-    copy_accessibility_attribute(&system, "AXFocusedUIElement")
-}
-
-/// Reads one Accessibility attribute. `Ok(None)` means the element genuinely
-/// has no value for it — plenty of applications publish no focused control —
-/// while `Err` is reserved for the process-wide denial that makes every
-/// Accessibility call fail. Collapsing the two is what surfaced a missing
-/// permission as an unexplained clipboard error.
-fn copy_accessibility_attribute(
-    element: &CFType,
-    attribute: &str,
-) -> Result<Option<CFType>, BackendFailure> {
-    let attribute = CFString::new(attribute);
-    let mut value: CFTypeRef = ptr::null();
-    let result = unsafe {
-        AXUIElementCopyAttributeValue(
-            element.as_CFTypeRef().cast(),
-            attribute.as_concrete_TypeRef(),
-            &mut value,
-        )
-    };
-    if result == AX_ERROR_API_DISABLED {
-        return Err(BackendFailure::AccessibilityDenied);
-    }
-    if result != AX_SUCCESS || value.is_null() {
-        return Ok(None);
-    }
-    Ok(Some(unsafe { CFType::wrap_under_create_rule(value) }))
-}
-
-fn accessibility_element_pid(element: &CFType) -> Option<i32> {
-    let mut pid = 0i32;
-    let result = unsafe { AXUIElementGetPid(element.as_CFTypeRef().cast(), &mut pid) };
-    (result == AX_SUCCESS && pid > 0).then_some(pid)
 }
 
 fn frontmost_process_id() -> Result<i32, BackendFailure> {
@@ -459,6 +360,8 @@ fn cf_string_to_bounded_utf8(
     }
 
     let mut byte_count: CFIndex = 0;
+    // SAFETY: `value` is a live string, and the range covers exactly its
+    // characters. Without a buffer, the function only counts the bytes.
     let converted_characters = unsafe {
         CFStringGetBytes(
             value.as_concrete_TypeRef(),
@@ -485,6 +388,8 @@ fn cf_string_to_bounded_utf8(
 
     let mut bytes = vec![0; byte_count];
     let mut bytes_used: CFIndex = 0;
+    // SAFETY: As above, and the buffer has room for the number of bytes that is
+    // passed along with it.
     let converted_characters = unsafe {
         CFStringGetBytes(
             value.as_concrete_TypeRef(),
@@ -510,12 +415,25 @@ fn cf_string_to_bounded_utf8(
 
 fn snapshot_general_pasteboard() -> Result<PasteboardSnapshot, BackendFailure> {
     let pasteboard = NSPasteboard::generalPasteboard();
-    snapshot_pasteboard(&pasteboard)
-}
-
-fn snapshot_pasteboard(pasteboard: &NSPasteboard) -> Result<PasteboardSnapshot, BackendFailure> {
     let change_count = pasteboard.changeCount();
     let target = CaptureTarget::resolve()?;
+    let items = read_pasteboard_items(&pasteboard)?;
+
+    if pasteboard.changeCount() != change_count || !target.is_still_current()? {
+        return Err(BackendFailure::ClipboardChanged);
+    }
+
+    Ok(PasteboardSnapshot {
+        change_count,
+        target,
+        items,
+    })
+}
+
+/// Copies every representation of every item, within the limits.
+fn read_pasteboard_items(
+    pasteboard: &NSPasteboard,
+) -> Result<Vec<PasteboardItemSnapshot>, BackendFailure> {
     let pasteboard_items = pasteboard.pasteboardItems();
     let item_count = pasteboard_items.as_ref().map_or(0, |items| items.len());
 
@@ -567,43 +485,28 @@ fn snapshot_pasteboard(pasteboard: &NSPasteboard) -> Result<PasteboardSnapshot, 
         snapshots.push(PasteboardItemSnapshot { representations });
     }
 
-    if pasteboard.changeCount() != change_count || !target.is_still_current()? {
-        return Err(BackendFailure::ClipboardChanged);
-    }
-
-    Ok(PasteboardSnapshot {
-        change_count,
-        target,
-        items: snapshots,
-    })
+    Ok(snapshots)
 }
 
-fn restore_general_pasteboard(
-    snapshot: PasteboardSnapshot,
-    expected_change_count: isize,
-) -> Result<RestoreDisposition, BackendFailure> {
-    let pasteboard = NSPasteboard::generalPasteboard();
-    restore_pasteboard(&pasteboard, snapshot, expected_change_count)
-}
-
-fn restore_pasteboard(
+/// Puts the items back, unless something else was copied since.
+fn restore_pasteboard_items(
     pasteboard: &NSPasteboard,
-    snapshot: PasteboardSnapshot,
+    items: Vec<PasteboardItemSnapshot>,
     expected_change_count: isize,
 ) -> Result<RestoreDisposition, BackendFailure> {
     if pasteboard.changeCount() != expected_change_count {
         return Ok(RestoreDisposition::SkippedExternalChange);
     }
 
-    if snapshot.items.is_empty() {
+    if items.is_empty() {
         pasteboard.clearContents();
         return Ok(RestoreDisposition::Restored);
     }
 
     let mut writable_items: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> =
-        Vec::with_capacity(snapshot.items.len());
+        Vec::with_capacity(items.len());
 
-    for item_snapshot in snapshot.items {
+    for item_snapshot in items {
         let item = NSPasteboardItem::new();
         for representation in item_snapshot.representations {
             let data_type = NSString::from_str(&representation.type_identifier);
@@ -667,6 +570,8 @@ mod tests {
     #[test]
     fn bounded_cf_string_conversion_rejects_unpaired_surrogates() {
         let code_units = [0xD800_u16, 0x0061];
+        // SAFETY: The pointer and the length describe `code_units`, which the
+        // function copies, and `Create` hands the new string over.
         let value = unsafe {
             CFString::wrap_under_create_rule(core_foundation::string::CFStringCreateWithCharacters(
                 core_foundation::base::kCFAllocatorDefault,
@@ -682,25 +587,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires an active macOS pasteboard server"]
-    fn private_pasteboard_round_trips_multiple_binary_representations() {
-        let pasteboard = NSPasteboard::pasteboardWithName(&NSString::from_str(
-            "app.prompter.tests.quick-capture-round-trip",
-        ));
-        let original_item = NSPasteboardItem::new();
-        let plain_text_type = NSString::from_str("public.utf8-plain-text");
-        let custom_type = NSString::from_str("app.prompter.test-binary");
-        assert!(original_item.setData_forType(
-            &NSData::with_bytes("Clipboard ✨".as_bytes()),
-            &plain_text_type,
-        ));
-        assert!(original_item
-            .setData_forType(&NSData::with_bytes(&[0, 1, 2, 3, 254, 255]), &custom_type,));
-        let writable = ProtocolObject::from_retained(original_item);
-        assert!(pasteboard.writeObjects(&NSArray::from_retained_slice(&[writable])));
-
-        let snapshot = snapshot_pasteboard(&pasteboard).expect("snapshot should succeed");
-        let expected_items = vec![PasteboardItemSnapshot {
+    fn the_clipboard_gets_every_representation_back() {
+        let pasteboard = test_pasteboard("round-trip");
+        let text = PasteboardItemSnapshot {
             representations: vec![
                 PasteboardRepresentation {
                     type_identifier: "public.utf8-plain-text".into(),
@@ -711,22 +600,70 @@ mod tests {
                     data: vec![0, 1, 2, 3, 254, 255],
                 },
             ],
-        }];
-        assert_eq!(snapshot.items, expected_items);
-
-        pasteboard.clearContents();
-        assert!(pasteboard
-            .setString_forType(&NSString::from_str("temporary captured text"), unsafe {
-                NSPasteboardTypeString
-            },));
-        let captured_change_count = pasteboard.changeCount();
-
+        };
+        let binary = PasteboardItemSnapshot {
+            representations: vec![PasteboardRepresentation {
+                type_identifier: "app.prompter.test-binary".into(),
+                data: vec![7; 4096],
+            }],
+        };
+        let count = pasteboard.changeCount();
         assert_eq!(
-            restore_pasteboard(&pasteboard, snapshot, captured_change_count),
+            restore_pasteboard_items(&pasteboard, vec![text, binary], count),
             Ok(RestoreDisposition::Restored)
         );
-        let restored = snapshot_pasteboard(&pasteboard).expect("restored snapshot should read");
+        let original = read_pasteboard_items(&pasteboard).expect("the items should be readable");
+        assert_eq!(original.len(), 2);
 
-        assert_eq!(restored.items, expected_items);
+        copy_text(&pasteboard, "captured text");
+        let captured = pasteboard.changeCount();
+        assert_eq!(
+            restore_pasteboard_items(&pasteboard, original, captured),
+            Ok(RestoreDisposition::Restored)
+        );
+
+        let restored = read_pasteboard_items(&pasteboard).expect("the items should be readable");
+        assert_eq!(restored.len(), 2);
+        assert_eq!(
+            restored[0].representations[0].data,
+            "Clipboard ✨".as_bytes()
+        );
+        assert_eq!(restored[0].representations[1].data, [0, 1, 2, 3, 254, 255]);
+        assert_eq!(restored[1].representations[0].data, [7; 4096]);
+        pasteboard.clearContents();
+    }
+
+    #[test]
+    fn a_newer_copy_is_not_overwritten() {
+        let pasteboard = test_pasteboard("newer-copy");
+        copy_text(&pasteboard, "captured text");
+        let captured = pasteboard.changeCount();
+        copy_text(&pasteboard, "copied by the user meanwhile");
+
+        assert_eq!(
+            restore_pasteboard_items(&pasteboard, Vec::new(), captured),
+            Ok(RestoreDisposition::SkippedExternalChange)
+        );
+        let items = read_pasteboard_items(&pasteboard).expect("the items should be readable");
+        assert_eq!(
+            items[0].representations[0].data,
+            b"copied by the user meanwhile"
+        );
+        pasteboard.clearContents();
+    }
+
+    /// An empty clipboard of its own, so no test touches the user's.
+    fn test_pasteboard(name: &str) -> Retained<NSPasteboard> {
+        let name = NSString::from_str(&format!("app.prompter.tests.{name}"));
+        let pasteboard = NSPasteboard::pasteboardWithName(&name);
+        pasteboard.clearContents();
+        pasteboard
+    }
+
+    fn copy_text(pasteboard: &NSPasteboard, text: &str) {
+        pasteboard.clearContents();
+        // SAFETY: AppKit defines this constant string, and it never changes.
+        let plain_text = unsafe { NSPasteboardTypeString };
+        assert!(pasteboard.setString_forType(&NSString::from_str(text), plain_text));
     }
 }

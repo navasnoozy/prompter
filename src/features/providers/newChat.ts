@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "../../shared/zod";
 import { PROVIDERS, PROVIDER_ORDER, type Provider } from "./model";
 
 /**

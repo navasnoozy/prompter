@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { z } from "zod";
+import type { z } from "./zod";
 import { publishNotice } from "./notices";
 import {
   SettingsLoadResponseSchema,

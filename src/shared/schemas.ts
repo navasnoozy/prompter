@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "./zod";
 
 export const SettingsRecoverySchema = z.strictObject({
   keptAs: z.array(z.string().min(1)).min(1),
