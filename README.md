@@ -6,10 +6,10 @@ Prompter is a macOS-first Tauri 2 companion for rewriting selected text with a u
 
 - Instruction presets are editable and stored locally. Each preset has a required instruction before the user's text and an optional instruction after it.
 - ChatGPT and Gemini run inside an embedded provider WebView.
-- A compact browser control at the top of the pane exposes Back by default and expands to Back, Forward, and Reload (or Stop while loading) on hover or keyboard focus.
+- Buttons at the top of the sidebar control the page in the pane: Back, Forward, Reload (or Stop while loading), and New chat.
 - Prompter sends exactly the before-text instruction, the user's text, and the optional after-text instruction in that order, then places the result into the provider's real input box.
 - Prompter never presses Send. The user reviews and sends the prompt manually.
-- Each placement can start a new provider chat first, so prompts do not pile up in one long conversation. Settings chooses how: **Automatic** clicks the provider's own New chat control and falls back to loading the new-chat address, **Use the button** clicks only, **Open the address** loads only, and **Off** keeps the current conversation. Any route that fails still places the prompt into the open chat and says so, so a prompt is never lost.
+- Each placement can start a new provider chat first, so prompts do not pile up in one long conversation. Settings chooses how: **Automatic** clicks the provider's own New chat control and falls back to loading the new-chat address, **Button only** never loads it, **Address only** always does, and **Off** keeps the current conversation. Any route that fails still places the prompt into the open chat and says so, so a prompt is never lost.
 - Placing text writes it into a third-party website; that website may autosave or process editor contents before Send. See [PRIVACY.md](PRIVACY.md).
 - Responses and provider Copy buttons remain inside ChatGPT or Gemini.
 - Before inserting user text, the native layer verifies the exact HTTPS provider origin immediately before dispatch, and the in-page fill routine revalidates it at every mutation checkpoint. Hiding or switching keeps the provider page loaded in the background. Every placement has its own request ID, and the native layer accepts only the answer to the placement in progress, so a stale fill cannot later report success.
@@ -17,7 +17,7 @@ Prompter is a macOS-first Tauri 2 companion for rewriting selected text with a u
 - Quick Capture (`Shift + Command + P` by default, rebindable from Settings) first reads selected text directly through macOS Accessibility. For controls that do not expose selection text, it snapshots the clipboard, checks the focused control, frontmost process, and pasteboard change count, and attempts restoration only while the observed change count still matches its capture transaction. It never sends the text automatically.
 - A menu-bar item keeps the background app discoverable: open the window or quit from there at any time.
 - Keyboard-first: `Command + Return` places the prompt, `Command + 1` / `Command + 2` switch between ChatGPT and Gemini, and a finished Quick Capture focuses the text box directly.
-- Instructions, theme, and selections persist in a settings file in Application Support instead of depending on purgeable WKWebView storage. Existing localStorage data migrates automatically on first launch.
+- Instructions, theme, and selections persist in a settings file in Application Support instead of depending on purgeable WKWebView storage.
 
 ## Requirements
 
@@ -72,7 +72,7 @@ The code is organized by responsibility. Frontend state lives in per-feature zus
 - `src/features/providers` owns provider metadata, the typed Tauri gateway with structured `{version, code, message}` errors, the provider store, the placement request machine (`placement.ts`), and WebView lifecycle.
 - `src/features/quickCapture` owns versioned native contracts, runtime validation, the capture store with durable event draining, and permission actions.
 - `src/features/settings` owns the theme/dialog store and settings UI.
-- `src/shared` contains UI primitives, the notice store (severity + auto-expiry), the fixed-path native settings gateway, the boot loader with verified legacy-localStorage migration, and the keyboard shortcut layer.
+- `src/shared` contains UI primitives, the notice store (severity + auto-expiry), the fixed-path native settings gateway, the boot loader, and the keyboard shortcut layer.
 - `src-tauri/src/prompt.rs` owns prompt validation and composition; `place_prompt` composes and fills in a single IPC round trip.
 - `src-tauri/src/app_lifecycle` owns the single permanent native window, close-to-background behavior, activation serialization, Dock/second-launch/tray handling, and Launch at Login integration.
 - `src-tauri/src/provider` is split by concern: `config` (providers + the hosts whose new windows stay in the pane), `geometry` (bounds + derived title-bar offset), `bridge` (`prompter://` response correlation), `commands` (webview commands), `new_chat` (matcher and new-chat-URL validation), `error` (the typed command error contract).

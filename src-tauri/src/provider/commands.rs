@@ -231,9 +231,7 @@ pub(crate) async fn show_provider_webview(
     provider: Provider,
     bounds: ProviderBounds,
 ) -> Result<(), ProviderCommandError> {
-    info!(target: "prompter::provider", "event=trace step=show_entered provider={provider:?}");
     let _creation_guard = lifecycle.lock_creation().await;
-    info!(target: "prompter::provider", "event=trace step=show_guarded");
     let config = provider.config();
     let window = app.get_window(MAIN_WINDOW_LABEL).ok_or_else(|| {
         ProviderCommandError::new(
@@ -340,7 +338,6 @@ pub(crate) async fn show_provider_webview(
             NewWindowResponse::Deny
         });
 
-    info!(target: "prompter::provider", "event=trace step=add_child_begin");
     let webview = window
         .add_child(builder, rect.position, rect.size)
         .map_err(|error| {
@@ -361,12 +358,16 @@ pub(crate) async fn show_provider_webview(
         discard_failed_provider_webview(&app, provider, &webview).await;
         return Err(error);
     }
-    info!(target: "prompter::provider", "event=trace step=add_child_done");
     if let Err(error) = navigation::register_provider_navigation(&app, &webview, provider).await {
         discard_failed_provider_webview(&app, provider, &webview).await;
         return Err(error);
     }
 
+    info!(
+        target: "prompter::provider",
+        "event=provider_pane_created provider={}",
+        config.id
+    );
     Ok(())
 }
 

@@ -3,8 +3,8 @@ import { publishNotice } from "./notices";
 import { SettingsLoadResponseSchema } from "./schemas";
 
 /**
- * Mirrors `ALLOWED_KEYS` in `src-tauri/src/settings.rs`. A key missing there is
- * silently dropped by `save_settings`, so the two lists move together.
+ * Mirrors `ALLOWED_KEYS` in `src-tauri/src/settings.rs`. `save_settings` refuses
+ * the whole update if it contains any other key, so the two lists move together.
  */
 export const SETTINGS_KEYS = {
   presets: "presets",

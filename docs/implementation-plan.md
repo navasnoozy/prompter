@@ -475,7 +475,7 @@ solves, and run the checks before changing anything.
 
 | Slice | State | Evidence |
 |---|---|---|
-| 1 | Planned | |
+| 1 | Done | New test `generated_permissions_match_the_native_manifest` fails with the old leftover file and passes without it. |
 | 2 | Planned | |
 | 3 | Planned | |
 | 4 | Planned | |
