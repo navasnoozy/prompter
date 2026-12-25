@@ -20,7 +20,7 @@ use file::{Document, Recovery};
 const LOAD_CONTRACT_VERSION: u8 = 2;
 const ERROR_CONTRACT_VERSION: u8 = 1;
 
-const ALLOWED_KEYS: [&str; 7] = [
+const ALLOWED_KEYS: [&str; 8] = [
     "presets",
     "unreadablePresets",
     "selectedInstructionId",
@@ -28,6 +28,7 @@ const ALLOWED_KEYS: [&str; 7] = [
     "provider",
     "newChatMode",
     "newChatOverrides",
+    "unreadableNewChatOverrides",
 ];
 
 /// The appearance chosen in Settings. The frontend writes it, and the Rust side

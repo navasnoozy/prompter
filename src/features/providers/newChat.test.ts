@@ -4,6 +4,7 @@ import {
   decodeStoredNewChatMode,
   decodeStoredNewChatOverrides,
   describeNewChatMatcher,
+  encodeNewChatOverrides,
   parseNewChatElement,
   validateNewChatUrl,
 } from "./newChat";
@@ -173,37 +174,75 @@ describe("reading the stored settings back", () => {
     expect(decodeStoredNewChatMode(undefined)).toBe("auto");
   });
 
-  it("keeps the providers it can read and drops the ones it cannot", () => {
-    const overrides = decodeStoredNewChatOverrides({
-      chatgpt: { url: "https://chatgpt.com/new" },
-      gemini: { url: "https://evil.invalid/" },
-      unknown: { url: "https://chatgpt.com/" },
-    });
+  it("reads its own overrides", () => {
+    const overrides = {
+      chatgpt: {
+        url: "https://chatgpt.com/new",
+        matcher: { testId: "create-new-chat-button" },
+      },
+      gemini: { url: "https://gemini.google.com/app/new" },
+    };
+    const saved = encodeNewChatOverrides(overrides, []);
 
-    expect(overrides.chatgpt).toEqual({ url: "https://chatgpt.com/new" });
-    expect(overrides.gemini).toBeUndefined();
-    expect(Object.keys(overrides)).toEqual(["chatgpt"]);
+    expect(saved).toEqual({ newChatOverrides: overrides });
+    expect(decodeStoredNewChatOverrides(saved)).toEqual({
+      overrides,
+      unreadable: [],
+    });
+    expect(decodeStoredNewChatOverrides({})).toEqual({
+      overrides: {},
+      unreadable: [],
+    });
   });
 
-  it("keeps a usable button description when the address has gone bad", () => {
-    const overrides = decodeStoredNewChatOverrides({
+  it("uses every address and button it can read, and keeps the original", () => {
+    const newChatOverrides = {
       chatgpt: {
         url: "https://evil.invalid/",
         matcher: { testId: "create-new-chat-button" },
       },
-    });
+      gemini: {
+        url: "https://gemini.google.com/app/new",
+        matcher: { label: "" },
+      },
+    };
 
-    expect(overrides.chatgpt).toEqual({
-      matcher: { testId: "create-new-chat-button" },
+    expect(decodeStoredNewChatOverrides({ newChatOverrides })).toEqual({
+      overrides: {
+        chatgpt: { matcher: { testId: "create-new-chat-button" } },
+        gemini: { url: "https://gemini.google.com/app/new" },
+      },
+      unreadable: [newChatOverrides],
     });
   });
 
-  it("survives a settings value of the wrong shape entirely", () => {
-    expect(decodeStoredNewChatOverrides(null)).toEqual({});
-    expect(decodeStoredNewChatOverrides("chatgpt")).toEqual({});
-    expect(decodeStoredNewChatOverrides([1, 2, 3])).toEqual({});
-    expect(
-      decodeStoredNewChatOverrides({ chatgpt: { matcher: { label: "" } } }),
-    ).toEqual({});
+  it.each([
+    "chatgpt",
+    [[1, 2, 3]],
+    { chatgpt: null },
+    { chatgpt: { matcher: { label: "" } } },
+    { chatgpt: { colour: "red" } },
+    { unknown: { url: "https://chatgpt.com/" } },
+  ])("uses nothing of %j, but keeps it", (newChatOverrides) => {
+    expect(decodeStoredNewChatOverrides({ newChatOverrides })).toEqual({
+      overrides: {},
+      unreadable: [newChatOverrides],
+    });
+  });
+
+  it.each([
+    [["earlier"], ["earlier"]],
+    [{ edited: true }, [{ edited: true }]],
+  ])("adds to what it kept earlier: %j", (unreadableNewChatOverrides, kept) => {
+    const { unreadable } = decodeStoredNewChatOverrides({
+      newChatOverrides: "damaged",
+      unreadableNewChatOverrides,
+    });
+
+    expect(unreadable).toEqual([...kept, "damaged"]);
+    expect(encodeNewChatOverrides({}, unreadable)).toEqual({
+      newChatOverrides: {},
+      unreadableNewChatOverrides: [...kept, "damaged"],
+    });
   });
 });

@@ -1,3 +1,7 @@
+import {
+  SETTINGS_KEYS,
+  type SettingsDocument,
+} from "../../shared/settingsGateway";
 import { z } from "../../shared/zod";
 import { PROVIDERS, PROVIDER_ORDER, type Provider } from "./model";
 
@@ -94,14 +98,10 @@ export const NewChatMatcherSchema = z
 
 export type NewChatMatcher = z.infer<typeof NewChatMatcherSchema>;
 
-export const NewChatProviderOverrideSchema = z.strictObject({
-  url: z.string().trim().min(1).optional(),
-  matcher: NewChatMatcherSchema.optional(),
-});
-
-export type NewChatProviderOverride = z.infer<
-  typeof NewChatProviderOverrideSchema
->;
+export type NewChatProviderOverride = {
+  url?: string;
+  matcher?: NewChatMatcher;
+};
 
 export type NewChatOverrides = Partial<
   Record<Provider, NewChatProviderOverride>
@@ -131,36 +131,86 @@ export function decodeStoredNewChatMode(value: unknown): NewChatMode {
     : DEFAULT_NEW_CHAT_MODE;
 }
 
+/** The native side rejects any other address at every placement. */
+function newChatUrlSchema(provider: Provider) {
+  return z
+    .string()
+    .trim()
+    .refine((url) => validateNewChatUrl(provider, url) === null);
+}
+
+const EntriesSchema = z.record(z.string(), z.unknown());
+
+/** Everything that Prompter itself writes. */
+const CompleteOverridesSchema = z.strictObject(
+  Object.fromEntries(
+    PROVIDER_ORDER.map((provider) => [
+      provider,
+      z
+        .strictObject({
+          url: newChatUrlSchema(provider).optional(),
+          matcher: NewChatMatcherSchema.optional(),
+        })
+        .optional(),
+    ]),
+  ),
+);
+
+export type StoredNewChatOverrides = {
+  overrides: NewChatOverrides;
+  /**
+   * Set when something stored is missing from `overrides`, because it could not
+   * be read. Then every save has to include this, or it would delete the user's
+   * data.
+   */
+  unreadable: readonly unknown[];
+};
+
 /**
- * A damaged or half-written override must not cost the user the whole
- * setting, so each provider is validated on its own and a bad one is dropped.
+ * Reads each address and each button on its own, so that one that cannot be
+ * read does not cost the user the others.
  */
-export function decodeStoredNewChatOverrides(value: unknown): NewChatOverrides {
-  if (typeof value !== "object" || value === null) return {};
-
+export function decodeStoredNewChatOverrides(
+  stored: Pick<
+    SettingsDocument,
+    "newChatOverrides" | "unreadableNewChatOverrides"
+  >,
+): StoredNewChatOverrides {
+  const { newChatOverrides, unreadableNewChatOverrides } = stored;
   const overrides: NewChatOverrides = {};
-  for (const provider of PROVIDER_ORDER) {
-    const candidate = (value as Record<string, unknown>)[provider];
-    if (candidate === undefined) continue;
-
-    const result = NewChatProviderOverrideSchema.safeParse(candidate);
-    if (!result.success) continue;
-    if (result.data.url === undefined && result.data.matcher === undefined) {
-      continue;
-    }
-    // An address that no longer passes validation would be rejected natively
-    // on every placement, so it is dropped here and the built-in one is used.
-    if (
-      result.data.url !== undefined &&
-      validateNewChatUrl(provider, result.data.url) !== null
-    ) {
-      if (result.data.matcher === undefined) continue;
-      overrides[provider] = { matcher: result.data.matcher };
-      continue;
-    }
-    overrides[provider] = result.data;
+  if (newChatOverrides === undefined || newChatOverrides === null) {
+    return { overrides, unreadable: [] };
   }
-  return overrides;
+
+  const entries = EntriesSchema.safeParse(newChatOverrides).data;
+  for (const provider of PROVIDER_ORDER) {
+    const entry = EntriesSchema.safeParse(entries?.[provider]).data;
+    const url = newChatUrlSchema(provider).safeParse(entry?.url).data;
+    const matcher = NewChatMatcherSchema.safeParse(entry?.matcher).data;
+    if (url || matcher) {
+      overrides[provider] = { ...(url && { url }), ...(matcher && { matcher }) };
+    }
+  }
+
+  const isComplete = CompleteOverridesSchema.safeParse(newChatOverrides).success;
+  // Kept even if someone changed it into something other than a list.
+  const keptEarlier = [unreadableNewChatOverrides ?? []].flat();
+  return {
+    overrides,
+    unreadable: isComplete ? [] : [...keptEarlier, newChatOverrides],
+  };
+}
+
+export function encodeNewChatOverrides(
+  overrides: NewChatOverrides,
+  unreadable: readonly unknown[],
+): SettingsDocument {
+  return {
+    [SETTINGS_KEYS.newChatOverrides]: overrides,
+    ...(unreadable.length > 0 && {
+      [SETTINGS_KEYS.unreadableNewChatOverrides]: unreadable,
+    }),
+  };
 }
 
 export function newChatUrlFor(

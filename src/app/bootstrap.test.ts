@@ -162,4 +162,22 @@ describe("bootstrap", () => {
       expect.stringContaining("could not read all of your saved instructions"),
     ]);
   });
+
+  it("says when New chat settings could not be read, and keeps them for the next save", async () => {
+    const newChatOverrides = {
+      chatgpt: { url: "https://chatgpt.com/new" },
+      gemini: { url: "https://evil.invalid/" },
+    };
+    native.entries = { newChatOverrides };
+
+    const { problems } = await boot();
+
+    expect(useProviderStore.getState()).toMatchObject({
+      newChatOverrides: { chatgpt: newChatOverrides.chatgpt },
+      unreadableNewChatOverrides: [newChatOverrides],
+    });
+    expect(problems).toEqual([
+      expect.stringContaining("could not read all of your New chat settings"),
+    ]);
+  });
 });

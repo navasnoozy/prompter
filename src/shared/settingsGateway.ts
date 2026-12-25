@@ -11,6 +11,7 @@ export const SETTINGS_KEYS = {
   provider: "provider",
   newChatMode: "newChatMode",
   newChatOverrides: "newChatOverrides",
+  unreadableNewChatOverrides: "unreadableNewChatOverrides",
 } as const;
 
 export type SettingsKey = (typeof SETTINGS_KEYS)[keyof typeof SETTINGS_KEYS];

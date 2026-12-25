@@ -7,9 +7,11 @@ import {
 } from "./model";
 import {
   DEFAULT_NEW_CHAT_MODE,
+  encodeNewChatOverrides,
   type NewChatMode,
   type NewChatOverrides,
   type NewChatProviderOverride,
+  type StoredNewChatOverrides,
 } from "./newChat";
 
 type ProviderState = {
@@ -20,6 +22,8 @@ type ProviderState = {
   panelOpen: boolean;
   newChatMode: NewChatMode;
   newChatOverrides: NewChatOverrides;
+  /** Stored data that every save has to keep, see `StoredNewChatOverrides`. */
+  unreadableNewChatOverrides: StoredNewChatOverrides["unreadable"];
   setProvider: (provider: Provider) => void;
   setNewChatMode: (mode: NewChatMode) => void;
   setNewChatOverride: (
@@ -44,6 +48,7 @@ export const useProviderStore = create<ProviderState>()((set, get) => ({
   panelOpen: false,
   newChatMode: DEFAULT_NEW_CHAT_MODE,
   newChatOverrides: {},
+  unreadableNewChatOverrides: [],
   setProvider: (provider) => {
     if (get().provider === provider) return;
     set({ provider, panelOpen: false });
@@ -64,7 +69,9 @@ export const useProviderStore = create<ProviderState>()((set, get) => ({
       next[provider] = override;
     }
     set({ newChatOverrides: next });
-    void settingsGateway.write(SETTINGS_KEYS.newChatOverrides, next);
+    void settingsGateway.writeMany(
+      encodeNewChatOverrides(next, get().unreadableNewChatOverrides),
+    );
   },
   updateNavigationState: (navigation) => {
     const current = get().navigationByProvider[navigation.provider];
@@ -87,11 +94,13 @@ export function initializeProviderStore(
   provider: Provider,
   newChatMode: NewChatMode = DEFAULT_NEW_CHAT_MODE,
   newChatOverrides: NewChatOverrides = {},
+  unreadableNewChatOverrides: StoredNewChatOverrides["unreadable"] = [],
 ): void {
   useProviderStore.setState({
     provider,
     newChatMode,
     newChatOverrides,
+    unreadableNewChatOverrides,
     navigationByProvider: initialNavigationState(),
   });
 }

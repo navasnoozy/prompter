@@ -89,7 +89,7 @@ describe("NewChatSettings", () => {
 
     expect(screen.getByRole("alert").textContent).toContain("chatgpt.com");
     expect(useProviderStore.getState().newChatOverrides.chatgpt).toBeUndefined();
-    expect(settingsGateway.write).not.toHaveBeenCalled();
+    expect(settingsGateway.writeMany).not.toHaveBeenCalled();
   });
 
   it("saves a same-origin address", () => {
@@ -103,9 +103,31 @@ describe("NewChatSettings", () => {
     expect(useProviderStore.getState().newChatOverrides.chatgpt).toEqual({
       url: "https://chatgpt.com/new",
     });
-    expect(settingsGateway.write).toHaveBeenCalledWith("newChatOverrides", {
-      chatgpt: { url: "https://chatgpt.com/new" },
+    expect(settingsGateway.writeMany).toHaveBeenCalledWith({
+      newChatOverrides: { chatgpt: { url: "https://chatgpt.com/new" } },
     });
+  });
+
+  it("keeps what it could not read in every save", () => {
+    const original = { gemini: "from a newer Prompter" };
+    initializeProviderStore("chatgpt", "auto", {}, [original]);
+    render(<NewChatSettings />);
+    openAdvanced();
+
+    const chatgpt = settingsOf("ChatGPT");
+    chatgpt.fill("New chat address", "https://chatgpt.com/new");
+    chatgpt.click("Save address");
+    chatgpt.click("Use the built-in address");
+
+    expect(vi.mocked(settingsGateway.writeMany).mock.calls).toEqual([
+      [
+        {
+          newChatOverrides: { chatgpt: { url: "https://chatgpt.com/new" } },
+          unreadableNewChatOverrides: [original],
+        },
+      ],
+      [{ newChatOverrides: {}, unreadableNewChatOverrides: [original] }],
+    ]);
   });
 
   it("turns a pasted element into signals and reports what it found", () => {

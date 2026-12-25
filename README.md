@@ -66,7 +66,7 @@ The identity is local only — no other Mac trusts it, and nothing about it is c
 
 ## Architecture
 
-The code is organized by responsibility. Frontend state lives in per-feature zustand stores; components subscribe with narrow selectors, hooks only bind native events to stores, and `App.tsx` is a composition root with no state props. The React Compiler handles memoization at build time.
+The code is organized by responsibility. Frontend state lives in per-feature zustand stores; components subscribe with narrow selectors, hooks only bind native events to stores, and `App.tsx` is a composition root whose only prop is what went wrong at the start. The React Compiler handles memoization at build time.
 
 Frontend modules depend in one direction, and ESLint enforces it. `app` may import everything. Among the features, `settings` may import all others, `providers` may import `instructions`, `lifecycle` and `quickCapture`, and those three import no other feature. `shared` imports neither `app` nor a feature.
 
@@ -80,7 +80,7 @@ Frontend modules depend in one direction, and ESLint enforces it. `app` may impo
 - `contracts/ipc.json` holds the names, codes, and limits that both sides use, and one example of each command's arguments and of each message. It is not part of the app: the tests of both sides compare themselves with it, so a change on one side alone fails a test. It does not say which reply belongs to which command; the frontend checks each reply with a schema when it arrives.
 - `src-tauri/src/prompt.rs` owns prompt validation and composition; `place_prompt` composes and fills in a single IPC round trip.
 - `src-tauri/src/app_lifecycle` owns the single permanent native window, close-to-background behavior, activation serialization, Dock/second-launch/tray handling, the saved appearance, and Launch at Login integration.
-- `src-tauri/src/provider` is split by concern: `config` (providers + the hosts whose new windows stay in the pane), `geometry` (bounds + derived title-bar offset), `panes` (the state of each pane behind one lock: generation, loading, history, and the placement in progress), `bridge` (`prompter://` response correlation), `commands` (webview commands), `new_chat` (matcher and new-chat-URL validation), `error` (the typed command error contract).
+- `src-tauri/src/provider` is split by concern: `config` (providers + the hosts whose new windows stay in the pane), `geometry` (the reported bounds and the surface measured from the window), `placement` (the only code that sets a pane's frame), `panes` (the state of each pane behind one lock: generation, loading, history, and the placement in progress), `bridge` (`prompter://` response correlation), `commands` (webview commands), `new_chat` (matcher and new-chat-URL validation), `error` (the typed command error contract).
 - `src-tauri/src/provider/navigation.rs` owns the browser-control commands and tells the frontend about changes, as versioned states ordered by generation and revision. They hold capability/loading booleans only—never provider URLs or titles.
 - `src-tauri/src/platform` isolates native window, system-quit, and provider WebView behavior, including typed WKWebView navigation and KVO observation of loading/back/forward state so SPA history, failures, and stopped loads remain authoritative.
 - `src-tauri/src/quick_capture` separates shortcut coordination, accelerator parsing and rendering, typed outcomes, direct Accessibility selection reads, guarded pasteboard fallback transactions, and macOS permission APIs.
@@ -98,11 +98,12 @@ Provider websites can change their editor DOM. Update each provider's selector l
 
 Settings are in `~/Library/Application Support/app.prompter.desktop/settings.json`, next to `settings.json.bak`, the version before the last change.
 
-- If the file is damaged when Prompter starts, Prompter renames it to `settings.damaged-1.json` or the next free number. It continues with the backup, or with the defaults if there is no usable backup, and says so at the bottom of the window.
+- If the file is damaged when Prompter starts, Prompter renames it to `settings.damaged-1.json` or the next free number. It continues with the backup, or with the defaults if there is no usable backup. A message at the bottom of the window says so until you close it.
 - If the file is damaged while Prompter runs, no settings are lost. Prompter renames the file in the same way, and its next save writes all current settings again.
 - If only some instructions cannot be read, Prompter shows the others. The original list stays in the file, and the next change to an instruction moves it to `unreadablePresets`.
+- If only some New chat settings cannot be read, Prompter uses its built-in address or button instead. The original settings stay in the file, and the next change to one of them moves them to `unreadableNewChatOverrides`.
 
-To get something back, quit Prompter first. Then correct the JSON with a text editor and copy the instructions into `presets`, or rename the corrected file to `settings.json`.
+To get something back, quit Prompter first. Then correct the JSON with a text editor and copy the instructions into `presets` and the New chat settings into `newChatOverrides`, or rename the corrected file to `settings.json`.
 
 ## Verify
 

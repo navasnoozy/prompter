@@ -79,7 +79,8 @@
       "theme",
       "provider",
       "newChatMode",
-      "newChatOverrides"
+      "newChatOverrides",
+      "unreadableNewChatOverrides"
     ],
     "theme": ["system", "light", "dark"],
     "settingsRestoredFrom": ["backup", "defaults"],

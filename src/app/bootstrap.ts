@@ -46,12 +46,20 @@ export async function bootstrapStores(): Promise<string[]> {
     );
   }
 
+  const newChat = decodeStoredNewChatOverrides(entries);
+  if (newChat.unreadable.length > 0) {
+    problems.push(
+      "Prompter could not read all of your New chat settings and uses its built-in ones instead. The unreadable ones stay in its settings file.",
+    );
+  }
+
   initializeInstructionStore(instructions, entries.selectedInstructionId);
   initializeSettingsStore(entries.theme);
   initializeProviderStore(
     ProviderSchema.safeParse(entries.provider).data ?? "chatgpt",
     decodeStoredNewChatMode(entries.newChatMode),
-    decodeStoredNewChatOverrides(entries.newChatOverrides),
+    newChat.overrides,
+    newChat.unreadable,
   );
   return problems;
 }
