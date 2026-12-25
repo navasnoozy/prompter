@@ -16,8 +16,8 @@ const MAX_BRIDGE_MESSAGE_LENGTH: usize = 600;
 const PROMPT_FILLED_EVENT: &str = "prompter://prompt-filled";
 const PROVIDER_ERROR_EVENT: &str = "prompter://provider-error";
 
-/// Request identifiers correlate fill requests with `prompter://` responses
-/// navigated by the provider page; they must stay URL- and log-safe.
+/// Request identifiers connect a placement with the `prompter://` address that
+/// the provider page answers with, so they have to fit into one.
 pub(super) fn is_valid_request_id(request_id: &str) -> bool {
     !request_id.is_empty()
         && request_id.len() <= MAX_REQUEST_ID_LENGTH
@@ -58,31 +58,33 @@ pub(super) struct BridgeEvent {
     kind: BridgeEventKind,
 }
 
+/// The reasons are fixed texts. They are logged, and whatever else is known here
+/// was chosen by the page.
 pub(super) fn parse_bridge_event(
     url: &Url,
     expected_provider: Provider,
-) -> Result<BridgeEvent, String> {
+) -> Result<BridgeEvent, &'static str> {
     if url.scheme() != "prompter" {
-        return Err("Unexpected provider bridge scheme.".into());
+        return Err("Unexpected provider bridge scheme.");
     }
 
     let event_name = url
         .host_str()
-        .ok_or_else(|| "The provider bridge event is missing.".to_string())?;
+        .ok_or("The provider bridge event is missing.")?;
     let values: HashMap<String, String> = url.query_pairs().into_owned().collect();
     let provider = values
         .get("provider")
-        .ok_or_else(|| "The provider bridge response is missing its provider.".to_string())?
+        .ok_or("The provider bridge response is missing its provider.")?
         .parse::<Provider>()?;
     if provider != expected_provider {
-        return Err("The provider bridge response does not match the active provider.".into());
+        return Err("The provider bridge response does not match the active provider.");
     }
 
     let request_id = values
         .get("requestId")
-        .ok_or_else(|| "The provider bridge response is missing its request.".to_string())?;
+        .ok_or("The provider bridge response is missing its request.")?;
     if !is_valid_request_id(request_id) {
-        return Err("The prompt request identifier is invalid.".into());
+        return Err("The prompt request identifier is invalid.");
     }
 
     let kind = match event_name {
@@ -91,7 +93,7 @@ pub(super) fn parse_bridge_event(
             let code = values
                 .get("code")
                 .and_then(|code| ProviderErrorCode::from_bridge_value(code))
-                .ok_or_else(|| "The provider bridge error code is invalid.".to_string())?;
+                .ok_or("The provider bridge error code is invalid.")?;
             let message = values
                 .get("message")
                 .filter(|message| !message.trim().is_empty())
@@ -99,7 +101,7 @@ pub(super) fn parse_bridge_event(
                 .unwrap_or_else(|| "The provider connection failed.".into());
             BridgeEventKind::Error { code, message }
         }
-        _ => return Err("Unknown provider bridge event.".into()),
+        _ => return Err("Unknown provider bridge event."),
     };
 
     Ok(BridgeEvent {
@@ -125,8 +127,8 @@ pub(super) fn handle_provider_bridge_url(app: &AppHandle, expected_provider: Pro
     if !panes.end_request(event.provider, &event.request_id) {
         warn!(
             target: "prompter::provider",
-            "event=bridge_response_stale request_id={}",
-            event.request_id
+            "event=bridge_response_stale provider={}",
+            event.provider.config().id
         );
         return;
     }

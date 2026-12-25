@@ -135,13 +135,13 @@ impl Provider {
 }
 
 impl FromStr for Provider {
-    type Err = String;
+    type Err = &'static str;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "chatgpt" => Ok(Self::Chatgpt),
             "gemini" => Ok(Self::Gemini),
-            _ => Err("Unknown AI provider.".into()),
+            _ => Err("Unknown AI provider."),
         }
     }
 }

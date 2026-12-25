@@ -46,22 +46,6 @@ fn emit_navigation_state(app: &AppHandle, state: ProviderNavigationState) {
     }
 }
 
-/// Every report from WebKit passes through here, whether it arrives on its own
-/// or as the result of a browser control.
-fn record_native_snapshot(
-    app: &AppHandle,
-    provider: Provider,
-    generation: u64,
-    snapshot: platform::NativeNavigationSnapshot,
-) {
-    let changed = app
-        .state::<ProviderPanes>()
-        .observe(provider, generation, snapshot);
-    if let Some(state) = changed {
-        emit_navigation_state(app, state);
-    }
-}
-
 /// Records a newly created pane as open and starts to follow its page. If that
 /// fails, the caller has to close the pane.
 pub(super) async fn open(
@@ -74,7 +58,13 @@ pub(super) async fn open(
 
     let observer_app = app.clone();
     platform::observe_provider_navigation(webview, initial.generation, move |snapshot| {
-        record_native_snapshot(&observer_app, provider, initial.generation, snapshot);
+        let changed =
+            observer_app
+                .state::<ProviderPanes>()
+                .observe(provider, initial.generation, snapshot);
+        if let Some(state) = changed {
+            emit_navigation_state(&observer_app, state);
+        }
     })
     .await
     .map_err(operation_failed)
@@ -122,15 +112,12 @@ pub(crate) async fn control_provider_navigation(
     // Re-checked on the main thread immediately before the typed WebKit call,
     // so a pane closed while this command was queued is never controlled.
     let guard_app = app.clone();
-    let snapshot = platform::control_provider_navigation(&webview, action.into(), move || {
+    platform::control_provider_navigation(&webview, action.into(), move || {
         guard_app.state::<ProviderPanes>().open_generation(provider) == Some(generation)
     })
     .await
     .map_err(operation_failed)?;
 
-    if let Some(snapshot) = snapshot {
-        record_native_snapshot(&app, provider, generation, snapshot);
-    }
     Ok(panes.state(provider))
 }
 

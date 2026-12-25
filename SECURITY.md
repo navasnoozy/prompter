@@ -16,7 +16,7 @@ Useful reports include the affected commit or version, macOS version and archite
 - Provider WebViews receive no Tauri IPC capability, whatever page they show. A page can answer only through a `prompter://` address, and only an answer that names the provider and request ID of the placement in progress is accepted.
 - Page loading inside a provider WebView is not restricted: a link or redirect can take the pane to any website. WebKit reports page and iframe loads through the same hook, and Tauri passes on only the URL, so blocking by host would also break the provider's own frames.
 - Prompt placement requires the provider's exact HTTPS host and port. The native layer checks them before it runs the fill script, and the script checks them again in the page before it changes anything.
-- A link that opens a new window stays in the pane only for exact provider and sign-in hosts over HTTPS. Other `http` and `https` links open in the default browser, and every other scheme is ignored.
+- A link that opens a new window stays in the pane only for exact provider and sign-in hosts over HTTPS. Other `http` and `https` links open in the default browser, and every other scheme is ignored. A page can open one only right after a click or a key press.
 - The main WebView loads only the scripts and styles that ship with the app, and connects to nothing but the native commands. Its content policy allows no inline code or style, no evaluated code, and no form submission to an address.
 - The app is signed with the hardened runtime and asks for no exception from it.
 - Settings commands use a fixed Application Support path and a fixed key schema.

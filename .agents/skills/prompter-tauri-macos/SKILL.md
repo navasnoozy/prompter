@@ -79,6 +79,8 @@ contract test finds it once the name is in the file. Removing a command means un
 - `on_navigation` receives only a URL, and it fires for iframes as well as the page **(version)**.
   It cannot tell who navigated, so do not use it to block pages or open links elsewhere. Use the KVO
   observer for page state and `on_new_window` for links that open a window.
+- Record the state of a page only from the KVO observer. One that a command brings back to its worker
+  thread can be recorded after a newer one, and nothing corrects it any more.
 - Close a pane in the order `close_provider_webview` uses: retire the generation, remove the KVO
   observer, then close.
 - Each `with_webview` call keeps one reference to the native view for good **(version)**, so a closed
@@ -91,6 +93,9 @@ A provider page is a remote website inside the app, so treat everything it sends
 
 - In capabilities, list `webviews: ["main"]`. `windows: ["main"]` would match the panes too, since
   they live in that window, and a `remote` entry would let a website call native commands.
+- On macOS, WebKit lets a page open windows without a click, and wry leaves it that way. They would
+  end up in the user's browser, so `prepare_provider_pane` turns it off. For WebKit, a script that
+  runs through `eval` is as good as a click.
 - The page's only way to answer is a `prompter://` address. `provider/bridge.rs` checks the event,
   the provider and the request ID. Any new message needs the same checks and tests.
 - Pass data into `eval` through `serde_json`, as `provider_fill_script` does. Building JavaScript
@@ -104,8 +109,9 @@ A provider page is a remote website inside the app, so treat everything it sends
   threading mistake into undefined behaviour.
 - Prefer the typed methods in the `objc2-*` crates to `msg_send!`, where the compiler cannot check
   the types. In `define_class!`, a wrong method signature is undefined behaviour with no warning.
-- Reach a pane's native view through `with_native_webview` in `platform/macos.rs`. The reference is
-  valid only inside the closure. Call `retain()` to keep the object, and keep it on the main thread.
+- Reach a pane's native view through `with_native_webview` in `platform/provider_pane.rs`. The
+  reference is valid only inside the closure. Call `retain()` to keep the object, and keep it on the
+  main thread.
 - Remove every KVO registration in `Drop`, one for each that was added.
 - Wrap Objective-C work on your own threads in `objc2::rc::autoreleasepool`, or temporary objects
   pile up.

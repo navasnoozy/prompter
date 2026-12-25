@@ -125,7 +125,7 @@ mod command_manifest_tests {
 
     #[test]
     fn capability_command_permissions_match_the_native_manifest() {
-        let capability: serde_json::Value =
+        let mut capability: serde_json::Map<String, serde_json::Value> =
             serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
         let permissions = capability["permissions"].as_array().unwrap();
         let actual: BTreeSet<String> = permissions
@@ -148,8 +148,35 @@ mod command_manifest_tests {
 
         assert_eq!(actual, expected);
         assert_eq!(permissions.len(), expected.len(), "duplicate permission");
-        assert_eq!(capability["webviews"], serde_json::json!(["main"]));
-        assert_eq!(capability["platforms"], serde_json::json!(["macOS"]));
+
+        // Who gets them. `windows` would match the provider panes as well, which
+        // live in the same window, and `remote` would let a website in.
+        for described in ["$schema", "identifier", "description", "permissions"] {
+            capability.remove(described);
+        }
+        assert_eq!(
+            serde_json::Value::from(capability),
+            serde_json::json!({ "webviews": ["main"], "platforms": ["macOS"] })
+        );
+    }
+
+    /// Tauri adds up every capability it finds, so the test above says nothing
+    /// about a second one.
+    #[test]
+    fn there_is_only_one_capability() {
+        let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/capabilities");
+        let files: Vec<_> = std::fs::read_dir(directory)
+            .expect("the folder should be readable")
+            .map(|entry| entry.expect("the folder should be readable").file_name())
+            .collect();
+        assert_eq!(files, ["default.json"]);
+
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(
+            config["app"]["security"]["capabilities"],
+            serde_json::json!(null)
+        );
     }
 
     /// The build writes one file per command and never removes one, so a

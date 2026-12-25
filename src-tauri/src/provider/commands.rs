@@ -129,7 +129,7 @@ pub(crate) async fn show_provider_webview(
 
     if let Some(webview) = app.get_webview(config.webview_label) {
         if panes.open_generation(provider).is_some() {
-            platform::style_provider_pane(&webview).map_err(operation_failed)?;
+            platform::prepare_provider_pane(&webview).map_err(operation_failed)?;
             placement::apply(&app, provider, &webview, rect)?;
             webview.show().map_err(|error| {
                 operation_failed(format!("Could not show the embedded browser: {error}"))
@@ -180,17 +180,16 @@ pub(crate) async fn show_provider_webview(
             // Placement safety does not rest on this hook and never did:
             // `fill_prompt.js` re-verifies protocol/host/port in-page at
             // every step, and placement waits while KVO reports that the main
-            // frame is loading. User-initiated new windows are still handed off
-            // below, where macOS guarantees the gesture we lack here.
+            // frame is loading. Links that open a new window are handed off
+            // below, where the page needs a click first.
             true
         })
         // Unlike `on_navigation`, this hook carries the signal that one
         // lacks. It is backed by `WKUIDelegate` `createWebViewWithConfiguration:`,
-        // which fires only for `window.open` and `target="_blank"` — and
-        // WebKit suppresses those without a user gesture, because wry leaves
-        // `javaScriptCanOpenWindowsAutomatically` at its default of NO. So
-        // reaching here means the user clicked something that asked for a new
-        // window, which is exactly when handing off is correct.
+        // which fires only for `window.open` and `target="_blank"`, and
+        // `prepare_provider_pane` makes WebKit ignore those unless the user has
+        // just clicked or pressed a key. So reaching here means the user asked
+        // for a new window, which is exactly when handing off is correct.
         .on_new_window(move |url, _| {
             // Sign-in flows open this way. Keep them in the pane so the
             // session lands in the same cookie store the provider page uses.
@@ -215,7 +214,7 @@ pub(crate) async fn show_provider_webview(
             operation_failed(format!("Could not embed the provider browser: {error}"))
         })?;
 
-    if let Err(error) = platform::style_provider_pane(&webview) {
+    if let Err(error) = platform::prepare_provider_pane(&webview) {
         discard_failed_provider_webview(&app, provider, &webview).await;
         return Err(operation_failed(error));
     }

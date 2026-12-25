@@ -24,7 +24,7 @@ use objc2_web_kit::WKWebView;
 use tauri::{AppHandle, Webview};
 use tokio::{sync::oneshot, time::timeout};
 
-use super::macos::with_native_webview;
+use super::provider_pane::with_native_webview;
 
 const MAIN_THREAD_OPERATION_TIMEOUT: Duration = Duration::from_secs(5);
 const OPERATION_PENDING: u8 = 0;
@@ -299,11 +299,16 @@ pub(crate) async fn detach_provider_navigation_observer(
     await_main_thread_result(receiver, "stopping embedded browser observation").await
 }
 
+/// Carries out a browser control, if `should_run` still agrees on the main
+/// thread.
+///
+/// It returns no state. Only the observer reports what changes, because a state
+/// that travels back from here could be recorded after a newer one.
 pub(crate) async fn control_provider_navigation(
     webview: &Webview,
     action: NativeNavigationAction,
     should_run: impl FnOnce() -> bool + Send + 'static,
-) -> Result<Option<NativeNavigationSnapshot>, String> {
+) -> Result<(), String> {
     let (sender, receiver) = oneshot::channel();
     let claim = Arc::new(AtomicU8::new(OPERATION_PENDING));
     let _pending_mutation_cancellation = PendingMutationCancellation {
@@ -323,7 +328,7 @@ pub(crate) async fn control_provider_navigation(
             return;
         }
         if !should_run() {
-            let _ = sender.send(Ok(None));
+            let _ = sender.send(Ok(()));
             return;
         }
 
@@ -347,7 +352,7 @@ pub(crate) async fn control_provider_navigation(
             }
         }
 
-        let _ = sender.send(Ok(Some(snapshot(native_webview))));
+        let _ = sender.send(Ok(()));
     })
     .map_err(|error| format!("Could not schedule embedded browser navigation: {error}"))?;
 
