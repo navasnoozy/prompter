@@ -1,6 +1,6 @@
-import type { InstructionPreset } from "./model";
+import type { InstructionLibrary } from "./model";
 
-export const DEFAULT_INSTRUCTIONS = [
+export const DEFAULT_INSTRUCTIONS: InstructionLibrary["instructions"] = [
   {
     id: "clearer",
     name: "Make it clearer",
@@ -33,8 +33,4 @@ export const DEFAULT_INSTRUCTIONS = [
     afterText: "",
     color: "green",
   },
-] as const satisfies readonly InstructionPreset[];
-
-export function createDefaultInstructions(): InstructionPreset[] {
-  return DEFAULT_INSTRUCTIONS.map((instruction) => ({ ...instruction }));
-}
+];

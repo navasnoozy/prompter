@@ -55,9 +55,9 @@ describe("application lifecycle gateway", () => {
   it("subscribes to valid visibility events only", async () => {
     let nativeHandler: ((event: { payload: unknown }) => void) | undefined;
     const unlisten = vi.fn();
-    vi.mocked(listen).mockImplementationOnce(async (_event, handler) => {
+    vi.mocked(listen).mockImplementationOnce((_event, handler) => {
       nativeHandler = handler as (event: { payload: unknown }) => void;
-      return unlisten;
+      return Promise.resolve(unlisten);
     });
     const handler = vi.fn();
 

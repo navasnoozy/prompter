@@ -1,5 +1,11 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { settingsGateway } from "../../shared/settingsGateway";
 import { NewChatSettings } from "./NewChatSettings";
@@ -22,14 +28,17 @@ const CHATGPT_NEW_CHAT =
   '<a class="__menu-item" data-sidebar-item="true" data-testid="create-new-chat-button" href="/">' +
   "<div>New chat</div><kbd>⇧⌘O</kbd></a>";
 
-function addressField(): HTMLInputElement {
-  return screen.getAllByLabelText("New chat address")[0] as HTMLInputElement;
-}
-
-function elementField(): HTMLTextAreaElement {
-  return screen.getAllByLabelText(
-    "New chat button",
-  )[0] as HTMLTextAreaElement;
+/** The part of the settings that belongs to one provider. */
+function settingsOf(provider: "ChatGPT" | "Gemini") {
+  const region = within(
+    screen.getByRole("region", { name: `${provider} new chat` }),
+  );
+  return {
+    click: (name: string) =>
+      fireEvent.click(region.getByRole("button", { name })),
+    fill: (label: string, value: string) =>
+      fireEvent.change(region.getByLabelText(label), { target: { value } }),
+  };
 }
 
 function openAdvanced(): void {
@@ -74,10 +83,9 @@ describe("NewChatSettings", () => {
     render(<NewChatSettings />);
     openAdvanced();
 
-    fireEvent.change(addressField(), {
-      target: { value: "https://evil.invalid/new" },
-    });
-    fireEvent.click(screen.getAllByRole("button", { name: "Save address" })[0]);
+    const chatgpt = settingsOf("ChatGPT");
+    chatgpt.fill("New chat address", "https://evil.invalid/new");
+    chatgpt.click("Save address");
 
     expect(screen.getByRole("alert").textContent).toContain("chatgpt.com");
     expect(useProviderStore.getState().newChatOverrides.chatgpt).toBeUndefined();
@@ -88,10 +96,9 @@ describe("NewChatSettings", () => {
     render(<NewChatSettings />);
     openAdvanced();
 
-    fireEvent.change(addressField(), {
-      target: { value: "https://chatgpt.com/new" },
-    });
-    fireEvent.click(screen.getAllByRole("button", { name: "Save address" })[0]);
+    const chatgpt = settingsOf("ChatGPT");
+    chatgpt.fill("New chat address", "https://chatgpt.com/new");
+    chatgpt.click("Save address");
 
     expect(useProviderStore.getState().newChatOverrides.chatgpt).toEqual({
       url: "https://chatgpt.com/new",
@@ -105,8 +112,9 @@ describe("NewChatSettings", () => {
     render(<NewChatSettings />);
     openAdvanced();
 
-    fireEvent.change(elementField(), { target: { value: CHATGPT_NEW_CHAT } });
-    fireEvent.click(screen.getAllByRole("button", { name: "Save button" })[0]);
+    const chatgpt = settingsOf("ChatGPT");
+    chatgpt.fill("New chat button", CHATGPT_NEW_CHAT);
+    chatgpt.click("Save button");
 
     expect(useProviderStore.getState().newChatOverrides.chatgpt?.matcher)
       .toEqual({
@@ -124,8 +132,9 @@ describe("NewChatSettings", () => {
     render(<NewChatSettings />);
     openAdvanced();
 
-    fireEvent.change(elementField(), { target: { value: "New chat" } });
-    fireEvent.click(screen.getAllByRole("button", { name: "Save button" })[0]);
+    const chatgpt = settingsOf("ChatGPT");
+    chatgpt.fill("New chat button", "New chat");
+    chatgpt.click("Save button");
 
     expect(screen.getByRole("alert").textContent).toBeTruthy();
     expect(useProviderStore.getState().newChatOverrides.chatgpt).toBeUndefined();
@@ -141,9 +150,7 @@ describe("NewChatSettings", () => {
     render(<NewChatSettings />);
     openAdvanced();
 
-    fireEvent.click(
-      screen.getAllByRole("button", { name: "Use the built-in button" })[0],
-    );
+    settingsOf("ChatGPT").click("Use the built-in button");
 
     expect(useProviderStore.getState().newChatOverrides.chatgpt).toEqual({
       url: "https://chatgpt.com/new",
@@ -157,9 +164,7 @@ describe("NewChatSettings", () => {
     render(<NewChatSettings />);
     openAdvanced();
 
-    fireEvent.click(
-      screen.getAllByRole("button", { name: "Use the built-in address" })[0],
-    );
+    settingsOf("ChatGPT").click("Use the built-in address");
 
     expect(useProviderStore.getState().newChatOverrides).toEqual({});
   });
@@ -168,13 +173,9 @@ describe("NewChatSettings", () => {
     render(<NewChatSettings />);
     openAdvanced();
 
-    const geminiAddress = screen.getAllByLabelText(
-      "New chat address",
-    )[1] as HTMLInputElement;
-    fireEvent.change(geminiAddress, {
-      target: { value: "https://gemini.google.com/u/1/app/new" },
-    });
-    fireEvent.click(screen.getAllByRole("button", { name: "Save address" })[1]);
+    const gemini = settingsOf("Gemini");
+    gemini.fill("New chat address", "https://gemini.google.com/u/1/app/new");
+    gemini.click("Save address");
 
     expect(useProviderStore.getState().newChatOverrides).toEqual({
       gemini: { url: "https://gemini.google.com/u/1/app/new" },

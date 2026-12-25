@@ -1,21 +1,22 @@
-import { createDefaultInstructions } from "./defaults";
+import { DEFAULT_INSTRUCTIONS } from "./defaults";
 import type { InstructionLibrary, InstructionPreset } from "./model";
 
 /**
- * A library always has an instruction, and one of them is selected. The ID may
- * come straight from the settings file, so it can be anything.
+ * An empty list becomes the built-in instructions. The ID may come straight
+ * from the settings file, so it can be anything.
  */
 export function createInstructionLibrary(
-  instructions: InstructionPreset[],
+  stored: readonly InstructionPreset[],
   selectedId?: unknown,
 ): InstructionLibrary {
-  const safeInstructions =
-    instructions.length > 0 ? instructions : createDefaultInstructions();
+  const [first, ...others] = stored;
+  const instructions: InstructionLibrary["instructions"] = first
+    ? [first, ...others]
+    : DEFAULT_INSTRUCTIONS;
   const selected =
-    safeInstructions.find(({ id }) => id === selectedId) ??
-    safeInstructions[0];
+    instructions.find(({ id }) => id === selectedId) ?? instructions[0];
 
-  return { instructions: safeInstructions, selectedId: selected.id };
+  return { instructions, selectedId: selected.id };
 }
 
 export function selectInstruction(
@@ -46,12 +47,12 @@ export function updateInstruction(
     return library;
   }
 
-  return {
-    instructions: library.instructions.map((current) =>
+  return createInstructionLibrary(
+    library.instructions.map((current) =>
       current.id === instruction.id ? instruction : current,
     ),
-    selectedId: instruction.id,
-  };
+    instruction.id,
+  );
 }
 
 export function removeInstruction(

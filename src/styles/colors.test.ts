@@ -13,12 +13,13 @@ const stylesheets = readdirSync(SOURCES, { encoding: "utf8", recursive: true })
 
 /** The variables that `:root` has in one appearance. */
 function variables(start: string): Map<string, string> {
-  const block = foundation.slice(foundation.indexOf(start)).split("}")[0];
+  const from = foundation.indexOf(start);
+  const block = foundation.slice(from, foundation.indexOf("}", from));
   return new Map(
-    Array.from(block.matchAll(/(--[\w-]+):\s*([^;]+);/g), (match) => [
-      match[1],
-      match[2],
-    ]),
+    Array.from(
+      block.matchAll(/(--[\w-]+):\s*([^;]+);/g),
+      ([, name = "", value = ""]) => [name, value],
+    ),
   );
 }
 
@@ -37,10 +38,8 @@ function luminance(hex: string): number {
 }
 
 function contrast(one: string, other: string): number {
-  const [darker, lighter] = [luminance(one), luminance(other)].sort(
-    (a, b) => a - b,
-  );
-  return (lighter + 0.05) / (darker + 0.05);
+  const ratio = (luminance(one) + 0.05) / (luminance(other) + 0.05);
+  return Math.max(ratio, 1 / ratio);
 }
 
 const SURFACES = ["--page", "--paper", "--surface"];
@@ -70,7 +69,7 @@ describe("colours", () => {
 
   it("defines every variable that a rule uses", () => {
     const used = stylesheets.flatMap((css) =>
-      Array.from(css.matchAll(/var\((--[\w-]+)/g), (match) => match[1]),
+      Array.from(css.matchAll(/var\((--[\w-]+)/g), ([, name = ""]) => name),
     );
     expect(used).toContain("--titlebar-height");
     expect(used.filter((name) => !light.has(name))).toEqual([]);

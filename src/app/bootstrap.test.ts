@@ -6,11 +6,15 @@ import { useSettingsStore } from "../features/settings/store";
 import { useNoticeStore } from "../shared/notices";
 import { bootstrapStores } from "./bootstrap";
 
-const native = vi.hoisted(() => ({
-  entries: {} as Record<string, unknown>,
-  recovery: null as unknown,
-  failLoad: false,
-}));
+type NativeSettings = {
+  entries: Record<string, unknown>;
+  recovery: unknown;
+  failLoad: boolean;
+};
+
+const native = vi.hoisted(
+  (): NativeSettings => ({ entries: {}, recovery: null, failLoad: false }),
+);
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(

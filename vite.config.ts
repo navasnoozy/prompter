@@ -1,11 +1,11 @@
-import { defineConfig } from "vite";
+import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
 import { env } from "node:process";
 
 const host = env.TAURI_DEV_HOST;
 
 // https://vite.dev/config/
-export default defineConfig(async () => ({
+export default defineConfig({
   plugins: [
     react({
       babel: {
@@ -25,11 +25,7 @@ export default defineConfig(async () => ({
       provider: "v8",
       reporter: ["text", "lcov"],
       include: ["src/**/*.{ts,tsx}"],
-      exclude: [
-        "src/**/*.test.*",
-        "src/**/*.d.ts",
-        "src/vite-env.d.ts",
-      ],
+      exclude: ["src/**/*.test.*"],
     },
   },
 
@@ -54,4 +50,4 @@ export default defineConfig(async () => ({
       ignored: ["**/src-tauri/**"],
     },
   },
-}));
+});

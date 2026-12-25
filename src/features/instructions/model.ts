@@ -20,8 +20,9 @@ export type InstructionDraft = Omit<InstructionPreset, "id"> & {
   id?: string;
 };
 
+/** A library always has an instruction, and one of them is selected. */
 export type InstructionLibrary = {
-  instructions: InstructionPreset[];
+  instructions: readonly [InstructionPreset, ...InstructionPreset[]];
   selectedId: string;
 };
 

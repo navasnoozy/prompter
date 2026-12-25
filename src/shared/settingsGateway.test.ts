@@ -1,15 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { settingsGateway, SETTINGS_KEYS } from "./settingsGateway";
 
-const native = vi.hoisted(() => ({
-  loadValue: undefined as unknown,
-  saveCalls: [] as Array<{
+type NativeSettings = {
+  loadValue: unknown;
+  saveCalls: Array<{
     entries: Record<string, unknown>;
     sessionId: number;
     revision: number;
-  }>,
-  resolvers: [] as Array<() => void>,
-}));
+  }>;
+  resolvers: Array<() => void>;
+};
+
+const native = vi.hoisted(
+  (): NativeSettings => ({ loadValue: undefined, saveCalls: [], resolvers: [] }),
+);
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(

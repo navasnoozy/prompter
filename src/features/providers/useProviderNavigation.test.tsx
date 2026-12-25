@@ -80,12 +80,8 @@ describe("useProviderNavigation", () => {
         useProviderStore.getState().navigationByProvider.chatgpt,
       ).toMatchObject({ available: true, canGoBack: true }),
     );
-    expect(
-      vi.mocked(providerGateway.onNavigationState).mock
-        .invocationCallOrder[0],
-    ).toBeLessThan(
-      vi.mocked(providerGateway.getNavigationState).mock
-        .invocationCallOrder[0],
+    expect(providerGateway.onNavigationState).toHaveBeenCalledBefore(
+      vi.mocked(providerGateway.getNavigationState),
     );
 
     view.unmount();
@@ -100,9 +96,9 @@ describe("useProviderNavigation", () => {
       | ((state: ProviderNavigationState) => void)
       | undefined;
     vi.mocked(providerGateway.onNavigationState).mockImplementation(
-      async (handler) => {
+      (handler) => {
         eventHandler = handler;
-        return () => {};
+        return Promise.resolve(() => {});
       },
     );
     vi.mocked(providerGateway.getNavigationState).mockImplementation(

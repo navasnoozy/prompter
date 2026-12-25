@@ -13,7 +13,6 @@ import {
   selectInstruction,
   updateInstruction,
 } from "./collection";
-import { createDefaultInstructions } from "./defaults";
 import type {
   InstructionDraft,
   InstructionLibrary,
@@ -53,7 +52,7 @@ function persistLibrary(
 }
 
 export const useInstructionStore = create<InstructionState>()((set, get) => ({
-  library: createInstructionLibrary(createDefaultInstructions()),
+  library: createInstructionLibrary([]),
   unreadable: [],
 
   select: (id) => {

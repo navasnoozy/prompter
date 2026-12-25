@@ -166,22 +166,22 @@ describe("provider gateway", () => {
 
   it("validates versioned provider completion events", async () => {
     const nativeHandlers: Array<(event: { payload: unknown }) => void> = [];
-    vi.mocked(listen).mockImplementation(async (_event, handler) => {
+    vi.mocked(listen).mockImplementation((_event, handler) => {
       nativeHandlers.push(handler as (event: { payload: unknown }) => void);
-      return () => {};
+      return Promise.resolve(() => {});
     });
     const filled = vi.fn();
     const failed = vi.fn();
     await providerGateway.onPromptFilled(filled);
     await providerGateway.onProviderError(failed);
 
-    nativeHandlers[0]({
+    nativeHandlers[0]?.({
       payload: { version: 99, provider: "chatgpt", requestId: "request-1" },
     });
-    nativeHandlers[0]({
+    nativeHandlers[0]?.({
       payload: { version: 1, provider: "chatgpt", requestId: "request-1" },
     });
-    nativeHandlers[1]({
+    nativeHandlers[1]?.({
       payload: {
         version: 1,
         provider: "chatgpt",
@@ -190,7 +190,7 @@ describe("provider gateway", () => {
         message: "bad",
       },
     });
-    nativeHandlers[1]({
+    nativeHandlers[1]?.({
       payload: {
         version: 1,
         provider: "chatgpt",
@@ -212,15 +212,11 @@ describe("provider gateway", () => {
       | undefined;
     const update = vi.fn();
     const unlisten = vi.fn();
-    vi.mocked(listen).mockImplementationOnce(
-      async (eventName, handler) => {
-        expect(eventName).toBe(TAURI_EVENTS.providerNavigationState);
-        nativeHandler = handler as (event: {
-          payload: unknown;
-        }) => void;
-        return unlisten;
-      },
-    );
+    vi.mocked(listen).mockImplementationOnce((eventName, handler) => {
+      expect(eventName).toBe(TAURI_EVENTS.providerNavigationState);
+      nativeHandler = handler as (event: { payload: unknown }) => void;
+      return Promise.resolve(unlisten);
+    });
 
     const stop = await providerGateway.onNavigationState(update);
     const valid = {

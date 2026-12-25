@@ -47,10 +47,10 @@ export function ModalBackdrop({ children, onClose }: ModalBackdropProps) {
       if (event.key !== "Tab") return;
 
       const elements = focusableElements();
-      if (elements.length === 0) return;
-
       const first = elements[0];
       const last = elements[elements.length - 1];
+      if (!first || !last) return;
+
       const active = document.activeElement;
       const activeInside =
         active instanceof HTMLElement && container?.contains(active);

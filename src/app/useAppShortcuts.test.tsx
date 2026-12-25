@@ -13,9 +13,9 @@ const native = vi.hoisted(() => ({
 
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(
-    async (_event: string, handler: (event: { payload: unknown }) => void) => {
+    (_event: string, handler: (event: { payload: unknown }) => void) => {
       native.handler = handler;
-      return native.unlisten;
+      return Promise.resolve(native.unlisten);
     },
   ),
 }));

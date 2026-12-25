@@ -249,11 +249,11 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
   CI and developers see the same lints. Raise both together, when a dependency or a security fix needs it.
 - **TypeScript.** From 5.8.3 to 6.0.3. TypeScript only fixes bugs in its newest releases. The only change
   the code needs comes from version 6 no longer adding Node's types to every file, which is right for
-  code that runs in a browser. TypeScript 7 is not possible yet: `typescript-eslint` 8.77 requires a
-  version below 6.1.
-- **Lint.** `noUncheckedIndexedAccess` and type-aware ESLint rules are turned on. They found nothing
-  wrong in the application code, and they catch forgotten promises, which this code has many chances to
-  forget.
+  code that runs in a browser. The app, the tests and the build tools therefore have one configuration
+  each, as in Vite's own template [17]. TypeScript 7 is not possible yet: `typescript-eslint` 8.77
+  requires a version below 6.1.
+- **Lint.** `noUncheckedIndexedAccess` and type-aware ESLint rules are turned on. They found no fault in
+  the application code, and they catch forgotten promises, which this code has many chances to forget.
 - **Not upgraded.** Tauri stays at 2.11 by decision. Vite 8, Vitest 5, `plugin-react` 6 and jsdom 31 are
   new major versions with no fix or feature Prompter needs. `npm audit` and `cargo audit` are clean.
 
@@ -326,3 +326,5 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
 16. OpenAI Developer Community,
     [ChatGPT is not working with Safari 15.6.1](https://community.openai.com/t/chatgpt-is-not-working-with-safari-version-15-6-1-15613-3-9-1-16-15613-june-15-2024/821878):
     a report by users, not a statement by OpenAI. OpenAI names no minimum version that could be found.
+17. Vite, [`template-react-ts`](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts):
+    a root `tsconfig.json` that only refers to one file for each environment, and `tsc -b`.

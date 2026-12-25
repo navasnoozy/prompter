@@ -2,16 +2,15 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { compileFunction } from "node:vm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseNewChatElement } from "./newChat";
 
-const FILL_PROMPT_SOURCE = readFileSync(
-  join(
-    dirname(fileURLToPath(import.meta.url)),
-    "../../../src-tauri/src/provider/fill_prompt.js",
-  ),
-  "utf8",
+const FILL_PROMPT_FILE = join(
+  dirname(fileURLToPath(import.meta.url)),
+  "../../../src-tauri/src/provider/fill_prompt.js",
 );
+const FILL_PROMPT_SOURCE = readFileSync(FILL_PROMPT_FILE, "utf8");
 
 type NewChatInput = {
   selectors: string[];
@@ -30,12 +29,15 @@ type FillInput = {
   newChat?: NewChatInput;
 };
 
+type Fill = (input: FillInput) => Promise<void>;
+
 function createFill() {
-  const factory = new Function(
-    "window",
-    "document",
+  // The file name makes a failure point to the line in the real script.
+  const factory = compileFunction(
     `return (${FILL_PROMPT_SOURCE});`,
-  );
+    ["window", "document"],
+    { filename: FILL_PROMPT_FILE },
+  ) as (window: unknown, document: Document) => Fill;
   const fakeWindow = {
     location: {
       href: "",
@@ -55,10 +57,7 @@ function createFill() {
     };
     getSelection: () => Selection | null;
   };
-  const fill = factory(fakeWindow, document) as (
-    input: FillInput,
-  ) => Promise<void>;
-  return { fill, fakeWindow };
+  return { fill: factory(fakeWindow, document), fakeWindow };
 }
 
 function fillInput(overrides: Partial<FillInput>): FillInput {
@@ -119,12 +118,11 @@ describe("fill_prompt script", () => {
     );
 
     const paragraphs = Array.from(editor.querySelectorAll("p"));
-    expect(paragraphs.map((paragraph) => paragraph.textContent)).toEqual([
+    expect(paragraphs.map((paragraph) => paragraph.innerHTML)).toEqual([
       "Rewrite clearly",
-      "",
+      "<br>",
       "Original text",
     ]);
-    expect(paragraphs[1].querySelector("br")).not.toBeNull();
     expect(fakeWindow.location.href).toContain("prompter://filled");
   });
 

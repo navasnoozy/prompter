@@ -1,5 +1,6 @@
 import js from "@eslint/js";
 import reactHooks from "eslint-plugin-react-hooks";
+import { defineConfig } from "eslint/config";
 import globals from "globals";
 import tseslint from "typescript-eslint";
 
@@ -45,11 +46,18 @@ function layer(folder, features) {
   };
 }
 
-export default tseslint.config(
+export default defineConfig(
   { ignores: ["dist", "src-tauri/target", "src-tauri/gen", "node_modules"] },
   {
+    // These rules know the types, so they also find a forgotten promise.
+    files: ["**/*.{ts,tsx}"],
+    extends: [js.configs.recommended, tseslint.configs.recommendedTypeChecked],
+    languageOptions: {
+      parserOptions: { projectService: true },
+    },
+  },
+  {
     files: ["src/**/*.{ts,tsx}"],
-    extends: [js.configs.recommended, ...tseslint.configs.recommended],
     plugins: { "react-hooks": reactHooks },
     rules: {
       ...reactHooks.configs.recommended.rules,
@@ -68,6 +76,13 @@ export default tseslint.config(
     rules: { "no-restricted-imports": "off" },
   },
   {
+    files: ["src/**/*.test.{ts,tsx}"],
+    rules: {
+      // `expect(gateway.show)` only looks at the mock and never calls it.
+      "@typescript-eslint/unbound-method": "off",
+    },
+  },
+  {
     // The provider fill script runs inside the provider page, not the app
     // bundle, but should still be linted as browser JavaScript.
     files: ["src-tauri/src/provider/*.js"],
@@ -77,8 +92,8 @@ export default tseslint.config(
     },
   },
   {
-    files: ["*.config.js", "*.config.ts", "vite.config.ts"],
-    extends: [js.configs.recommended, ...tseslint.configs.recommended],
+    files: ["*.config.js"],
+    extends: [js.configs.recommended],
     languageOptions: {
       globals: globals.node,
     },

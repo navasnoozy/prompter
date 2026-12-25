@@ -43,13 +43,13 @@ describe("instruction store", () => {
 
     expect(accepted).toBe(true);
     const library = libraryState();
-    expect(library.instructions).toHaveLength(2);
-    const saved = library.instructions[1];
-    expect(saved.name).toBe("Friendly");
-    expect(library.selectedId).toBe(saved.id);
+    expect(library.instructions).toMatchObject([
+      { id: "base" },
+      { id: library.selectedId, name: "Friendly" },
+    ]);
     expect(settingsGateway.writeMany).toHaveBeenCalledWith({
       presets: { version: 2, instructions: library.instructions },
-      selectedInstructionId: saved.id,
+      selectedInstructionId: library.selectedId,
     });
     expect(useNoticeStore.getState().notice.kind).toBe("progress");
     await vi.waitFor(() =>

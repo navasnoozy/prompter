@@ -6,10 +6,11 @@ export function createId(): string {
     return crypto.randomUUID();
   }
 
-  const bytes = new Uint8Array(16);
-  crypto.getRandomValues(bytes);
-  bytes[6] = (bytes[6] & 0x0f) | 0x40;
-  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const bytes = crypto.getRandomValues(new Uint8Array(16)).map((byte, index) => {
+    if (index === 6) return (byte & 0x0f) | 0x40; // UUID version 4
+    if (index === 8) return (byte & 0x3f) | 0x80; // the variant of RFC 4122
+    return byte;
+  });
   const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0"));
   return [
     hex.slice(0, 4).join(""),

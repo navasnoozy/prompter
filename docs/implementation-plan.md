@@ -409,17 +409,20 @@ is safe.
 1. **Objective:** the compiler and linter find mistakes that today only show at run time.
 2. **Solves:** the toolchain policy (decision 11).
 3. **Read first:** `tsconfig*.json`, `eslint.config.js`, `package.json`.
-4. **New files:** none.
-5. **Change or remove:** the files above, `package-lock.json`, and the six places
-   `noUncheckedIndexedAccess` points at.
-6. **Do:** TypeScript 6.0.3, explicit `types`, `noUncheckedIndexedAccess`, `noImplicitOverride`,
-   `verbatimModuleSyntax`, and type-aware ESLint rules.
+4. **New files:** `tsconfig.app.json`, `tsconfig.test.json`.
+5. **Change or remove:** the files above, `package-lock.json`, `vite.config.ts`, and the places the
+   stricter options point at. Remove `src/vite-env.d.ts`.
+6. **Do:** TypeScript 6.0.3 with one configuration each for the app, the tests and the build tools, so the
+   app cannot use what only Node has. `noUncheckedIndexedAccess`, `noImplicitOverride`,
+   `verbatimModuleSyntax`, and type-aware ESLint rules. The app may only use functions that the oldest
+   supported macOS has.
 7. **Needs:** slice 8, so the code is final.
-8. **Contracts:** none change.
-9. **macOS:** nothing.
-10. **Tests:** the existing ones.
+8. **Contracts:** none change. macOS 11 becomes the oldest supported version (decision 12).
+9. **macOS:** nothing else.
+10. **Tests:** the existing ones, and one planted mistake for each new check.
 11. **Check with:** `npm ci`, Frontend, and a comparison of the built files.
-12. **Done when:** all checks pass without a suppressed rule.
+12. **Done when:** all checks pass. One rule is off, and only in tests: `unbound-method` objects to
+    `expect(gateway.show)`, and its authors advise to turn it off there.
 13. **Risk and recovery:** build tools only. Restoring `package.json` and the lock file undoes it.
 
 ## Data safety
@@ -483,8 +486,8 @@ solves, and run the checks before changing anything.
 | 6 | Done | The script tells apart an app that works, ends, panics, crashes late, stays silent or is not hardened (tried with a stand-in). In CI, on a Mac, the packaged and signed app started, loaded its settings and opened a provider pane. |
 | 7 | Done | macOS CI passed for slices 5 to 7 (140 Rust tests, none skipped). 132 Rust tests on Linux, 251 frontend tests. The draft that was lost before survives a failed capture in Chromium. ESLint judges 36 trial imports correctly. Of 13 changes made on one side only, each failed a test or did not compile. The old parsers and the new schemas agree on 3,236 altered messages, except that unknown fields and fractions of a millisecond are now refused. |
 | 8 | Done | macOS CI passed, including the start of the packaged app. 278 frontend tests. 15 of the new ones fail on the old code, at least one for each fault, and the placement tests that existed pass unchanged. In Chromium, a real double click on Delete deletes nothing, and the question takes the place of the buttons without moving the dialog. |
-| 9 | Done | In all 17 states of the interface, the colours of every element were compared with the release before, in light and in dark. Measured against the pixels behind it, no text is below 4.5:1, except in disabled controls and in the ChatGPT and Gemini symbols. A real application on Linux passed its appearance on to a visible page and to one that was hidden meanwhile, and the same test fails without the call. It has to pass on macOS too. |
-| 10 | Planned | |
+| 9 | Done | macOS CI passed (141 Rust tests). A real application there passed its appearance on to a visible page and to one that was hidden meanwhile, and on Linux the same test fails without the call. In all 17 states of the interface, the colours of every element were compared with the release before, in light and in dark. Measured against the pixels behind it, no text is below 4.5:1, except in disabled controls and in the ChatGPT and Gemini symbols. |
+| 10 | Done | 292 frontend tests. Nine planted mistakes, such as a forgotten promise, a function that is too new, or a misspelled test option, are each found by the compiler or ESLint. Built without shortening, the app differs from the one before only in the functions that were changed on purpose. ESLint still judges the 36 trial imports correctly. Limiting the functions showed that the app could never open on macOS 10.15, which led to decision 12. |
 
 Before the first change, at `d523ca6`: 173 frontend tests, ESLint, build, version check, `cargo fmt` and
 Clippy for macOS passed on Linux. The Rust tests, `cargo audit` and the universal build passed on macOS CI.

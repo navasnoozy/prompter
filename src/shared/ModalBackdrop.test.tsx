@@ -4,7 +4,7 @@ import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ModalBackdrop } from "./ModalBackdrop";
 
-const onClose = vi.fn();
+const onClose = vi.fn<(text: string) => void>();
 
 function Dialog() {
   const [text, setText] = useState("");

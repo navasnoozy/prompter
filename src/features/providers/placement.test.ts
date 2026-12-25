@@ -54,14 +54,18 @@ function placementCalls() {
   return vi.mocked(providerGateway.placePrompt).mock.calls;
 }
 
+function lastPlacementCall() {
+  const call = vi.mocked(providerGateway.placePrompt).mock.lastCall;
+  if (!call) throw new Error("No prompt was placed.");
+  return call;
+}
+
 function lastRequestId(): string {
-  const calls = placementCalls();
-  return calls[calls.length - 1][2];
+  return lastPlacementCall()[2];
 }
 
 function lastNewChatArgument() {
-  const calls = placementCalls();
-  return calls[calls.length - 1][3];
+  return lastPlacementCall()[3];
 }
 
 /** Lets the placement chain reach its next native call. */
@@ -146,10 +150,8 @@ describe("placement machine", () => {
   it("rejects a composition whose UTF-8 output exceeds the native cap", async () => {
     await placePrompt({ ...COMPOSITION, text: "x".repeat(1_048_576) });
 
-    expect(currentNotice()).toMatchObject({
-      kind: "error",
-      message: expect.stringContaining("too large"),
-    });
+    expect(currentNotice().kind).toBe("error");
+    expect(currentNotice().message).toContain("too large");
     expect(providerGateway.placePrompt).not.toHaveBeenCalled();
   });
 
@@ -159,10 +161,8 @@ describe("placement machine", () => {
     await placePrompt(COMPOSITION);
 
     expect(isPlacing()).toBe(false);
-    expect(currentNotice()).toMatchObject({
-      kind: "info",
-      message: expect.stringContaining("finish loading"),
-    });
+    expect(currentNotice().kind).toBe("info");
+    expect(currentNotice().message).toContain("finish loading");
     expect(providerGateway.placePrompt).not.toHaveBeenCalled();
   });
 
@@ -337,10 +337,8 @@ describe("placement machine", () => {
 
     await vi.waitFor(() => {
       expect(useProviderStore.getState().placementBridgeReady).toBe(false);
-      expect(currentNotice()).toMatchObject({
-        kind: "error",
-        message: expect.stringContaining("completion events"),
-      });
+      expect(currentNotice().kind).toBe("error");
+      expect(currentNotice().message).toContain("completion events");
     });
   });
 });
@@ -461,10 +459,8 @@ describe("starting a new chat before placing", () => {
     failWith("new_chat_unavailable", "Prompter could not start a new chat.");
     await settleMicrotasks();
 
-    expect(currentNotice()).toMatchObject({
-      kind: "info",
-      message: expect.stringContaining("going into the one that is open"),
-    });
+    expect(currentNotice().kind).toBe("info");
+    expect(currentNotice().message).toContain("going into the one that is open");
     expect(placementCalls()).toHaveLength(3);
     expect(lastNewChatArgument()).toBeUndefined();
 
@@ -544,7 +540,7 @@ describe("starting a new chat before placing", () => {
     await older;
 
     expect(placementCalls()).toHaveLength(1);
-    expect(placementCalls()[0][1].text).toBe("Newer text");
+    expect(lastPlacementCall()[1].text).toBe("Newer text");
     expect(isPlacing()).toBe(true);
 
     confirmFill();
