@@ -18,7 +18,7 @@ use app_lifecycle::{
 use provider::{
     control_provider_navigation, get_provider_navigation_state, open_provider_new_chat,
     place_prompt, resize_provider_webview, set_provider_visibility, show_provider_webview,
-    ProviderLifecycle, ProviderNavigationCoordinator, ProviderPlacement,
+    ProviderPanes, ProviderPlacement,
 };
 use quick_capture::{
     acknowledge_quick_capture_outcomes, get_quick_capture_status, list_quick_capture_outcomes,
@@ -80,9 +80,8 @@ pub fn run() {
         // scaled by a *different* factor, so on a mixed-DPI desktop it both
         // corrupts the frame and fails to notice. `app_lifecycle` owns the
         // frame instead, in logical points; see `window_geometry`.
-        .manage(ProviderLifecycle::default())
+        .manage(ProviderPanes::default())
         .manage(ProviderPlacement::default())
-        .manage(ProviderNavigationCoordinator::default())
         .manage(AppLifecycleCoordinator::default())
         .manage(QuickCaptureCoordinator::default())
         .manage(SettingsCoordinator::default())

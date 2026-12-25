@@ -182,7 +182,7 @@ impl Drop for NavigationObserver {
 }
 
 struct ObserverRegistration {
-    generation: u32,
+    generation: u64,
     native_identity: usize,
     _observer: Retained<NavigationObserver>,
 }
@@ -249,7 +249,7 @@ async fn await_cancellable_main_thread_result<T>(
 
 pub(crate) async fn observe_provider_navigation(
     webview: &Webview,
-    generation: u32,
+    generation: u64,
     handler: impl Fn(NativeNavigationSnapshot) + Send + 'static,
 ) -> Result<(), String> {
     let label = webview.label().to_string();

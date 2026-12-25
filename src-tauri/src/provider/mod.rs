@@ -1,5 +1,6 @@
-//! Embedded provider panes: configuration, geometry, the `prompter://`
-//! response bridge, and the Tauri commands that manage the WebViews.
+//! Embedded provider panes: configuration, geometry, the state of each pane,
+//! the `prompter://` response bridge, and the Tauri commands that manage the
+//! WebViews.
 
 mod bridge;
 mod commands;
@@ -8,13 +9,13 @@ mod error;
 mod geometry;
 mod navigation;
 mod new_chat;
+mod panes;
 pub(crate) mod placement;
 
 pub(crate) use commands::{
     open_provider_new_chat, place_prompt, resize_provider_webview, set_provider_visibility,
-    show_provider_webview, ProviderLifecycle,
+    show_provider_webview,
 };
-pub(crate) use navigation::{
-    control_provider_navigation, get_provider_navigation_state, ProviderNavigationCoordinator,
-};
+pub(crate) use navigation::{control_provider_navigation, get_provider_navigation_state};
+pub(crate) use panes::ProviderPanes;
 pub(crate) use placement::{schedule_refresh as schedule_placement_refresh, ProviderPlacement};

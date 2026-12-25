@@ -53,7 +53,7 @@ sequenceDiagram
     Rust->>Page: show, focus, run the script
     Rust-->>UI: accepted
     Page->>Page: check the host again, fill the editor
-    Page->>Rust: prompter://prompt-filled?request ID
+    Page->>Rust: prompter://filled with the request ID
     Rust->>Panes: is this the request in progress?
     Rust-->>UI: event prompt-filled
 ```
@@ -235,15 +235,14 @@ is safe.
    `provider/{commands,navigation,bridge,mod}.rs`, `lib.rs`, and the size limit on counters in the
    frontend's navigation schema.
 6. **Do:** `ProviderPanes` holds the asynchronous lock for pane operations and one `Mutex`. Each entry has
-   a generation, a revision, and an optional live part with the navigation snapshot and the pending
-   request. Closing a pane drops the live part. `place_prompt` registers the request before it shows or
-   focuses the pane, and withdraws it if any later step fails.
+   a generation, a revision, and an optional part for an open pane, with the navigation snapshot and the
+   pending request. Closing a pane drops that part. `place_prompt` registers the request before it shows
+   or focuses the pane, and withdraws it if any later step fails.
 7. **Needs:** slice 1, because both change `commands.rs`.
 8. **Contracts:** the payload keeps its shape. Generation and revision can exceed 32 bits.
 9. **macOS:** the order for closing a pane stays. No lock is held while calling Tauri.
-10. **Tests:** move the existing tests for both objects. Add: a closed pane reports nothing as loading or
-    pending, a retired generation cannot register a request, a panic while the lock is held does not
-    disable the registry.
+10. **Tests:** move the existing tests for both objects. Add: a closed pane reports nothing as loading
+    or pending and accepts no request, and a panic while the lock is held does not disable the registry.
 11. **Check with:** Frontend, Rust, CI.
 12. **Done when:** a pane's state is stored in one place, and all earlier behaviour is still tested.
 13. **Risk and recovery:** placing prompts depends on it. The tests of the old objects are the safety net.
@@ -476,7 +475,7 @@ solves, and run the checks before changing anything.
 | Slice | State | Evidence |
 |---|---|---|
 | 1 | Done | New test `generated_permissions_match_the_native_manifest` fails with the old leftover file and passes without it. |
-| 2 | Planned | |
+| 2 | Done | 106 Rust tests on Linux, among them nine for the registry. Clippy for macOS. |
 | 3 | Planned | |
 | 4 | Planned | |
 | 5 | Planned | |

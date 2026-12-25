@@ -49,8 +49,8 @@ export const ProviderNavigationStateSchema = z
   .strictObject({
     version: z.literal(1),
     provider: ProviderSchema,
-    generation: z.int().min(0).max(4_294_967_295),
-    revision: z.int().min(0).max(4_294_967_295),
+    generation: z.int().min(0),
+    revision: z.int().min(0),
     available: z.boolean(),
     canGoBack: z.boolean(),
     canGoForward: z.boolean(),

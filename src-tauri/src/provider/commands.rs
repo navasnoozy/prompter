@@ -1,15 +1,9 @@
-use std::{
-    collections::HashMap,
-    sync::{Mutex, MutexGuard},
-};
-
 use log::{debug, info, warn};
 use serde::{Deserialize, Serialize};
 use tauri::{
     webview::{NewWindowResponse, WebviewBuilder},
-    AppHandle, Manager, State, Url, WebviewUrl,
+    AppHandle, Manager, State, Url, Webview, WebviewUrl,
 };
-use tokio::sync::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard};
 
 use super::{
     bridge::{self, is_valid_request_id},
@@ -18,6 +12,7 @@ use super::{
     geometry::ProviderBounds,
     navigation,
     new_chat::{self, NewChatMatcher},
+    panes::ProviderPanes,
     placement,
 };
 use crate::{platform, prompt::PromptInput, MAIN_WINDOW_LABEL};
@@ -26,152 +21,6 @@ const FILL_PROMPT_SOURCE: &str = include_str!("fill_prompt.js");
 
 fn operation_failed(message: impl Into<String>) -> ProviderCommandError {
     ProviderCommandError::new(ProviderErrorCode::WebviewOperationFailed, message)
-}
-
-/// Serializes provider pane creation and tracks the small amount of state that
-/// outlives a single command: which navigation generation a pane is on, whether
-/// its main frame is loading, and which prompt placement is still waiting for a
-/// `prompter://` bridge response.
-#[derive(Default)]
-pub(crate) struct ProviderLifecycle {
-    creation_lock: AsyncMutex<()>,
-    operation_states: Mutex<HashMap<Provider, ProviderOperationState>>,
-}
-
-#[derive(Default)]
-struct ProviderOperationState {
-    /// Identifier of the placement awaiting its bridge response, if any.
-    pending_request: Option<String>,
-    navigation_generation: Option<u32>,
-    navigation_loading: bool,
-}
-
-impl ProviderLifecycle {
-    pub(super) async fn lock_creation(&self) -> AsyncMutexGuard<'_, ()> {
-        self.creation_lock.lock().await
-    }
-
-    fn states(
-        &self,
-    ) -> Result<MutexGuard<'_, HashMap<Provider, ProviderOperationState>>, ProviderCommandError>
-    {
-        self.operation_states
-            .lock()
-            .map_err(|_| operation_failed("The provider request manager is unavailable."))
-    }
-
-    /// Claims the provider for a placement. A newer placement always replaces an
-    /// older one: the bridge correlates responses by request id, so an abandoned
-    /// request simply stops matching and can never wedge the next placement.
-    fn register_request(
-        &self,
-        provider: Provider,
-        generation: u32,
-        request_id: &str,
-    ) -> Result<(), ProviderCommandError> {
-        if !is_valid_request_id(request_id) {
-            return Err(ProviderCommandError::new(
-                ProviderErrorCode::InvalidRequest,
-                "The prompt request identifier is invalid.",
-            ));
-        }
-        let mut states = self.states()?;
-        let state = states.entry(provider).or_default();
-        if state.navigation_generation != Some(generation) {
-            return Err(ProviderCommandError::new(
-                ProviderErrorCode::NavigationBlocked,
-                "The provider browser is still initializing. Reopen it and try again.",
-            ));
-        }
-        if state.navigation_loading {
-            return Err(ProviderCommandError::new(
-                ProviderErrorCode::NavigationBlocked,
-                "Wait for the provider page to finish loading before placing the prompt.",
-            ));
-        }
-        state.pending_request = Some(request_id.to_string());
-        Ok(())
-    }
-
-    /// Accepts a bridge response only while it still matches the placement in
-    /// flight. A response from a replaced page or a superseded request is stale.
-    pub(super) fn complete_request(
-        &self,
-        provider: Provider,
-        request_id: &str,
-    ) -> Result<bool, ProviderCommandError> {
-        let mut states = self.states()?;
-        let state = states.entry(provider).or_default();
-        if state.pending_request.as_deref() != Some(request_id) {
-            return Ok(false);
-        }
-        state.pending_request = None;
-        Ok(true)
-    }
-
-    /// Drops a placement that never reached the page, so the next one is not
-    /// mistaken for a duplicate. An older request must not clear a newer one.
-    fn cancel_request(&self, provider: Provider, request_id: &str) {
-        if let Ok(mut states) = self.operation_states.lock() {
-            if let Some(state) = states.get_mut(&provider) {
-                if state.pending_request.as_deref() == Some(request_id) {
-                    state.pending_request = None;
-                }
-            }
-        }
-    }
-
-    /// Drops whatever placement is in flight, whichever request it is. Used
-    /// when the page underneath it is about to be replaced deliberately.
-    fn abandon_pending_request(&self, provider: Provider) {
-        if let Ok(mut states) = self.operation_states.lock() {
-            if let Some(state) = states.get_mut(&provider) {
-                state.pending_request = None;
-            }
-        }
-    }
-
-    pub(super) fn begin_navigation_generation(
-        &self,
-        provider: Provider,
-        generation: u32,
-    ) -> Result<(), ProviderCommandError> {
-        let mut states = self.states()?;
-        let state = states.entry(provider).or_default();
-        state.navigation_generation = Some(generation);
-        // A newly-created WKWebView begins its initial load immediately. KVO
-        // replaces this conservative value with the native one.
-        state.navigation_loading = true;
-        // Any placement waiting on the replaced page can never be answered.
-        state.pending_request = None;
-        Ok(())
-    }
-
-    pub(super) fn invalidate_navigation_generation(&self, provider: Provider, generation: u32) {
-        if let Ok(mut states) = self.operation_states.lock() {
-            let state = states.entry(provider).or_default();
-            if state.navigation_generation == Some(generation) {
-                state.navigation_generation = None;
-                state.navigation_loading = false;
-                state.pending_request = None;
-            }
-        }
-    }
-
-    /// WebKit is the sole source of truth for main-frame loading.
-    pub(super) fn record_navigation_observation(
-        &self,
-        provider: Provider,
-        generation: u32,
-        is_loading: bool,
-    ) {
-        if let Ok(mut states) = self.operation_states.lock() {
-            let state = states.entry(provider).or_default();
-            if state.navigation_generation == Some(generation) {
-                state.navigation_loading = is_loading;
-            }
-        }
-    }
 }
 
 #[derive(Serialize)]
@@ -206,16 +55,40 @@ pub(crate) struct NewChatRequest {
     matcher: Option<NewChatMatcher>,
 }
 
+/// The webview of a provider whose pane is open.
+fn open_pane(
+    app: &AppHandle,
+    panes: &ProviderPanes,
+    provider: Provider,
+) -> Result<Webview, ProviderCommandError> {
+    let config = provider.config();
+    if panes.open_generation(provider).is_none() {
+        return Err(ProviderCommandError::new(
+            ProviderErrorCode::NavigationBlocked,
+            format!(
+                "The {} browser is still initializing. Reopen it and try again.",
+                config.display_name
+            ),
+        ));
+    }
+    app.get_webview(config.webview_label).ok_or_else(|| {
+        ProviderCommandError::new(
+            ProviderErrorCode::WebviewMissing,
+            format!("The {} panel is still loading.", config.display_name),
+        )
+    })
+}
+
 /// Tears a provider pane down in the order that keeps state consistent: retire
-/// the navigation generation so stale frontend actions cannot target it, remove
-/// the KVO observer while the WKWebView is still alive, then close.
+/// it so stale frontend actions cannot target it, remove the KVO observer while
+/// the WKWebView is still alive, then close.
 async fn close_provider_webview(
     app: &AppHandle,
     provider: Provider,
-    webview: &tauri::Webview,
+    webview: &Webview,
     failure_context: &str,
 ) -> Result<(), ProviderCommandError> {
-    navigation::invalidate_current_provider_navigation(app, provider)?;
+    navigation::retire(app, provider);
     platform::detach_provider_navigation_observer(app, provider.config().webview_label)
         .await
         .map_err(operation_failed)?;
@@ -227,11 +100,11 @@ async fn close_provider_webview(
 #[tauri::command]
 pub(crate) async fn show_provider_webview(
     app: AppHandle,
-    lifecycle: State<'_, ProviderLifecycle>,
+    panes: State<'_, ProviderPanes>,
     provider: Provider,
     bounds: ProviderBounds,
 ) -> Result<(), ProviderCommandError> {
-    let _creation_guard = lifecycle.lock_creation().await;
+    let _operation = panes.begin_operation().await;
     let config = provider.config();
     let window = app.get_window(MAIN_WINDOW_LABEL).ok_or_else(|| {
         ProviderCommandError::new(
@@ -255,7 +128,7 @@ pub(crate) async fn show_provider_webview(
     }
 
     if let Some(webview) = app.get_webview(config.webview_label) {
-        if navigation::current_provider_navigation_generation(&app, provider)?.is_some() {
+        if panes.open_generation(provider).is_some() {
             platform::apply_provider_corner_radius(&webview).map_err(operation_failed)?;
             platform::pin_provider_webview_edges(&webview).map_err(operation_failed)?;
             placement::apply(&app, provider, &webview, rect)?;
@@ -265,8 +138,8 @@ pub(crate) async fn show_provider_webview(
             return Ok(());
         }
 
-        // A pane without an active navigation generation is unobserved: its
-        // navigation controls and loading state would be dead. Recreate it.
+        // A webview that is not recorded as open is unobserved: its navigation
+        // controls and loading state would be dead. Recreate it.
         close_provider_webview(
             &app,
             provider,
@@ -307,10 +180,9 @@ pub(crate) async fn show_provider_webview(
             //
             // Placement safety does not rest on this hook and never did:
             // `fill_prompt.js` re-verifies protocol/host/port in-page at
-            // every step, placement requires the current navigation
-            // generation, and KVO `is_loading` holds it while the main frame
-            // loads. User-initiated new windows are still handed off below,
-            // where macOS guarantees the gesture we lack here.
+            // every step, and placement waits while KVO reports that the main
+            // frame is loading. User-initiated new windows are still handed off
+            // below, where macOS guarantees the gesture we lack here.
             true
         })
         // Unlike `on_navigation`, this hook carries the signal that one
@@ -358,7 +230,7 @@ pub(crate) async fn show_provider_webview(
         discard_failed_provider_webview(&app, provider, &webview).await;
         return Err(error);
     }
-    if let Err(error) = navigation::register_provider_navigation(&app, &webview, provider).await {
+    if let Err(error) = navigation::open(&app, &webview, provider).await {
         discard_failed_provider_webview(&app, provider, &webview).await;
         return Err(error);
     }
@@ -373,11 +245,7 @@ pub(crate) async fn show_provider_webview(
 
 /// Removes a pane that failed its own setup. The setup error is what the caller
 /// needs to see, so a cleanup failure is logged rather than replacing it.
-async fn discard_failed_provider_webview(
-    app: &AppHandle,
-    provider: Provider,
-    webview: &tauri::Webview,
-) {
+async fn discard_failed_provider_webview(app: &AppHandle, provider: Provider, webview: &Webview) {
     if let Err(error) = close_provider_webview(
         app,
         provider,
@@ -411,11 +279,11 @@ pub(crate) fn resize_provider_webview(
 #[tauri::command]
 pub(crate) async fn set_provider_visibility(
     app: AppHandle,
-    lifecycle: State<'_, ProviderLifecycle>,
+    panes: State<'_, ProviderPanes>,
     provider: Provider,
     visible: bool,
 ) -> Result<(), ProviderCommandError> {
-    let _creation_guard = lifecycle.lock_creation().await;
+    let _operation = panes.begin_operation().await;
     for candidate in Provider::ALL {
         let Some(webview) = app.get_webview(candidate.config().webview_label) else {
             continue;
@@ -439,31 +307,16 @@ pub(crate) async fn set_provider_visibility(
 #[tauri::command]
 pub(crate) async fn place_prompt(
     app: AppHandle,
-    lifecycle: State<'_, ProviderLifecycle>,
+    panes: State<'_, ProviderPanes>,
     provider: Provider,
     composition: PromptInput,
     request_id: String,
     new_chat: Option<NewChatRequest>,
 ) -> Result<(), ProviderCommandError> {
-    let _creation_guard = lifecycle.lock_creation().await;
+    let _operation = panes.begin_operation().await;
     let prompt = composition.compose()?;
     let config = provider.config();
-    let current_generation = navigation::current_provider_navigation_generation(&app, provider)?
-        .ok_or_else(|| {
-            ProviderCommandError::new(
-                ProviderErrorCode::NavigationBlocked,
-                format!(
-                    "The {} browser is still initializing. Reopen it and try again.",
-                    config.display_name
-                ),
-            )
-        })?;
-    let webview = app.get_webview(config.webview_label).ok_or_else(|| {
-        ProviderCommandError::new(
-            ProviderErrorCode::WebviewMissing,
-            format!("The {} panel is still loading.", config.display_name),
-        )
-    })?;
+    let webview = open_pane(&app, &panes, provider)?;
     let current_url = webview.url().map_err(|error| {
         operation_failed(format!(
             "Could not read the {} page: {error}",
@@ -499,18 +352,18 @@ pub(crate) async fn place_prompt(
             matcher: sanitized_matcher.as_ref(),
         }),
     )?;
-    webview
-        .show()
-        .and_then(|_| webview.set_focus())
-        .map_err(|error| {
-            operation_failed(format!("Could not focus {}: {error}", config.display_name))
-        })?;
 
-    lifecycle.register_request(provider, current_generation, &request_id)?;
-    if let Err(eval_error) = webview.eval(script) {
-        lifecycle.cancel_request(provider, &request_id);
+    // The last check that can refuse. Only then is the pane shown and given the
+    // keyboard focus.
+    panes.begin_request(provider, &request_id)?;
+    let dispatched = webview
+        .show()
+        .and_then(|()| webview.set_focus())
+        .and_then(|()| webview.eval(script));
+    if let Err(error) = dispatched {
+        panes.end_request(provider, &request_id);
         return Err(operation_failed(format!(
-            "Could not place the prompt in {}: {eval_error}",
+            "Could not place the prompt in {}: {error}",
             config.display_name
         )));
     }
@@ -528,34 +381,20 @@ pub(crate) async fn place_prompt(
 #[tauri::command]
 pub(crate) async fn open_provider_new_chat(
     app: AppHandle,
-    lifecycle: State<'_, ProviderLifecycle>,
+    panes: State<'_, ProviderPanes>,
     provider: Provider,
     url: Option<String>,
 ) -> Result<(), ProviderCommandError> {
-    let _creation_guard = lifecycle.lock_creation().await;
+    let _operation = panes.begin_operation().await;
     let config = provider.config();
     let target = new_chat::resolve_new_chat_url(provider, url.as_deref())?;
 
-    if navigation::current_provider_navigation_generation(&app, provider)?.is_none() {
-        return Err(ProviderCommandError::new(
-            ProviderErrorCode::NavigationBlocked,
-            format!(
-                "The {} browser is still initializing. Reopen it and try again.",
-                config.display_name
-            ),
-        ));
-    }
-    let webview = app.get_webview(config.webview_label).ok_or_else(|| {
-        ProviderCommandError::new(
-            ProviderErrorCode::WebviewMissing,
-            format!("The {} panel is still loading.", config.display_name),
-        )
-    })?;
+    let webview = open_pane(&app, &panes, provider)?;
 
     // The document about to be replaced may still be running a fill script.
     // Its `prompter://` answer can never arrive, so the placement is dropped
     // now rather than left to time out.
-    lifecycle.abandon_pending_request(provider);
+    panes.abandon_request(provider);
 
     webview.navigate(target).map_err(|error| {
         operation_failed(format!(
@@ -646,10 +485,7 @@ fn open_url_externally(app: &AppHandle, url: &Url) {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        provider_fill_script, NewChatMatcher, NewChatScriptInput, Provider, ProviderErrorCode,
-        ProviderLifecycle,
-    };
+    use super::{provider_fill_script, NewChatMatcher, NewChatScriptInput, Provider};
 
     fn new_chat_input(provider: Provider, matcher: Option<&NewChatMatcher>) -> NewChatScriptInput {
         let config = provider.config();
@@ -659,17 +495,6 @@ mod tests {
             fresh_paths: config.fresh_chat_paths,
             matcher,
         }
-    }
-
-    /// Puts a provider in the state a loaded, idle pane has: generation 7 with
-    /// its initial load finished.
-    fn ready_lifecycle() -> ProviderLifecycle {
-        let lifecycle = ProviderLifecycle::default();
-        lifecycle
-            .begin_navigation_generation(Provider::Chatgpt, 7)
-            .unwrap();
-        lifecycle.record_navigation_observation(Provider::Chatgpt, 7, false);
-        lifecycle
     }
 
     #[test]
@@ -755,137 +580,5 @@ mod tests {
         let parsed: serde_json::Value =
             serde_json::from_str(argument).expect("the argument must be valid JSON");
         assert_eq!(parsed["newChat"]["matcher"]["label"], hostile_label);
-    }
-
-    #[test]
-    fn placement_requires_the_current_navigation_generation() {
-        let lifecycle = ready_lifecycle();
-
-        let stale = lifecycle
-            .register_request(Provider::Chatgpt, 6, "request-1")
-            .unwrap_err();
-        assert_eq!(stale.code, ProviderErrorCode::NavigationBlocked);
-
-        lifecycle
-            .register_request(Provider::Chatgpt, 7, "request-1")
-            .unwrap();
-    }
-
-    #[test]
-    fn placement_waits_while_the_main_frame_is_loading() {
-        let lifecycle = ProviderLifecycle::default();
-        lifecycle
-            .begin_navigation_generation(Provider::Chatgpt, 7)
-            .unwrap();
-
-        let loading = lifecycle
-            .register_request(Provider::Chatgpt, 7, "request-1")
-            .unwrap_err();
-        assert_eq!(loading.code, ProviderErrorCode::NavigationBlocked);
-
-        lifecycle.record_navigation_observation(Provider::Chatgpt, 7, false);
-        lifecycle
-            .register_request(Provider::Chatgpt, 7, "request-1")
-            .unwrap();
-    }
-
-    #[test]
-    fn a_stale_observation_cannot_unblock_or_block_placement() {
-        let lifecycle = ProviderLifecycle::default();
-        lifecycle
-            .begin_navigation_generation(Provider::Chatgpt, 7)
-            .unwrap();
-
-        // A trailing callback from a replaced pane must not clear the load.
-        lifecycle.record_navigation_observation(Provider::Chatgpt, 6, false);
-        assert!(lifecycle
-            .register_request(Provider::Chatgpt, 7, "request-1")
-            .is_err());
-
-        lifecycle.record_navigation_observation(Provider::Chatgpt, 7, false);
-        lifecycle
-            .register_request(Provider::Chatgpt, 7, "request-1")
-            .unwrap();
-        lifecycle.record_navigation_observation(Provider::Chatgpt, 6, true);
-        lifecycle
-            .register_request(Provider::Chatgpt, 7, "request-2")
-            .unwrap();
-    }
-
-    #[test]
-    fn a_newer_placement_replaces_an_abandoned_one() {
-        let lifecycle = ready_lifecycle();
-        lifecycle
-            .register_request(Provider::Chatgpt, 7, "request-1")
-            .unwrap();
-        lifecycle
-            .register_request(Provider::Chatgpt, 7, "request-2")
-            .unwrap();
-
-        // The superseded request can no longer answer for the current one.
-        assert!(!lifecycle
-            .complete_request(Provider::Chatgpt, "request-1")
-            .unwrap());
-        assert!(lifecycle
-            .complete_request(Provider::Chatgpt, "request-2")
-            .unwrap());
-        assert!(!lifecycle
-            .complete_request(Provider::Chatgpt, "request-2")
-            .unwrap());
-    }
-
-    #[test]
-    fn a_cancelled_placement_never_clears_a_newer_one() {
-        let lifecycle = ready_lifecycle();
-        lifecycle
-            .register_request(Provider::Chatgpt, 7, "request-1")
-            .unwrap();
-        lifecycle
-            .register_request(Provider::Chatgpt, 7, "request-2")
-            .unwrap();
-
-        lifecycle.cancel_request(Provider::Chatgpt, "request-1");
-        assert!(lifecycle
-            .complete_request(Provider::Chatgpt, "request-2")
-            .unwrap());
-
-        lifecycle
-            .register_request(Provider::Chatgpt, 7, "request-3")
-            .unwrap();
-        lifecycle.cancel_request(Provider::Chatgpt, "request-3");
-        assert!(!lifecycle
-            .complete_request(Provider::Chatgpt, "request-3")
-            .unwrap());
-    }
-
-    #[test]
-    fn replacing_or_retiring_a_pane_drops_its_pending_placement() {
-        let lifecycle = ready_lifecycle();
-        lifecycle
-            .register_request(Provider::Chatgpt, 7, "request-1")
-            .unwrap();
-
-        lifecycle
-            .begin_navigation_generation(Provider::Chatgpt, 8)
-            .unwrap();
-        assert!(!lifecycle
-            .complete_request(Provider::Chatgpt, "request-1")
-            .unwrap());
-
-        lifecycle.record_navigation_observation(Provider::Chatgpt, 8, false);
-        lifecycle
-            .register_request(Provider::Chatgpt, 8, "request-2")
-            .unwrap();
-
-        // A stale invalidation leaves the live generation alone.
-        lifecycle.invalidate_navigation_generation(Provider::Chatgpt, 7);
-        assert!(lifecycle
-            .complete_request(Provider::Chatgpt, "request-2")
-            .unwrap());
-
-        lifecycle.invalidate_navigation_generation(Provider::Chatgpt, 8);
-        assert!(lifecycle
-            .register_request(Provider::Chatgpt, 8, "request-3")
-            .is_err());
     }
 }

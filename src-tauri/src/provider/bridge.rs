@@ -5,9 +5,9 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, Url};
 
 use super::{
-    commands::ProviderLifecycle,
     config::Provider,
     error::{ProviderErrorCode, PROVIDER_CONTRACT_VERSION},
+    panes::ProviderPanes,
 };
 use crate::MAIN_WINDOW_LABEL;
 
@@ -119,25 +119,14 @@ pub(super) fn handle_provider_bridge_url(app: &AppHandle, expected_provider: Pro
         }
     };
 
-    let lifecycle = app.state::<ProviderLifecycle>();
-    match lifecycle.complete_request(event.provider, &event.request_id) {
-        Ok(true) => {}
-        Ok(false) => {
-            warn!(
-                target: "prompter::provider",
-                "event=bridge_response_stale request_id={}",
-                event.request_id
-            );
-            return;
-        }
-        Err(error) => {
-            error!(
-                target: "prompter::provider",
-                "event=bridge_response_validation_failed reason={}",
-                error.message
-            );
-            return;
-        }
+    let panes = app.state::<ProviderPanes>();
+    if !panes.end_request(event.provider, &event.request_id) {
+        warn!(
+            target: "prompter::provider",
+            "event=bridge_response_stale request_id={}",
+            event.request_id
+        );
+        return;
     }
 
     let result = match event.kind {
