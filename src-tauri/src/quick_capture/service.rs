@@ -89,7 +89,14 @@ pub(crate) fn capture_selection<B: CaptureBackend>(
         .wait_for_shortcut_release(SHORTCUT_RELEASE_TIMEOUT)
         .map_err(map_backend_failure)?;
 
-    if let Some(text) = backend.read_selected_text().map_err(map_backend_failure)? {
+    // Some editors publish an empty selection although text is selected. VS Code
+    // does so for long selections. Only a copy can tell, so an empty answer
+    // counts as none.
+    let selected_text = backend
+        .read_selected_text()
+        .map_err(map_backend_failure)?
+        .filter(|text| !text.is_empty());
+    if let Some(text) = selected_text {
         return validate_text(text).map(|text| CapturedSelection {
             text,
             warning: None,
@@ -422,6 +429,26 @@ mod tests {
         let captured = capture_selection(&backend).expect("capture should succeed");
 
         assert_eq!(captured.text, "Direct selection");
+        assert_eq!(backend.calls(), vec!["permission", "release", "selected"]);
+    }
+
+    #[test]
+    fn an_empty_accessibility_selection_falls_back_to_the_clipboard() {
+        let mut backend = FakeBackend::success("A long selection in an editor");
+        backend.selected_text_result = Ok(Some(String::new()));
+
+        let captured = capture_selection(&backend).expect("capture should succeed");
+
+        assert_eq!(captured.text, "A long selection in an editor");
+        assert_eq!(backend.calls().last(), Some(&"restore"));
+    }
+
+    #[test]
+    fn a_blank_accessibility_selection_is_final() {
+        let mut backend = FakeBackend::success("clipboard fallback");
+        backend.selected_text_result = Ok(Some(" \n".into()));
+
+        assert_eq!(capture_selection(&backend), Err(CaptureErrorCode::NoText));
         assert_eq!(backend.calls(), vec!["permission", "release", "selected"]);
     }
 

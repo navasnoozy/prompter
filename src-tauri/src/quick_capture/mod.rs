@@ -102,10 +102,10 @@ impl QuickCaptureCoordinator {
     }
 
     fn registration(&self) -> ShortcutRegistrationState {
-        self.registration
+        *self
+            .registration
             .read()
-            .map(|value| *value)
-            .unwrap_or(ShortcutRegistrationState::Unavailable)
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn set_registration(&self, value: ShortcutRegistrationState) {
@@ -240,22 +240,47 @@ fn load_configured_shortcut<R: Runtime>(app: &AppHandle<R>) -> ResolvedShortcut 
     })
 }
 
-fn register_shortcut<R: Runtime>(app: &AppHandle<R>) -> QuickCaptureStatus {
+/// Makes one change to the registration at a time, and then brings the menu bar
+/// up to date, whether the change worked or not.
+fn change_registration<R: Runtime, T>(
+    app: &AppHandle<R>,
+    change: impl FnOnce(&QuickCaptureCoordinator) -> T,
+) -> T {
     let coordinator = app.state::<QuickCaptureCoordinator>();
-    let _registration_guard = coordinator
+    let gate = coordinator
         .registration_gate
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let result = change(&coordinator);
+    // Changing a menu waits for the main thread, and that may wait for the gate.
+    drop(gate);
 
-    let registration = bind(app, coordinator.shortcut().shortcut);
-    coordinator.set_registration(registration);
-    current_status(&coordinator)
+    app_lifecycle::set_tray_shortcut_text(
+        app,
+        &menu_bar_text(&coordinator.descriptor(), coordinator.registration()),
+    );
+    result
+}
+
+fn menu_bar_text(shortcut: &ShortcutDescriptor, registration: ShortcutRegistrationState) -> String {
+    match registration {
+        ShortcutRegistrationState::Registered => format!("Quick Capture: {}", shortcut.display),
+        ShortcutRegistrationState::Unavailable => "Quick Capture: shortcut unavailable".into(),
+    }
+}
+
+fn register_shortcut<R: Runtime>(app: &AppHandle<R>) -> QuickCaptureStatus {
+    change_registration(app, |coordinator| {
+        let registration = bind(app, coordinator.shortcut().shortcut);
+        coordinator.set_registration(registration);
+        current_status(coordinator)
+    })
 }
 
 /// Claims a combination with the OS. Idempotent: one Prompter already holds is
 /// reported as registered instead of being claimed twice.
 ///
-/// Callers must hold `registration_gate`.
+/// Call it only within `change_registration`.
 fn bind<R: Runtime>(
     app: &AppHandle<R>,
     shortcut: tauri_plugin_global_shortcut::Shortcut,
@@ -281,19 +306,16 @@ fn bind<R: Runtime>(
 /// state, and the settings file in agreement. Every failure path restores the
 /// previous combination, so a rejected change never costs the user the
 /// shortcut they already had.
+///
+/// Call it only within `change_registration`.
 fn apply_shortcut<R: Runtime>(
     app: &AppHandle<R>,
+    coordinator: &QuickCaptureCoordinator,
     next: ResolvedShortcut,
 ) -> Result<QuickCaptureStatus, CaptureCommandError> {
-    let coordinator = app.state::<QuickCaptureCoordinator>();
-    let _registration_guard = coordinator
-        .registration_gate
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-
     let previous = coordinator.shortcut();
     if previous == next && coordinator.registration() == ShortcutRegistrationState::Registered {
-        return Ok(current_status(&coordinator));
+        return Ok(current_status(coordinator));
     }
 
     // Release the old combination first: leaving it bound would keep firing
@@ -301,7 +323,7 @@ fn apply_shortcut<R: Runtime>(
     let _ = app.global_shortcut().unregister(previous.shortcut);
 
     if bind(app, next.shortcut) == ShortcutRegistrationState::Unavailable {
-        restore(app, &coordinator, previous);
+        restore(app, coordinator, previous);
         return Err(CaptureCommandError::new(
             CaptureErrorCode::ShortcutUnavailable,
         ));
@@ -317,7 +339,7 @@ fn apply_shortcut<R: Runtime>(
             "event=shortcut_persist_failed reason={persist_error:?}"
         );
         let _ = app.global_shortcut().unregister(next.shortcut);
-        restore(app, &coordinator, previous);
+        restore(app, coordinator, previous);
         return Err(CaptureCommandError::new(CaptureErrorCode::Internal));
     }
 
@@ -329,14 +351,12 @@ fn apply_shortcut<R: Runtime>(
     );
     coordinator.set_shortcut(next);
     coordinator.set_registration(ShortcutRegistrationState::Registered);
-    Ok(current_status(&coordinator))
+    Ok(current_status(coordinator))
 }
 
 /// Puts the previous combination back after a failed change. Re-registration
 /// can itself fail, which is recorded as `Unavailable` so the status stays
 /// truthful and the existing retry affordance appears.
-///
-/// Callers must hold `registration_gate`.
 fn restore<R: Runtime>(
     app: &AppHandle<R>,
     coordinator: &QuickCaptureCoordinator,
@@ -544,14 +564,18 @@ pub(crate) fn set_quick_capture_shortcut<R: Runtime>(
         })
     })?;
 
-    apply_shortcut(&app, resolved)
+    change_registration(&app, |coordinator| {
+        apply_shortcut(&app, coordinator, resolved)
+    })
 }
 
 #[tauri::command]
 pub(crate) fn reset_quick_capture_shortcut<R: Runtime>(
     app: AppHandle<R>,
 ) -> Result<QuickCaptureStatus, CaptureCommandError> {
-    apply_shortcut(&app, shortcut::default_resolved())
+    change_registration(&app, |coordinator| {
+        apply_shortcut(&app, coordinator, shortcut::default_resolved())
+    })
 }
 
 #[tauri::command]
@@ -705,6 +729,23 @@ mod tests {
             )
             .shortcut,
             descriptor
+        );
+    }
+
+    #[test]
+    fn the_menu_bar_names_the_shortcut_only_while_it_works() {
+        let shortcut = ShortcutDescriptor {
+            accelerator: "control+alt+KeyJ".into(),
+            display: "⌃ ⌥ J".into(),
+        };
+
+        assert_eq!(
+            menu_bar_text(&shortcut, ShortcutRegistrationState::Registered),
+            "Quick Capture: ⌃ ⌥ J"
+        );
+        assert_eq!(
+            menu_bar_text(&shortcut, ShortcutRegistrationState::Unavailable),
+            "Quick Capture: shortcut unavailable"
         );
     }
 

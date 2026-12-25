@@ -115,8 +115,11 @@ A provider page is a remote website inside the app, so treat everything it sends
 - Check `CFGetTypeID` before treating a value as a string. The other app decides what it returns.
 - Check every returned code, and keep `AX_ERROR_API_DISABLED` (permission missing) separate from
   "no value". Only the first is something the user can fix.
-- A frozen app blocks the call, and Prompter sets no time limit of its own today. Quitting waits for
-  a running capture, so every call you add can also delay it.
+- A frozen app blocks the call. `focused_accessibility_element` limits every Accessibility call of the
+  process to one second, so start there. Quitting waits for a running capture, so every call you add
+  can still delay it by that second.
+- Some editors publish an empty selection although text is selected. Treat empty like missing and let
+  the copy decide.
 
 **Clipboard**
 - Keep the order in `capture_selection`: snapshot, check the target, copy, wait for the change,

@@ -283,8 +283,8 @@ is safe.
 4. **New files:** none.
 5. **Change or remove:** the files above, `SECURITY.md`, the project skill.
 6. **Do:** wait for ⌘, ⇧, ⌥ and ⌃. Treat an empty selected text like a missing one. Set the time limit for
-   Accessibility once, on the system-wide element, which applies it to the whole process. Keep the tray's
-   menu item and update its text after every registration change.
+   Accessibility on the system-wide element, which applies it to the whole process, where every capture
+   starts. Keep the tray's menu item and update its text after every registration change.
 7. **Needs:** nothing.
 8. **Contracts:** none change.
 9. **macOS:** menu items may only change on the main thread. Tauri's `set_text` takes care of it, but waits,
@@ -477,7 +477,7 @@ solves, and run the checks before changing anything.
 | 1 | Done | New test `generated_permissions_match_the_native_manifest` fails with the old leftover file and passes without it. |
 | 2 | Done | 106 Rust tests on Linux, among them nine for the registry. Clippy for macOS. |
 | 3 | Done | 114 Rust tests on Linux, 191 frontend tests. The recovery table and a file from the release before are tested with real files. |
-| 4 | Planned | |
+| 4 | Done | 117 Rust tests on Linux. The test for the modifier keys needs macOS and runs in CI. |
 | 5 | Planned | |
 | 6 | Planned | |
 | 7 | Planned | |

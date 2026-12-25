@@ -3,7 +3,7 @@ mod tray;
 mod window_geometry;
 
 pub(crate) use quit::install_quit_guard;
-pub(crate) use tray::install_tray;
+pub(crate) use tray::{install_tray, set_tray_shortcut_text};
 pub(crate) use window_geometry::persist as persist_window_geometry;
 
 use std::{fmt, sync::Mutex, time::Instant};

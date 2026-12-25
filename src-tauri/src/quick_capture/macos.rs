@@ -32,6 +32,10 @@ use super::service::{
 };
 
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
+/// How long one Accessibility call may wait for an app that does not answer.
+/// Such an app would otherwise hold up the capture, and a quit that waits for
+/// the capture, for as long as macOS allows.
+const ACCESSIBILITY_TIMEOUT_SECONDS: f32 = 1.0;
 const MAX_CLIPBOARD_ITEMS: usize = 128;
 const MAX_REPRESENTATIONS_PER_ITEM: usize = 128;
 const MAX_CLIPBOARD_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
@@ -80,6 +84,7 @@ unsafe extern "C" {
         value: *mut CFTypeRef,
     ) -> AXError;
     fn AXUIElementGetPid(element: AXUIElementRef, pid: *mut i32) -> AXError;
+    fn AXUIElementSetMessagingTimeout(element: AXUIElementRef, timeout_in_seconds: f32) -> AXError;
     fn AXIsProcessTrusted() -> Boolean;
     fn AXIsProcessTrustedWithOptions(options: CFDictionaryRef) -> Boolean;
     static kAXTrustedCheckOptionPrompt: CFStringRef;
@@ -191,11 +196,10 @@ impl CaptureBackend for MacCaptureBackend {
 
     fn wait_for_shortcut_release(&self, timeout: Duration) -> Result<(), BackendFailure> {
         let deadline = Instant::now() + timeout;
-        let modifiers = NativeEventFlags::MaskCommand | NativeEventFlags::MaskShift;
 
         loop {
             let flags = NativeEventSource::flags_state(NativeEventSourceStateId::HIDSystemState);
-            if !flags.intersects(modifiers) {
+            if !holds_shortcut_modifier(flags) {
                 return Ok(());
             }
             if Instant::now() >= deadline {
@@ -271,6 +275,18 @@ impl CaptureBackend for MacCaptureBackend {
     ) -> Result<RestoreDisposition, BackendFailure> {
         restore_general_pasteboard(snapshot, expected_change_count)
     }
+}
+
+/// Whether a key is down that would turn the synthesized ⌘C into another
+/// command. The user can put any of these into the shortcut. Caps Lock is not
+/// among them, because it stays on for as long as the user likes.
+fn holds_shortcut_modifier(flags: NativeEventFlags) -> bool {
+    flags.intersects(
+        NativeEventFlags::MaskCommand
+            | NativeEventFlags::MaskShift
+            | NativeEventFlags::MaskAlternate
+            | NativeEventFlags::MaskControl,
+    )
 }
 
 fn read_general_pasteboard_text(
@@ -364,6 +380,10 @@ fn focused_accessibility_element() -> Result<Option<CFType>, BackendFailure> {
         return Ok(None);
     }
     let system = unsafe { CFType::wrap_under_create_rule(system_ref.cast()) };
+    // Set on the system-wide element, the limit applies to every Accessibility
+    // call of this process, and every capture starts here. If it were refused,
+    // the limit of macOS would stay in place.
+    let _ = unsafe { AXUIElementSetMessagingTimeout(system_ref, ACCESSIBILITY_TIMEOUT_SECONDS) };
     copy_accessibility_attribute(&system, "AXFocusedUIElement")
 }
 
@@ -611,6 +631,23 @@ fn restore_pasteboard(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_capture_waits_for_every_modifier_a_shortcut_can_contain() {
+        for modifier in [
+            NativeEventFlags::MaskCommand,
+            NativeEventFlags::MaskShift,
+            NativeEventFlags::MaskAlternate,
+            NativeEventFlags::MaskControl,
+        ] {
+            assert!(holds_shortcut_modifier(
+                modifier | NativeEventFlags::MaskAlphaShift
+            ));
+        }
+
+        assert!(!holds_shortcut_modifier(NativeEventFlags::MaskAlphaShift));
+        assert!(!holds_shortcut_modifier(NativeEventFlags::empty()));
+    }
 
     #[test]
     fn bounded_cf_string_conversion_preserves_unicode_and_enforces_bytes() {
