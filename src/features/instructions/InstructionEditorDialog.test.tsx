@@ -133,13 +133,13 @@ describe("InstructionEditorDialog", () => {
   });
 
   it.each([
-    ["Escape", () => pressEscape()],
-    ["Close", () => press("Close")],
-    ["Cancel", () => press("Cancel")],
-  ])("asks before %s drops unsaved changes", (_, leave) => {
+    ["Escape", "Name", () => pressEscape()],
+    ["Close", "Instruction before text", () => press("Close")],
+    ["Cancel", "Instruction after text (optional)", () => press("Cancel")],
+  ])("asks before %s drops a change of “%s”", (_, field, leave) => {
     render(<Instructions />);
     const opener = press("Edit Shorter");
-    type("Name", "Much shorter");
+    type(field, "Much shorter");
 
     leave();
     expect(document.activeElement?.textContent).toBe("Keep editing");
@@ -147,7 +147,10 @@ describe("InstructionEditorDialog", () => {
     press("Discard changes");
 
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(names()).toEqual(["Clearer", "Shorter"]);
+    expect(useInstructionStore.getState().library.instructions).toEqual([
+      CLEARER,
+      SHORTER,
+    ]);
     expect(document.activeElement).toBe(opener);
   });
 

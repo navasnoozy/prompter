@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeDialog, openDialog, type Dialog } from "../../shared/dialog";
 import { useLifecycleStore } from "../lifecycle/store";
 import { providerGateway } from "./gateway";
-import { useProviderStore } from "./store";
+import { placePrompt } from "./placement";
+import { initializeProviderStore, useProviderStore } from "./store";
 import { useEmbeddedProvider } from "./useEmbeddedProvider";
 
 vi.mock("./gateway", async (importOriginal) => {
@@ -16,6 +17,7 @@ vi.mock("./gateway", async (importOriginal) => {
       show: vi.fn(),
       resize: vi.fn(),
       setVisibility: vi.fn(),
+      placePrompt: vi.fn(),
     },
   };
 });
@@ -25,12 +27,61 @@ function Harness() {
   return <div ref={hostRef} />;
 }
 
+/** jsdom has no layout, so a test says when an element changed its size. */
+class FakeResizeObserver {
+  static readonly active = new Set<FakeResizeObserver>();
+  private readonly observed = new Set<Element>();
+
+  constructor(private readonly report: () => void) {}
+
+  observe(element: Element) {
+    this.observed.add(element);
+    FakeResizeObserver.active.add(this);
+  }
+
+  disconnect() {
+    FakeResizeObserver.active.delete(this);
+  }
+
+  static changeSizeOf(element: Element | null) {
+    for (const observer of this.active) {
+      if (element && observer.observed.has(element)) observer.report();
+    }
+  }
+}
+
+function setWindowVisible(mainWindowVisible: boolean) {
+  useLifecycleStore.setState({
+    status: { version: 1, launchAtLogin: "disabled", mainWindowVisible },
+  });
+}
+
+/** Makes the pane take its time. Returns what lets it finish. */
+function delayPane() {
+  let finish = () => {};
+  vi.mocked(providerGateway.show).mockReturnValue(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  return () =>
+    act(async () => {
+      finish();
+      await Promise.resolve();
+    });
+}
+
+function paneIsOpen() {
+  return useProviderStore.getState().panelOpen;
+}
+
 describe("useEmbeddedProvider", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(providerGateway.show).mockResolvedValue(undefined);
     vi.mocked(providerGateway.resize).mockResolvedValue(undefined);
     vi.mocked(providerGateway.setVisibility).mockResolvedValue(undefined);
+    vi.mocked(providerGateway.placePrompt).mockResolvedValue(undefined);
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
       bottom: 520,
       height: 500,
@@ -42,7 +93,8 @@ describe("useEmbeddedProvider", () => {
       y: 20,
       toJSON: () => ({}),
     });
-    vi.stubGlobal("ResizeObserver", undefined);
+    FakeResizeObserver.active.clear();
+    vi.stubGlobal("ResizeObserver", FakeResizeObserver);
     // An occluded or tray-hidden window stops being served animation frames.
     // Every test here runs under that condition, because placement must not
     // depend on a callback the platform is free to withhold.
@@ -51,15 +103,10 @@ describe("useEmbeddedProvider", () => {
       vi.fn(() => 1),
     );
     vi.stubGlobal("cancelAnimationFrame", vi.fn());
-    useLifecycleStore.setState({
-      status: {
-        version: 1,
-        launchAtLogin: "disabled",
-        mainWindowVisible: true,
-      },
-    });
+    setWindowVisible(true);
     closeDialog();
-    useProviderStore.setState({ provider: "chatgpt", panelOpen: false });
+    initializeProviderStore("chatgpt", "off", {});
+    useProviderStore.setState({ panelOpen: false, placementBridgeReady: true });
   });
 
   afterEach(() => {
@@ -72,16 +119,14 @@ describe("useEmbeddedProvider", () => {
     { kind: "instructionEditor", instructionId: null },
   ])("hides the pane while the dialog $kind is open", async (dialog) => {
     const view = render(<Harness />);
-    await waitFor(() =>
-      expect(useProviderStore.getState().panelOpen).toBe(true),
-    );
+    await waitFor(() => expect(paneIsOpen()).toBe(true));
 
     act(() => openDialog(dialog));
     expect(providerGateway.setVisibility).toHaveBeenLastCalledWith(
       "chatgpt",
       false,
     );
-    expect(useProviderStore.getState().panelOpen).toBe(false);
+    expect(paneIsOpen()).toBe(false);
 
     act(closeDialog);
     await waitFor(() =>
@@ -93,11 +138,83 @@ describe("useEmbeddedProvider", () => {
     view.unmount();
   });
 
-  it("uses window resize events when ResizeObserver is unavailable", async () => {
+  it("shows no pane while the window is hidden", async () => {
+    setWindowVisible(false);
+    const view = render(<Harness />);
+    expect(providerGateway.show).not.toHaveBeenCalled();
+
+    act(() => setWindowVisible(true));
+    await waitFor(() => expect(paneIsOpen()).toBe(true));
+
+    act(() => setWindowVisible(false));
+    expect(providerGateway.setVisibility).toHaveBeenLastCalledWith(
+      "chatgpt",
+      false,
+    );
+    view.unmount();
+  });
+
+  it("keeps the pane hidden when a dialog opens while it is being created", async () => {
+    const finishPane = delayPane();
+    const view = render(<Harness />);
+
+    act(() => openDialog({ kind: "settings" }));
+    await finishPane();
+
+    expect(providerGateway.setVisibility).not.toHaveBeenCalledWith(
+      "chatgpt",
+      true,
+    );
+    expect(paneIsOpen()).toBe(false);
+    view.unmount();
+  });
+
+  it("ends a placement when a dialog hides the pane", async () => {
+    const view = render(<Harness />);
+    await waitFor(() => expect(paneIsOpen()).toBe(true));
+    const placed = placePrompt({ beforeText: "", text: "Text", afterText: "" });
+    await waitFor(() =>
+      expect(providerGateway.placePrompt).toHaveBeenCalledOnce(),
+    );
+
+    act(() => openDialog({ kind: "settings" }));
+    await placed;
+
+    expect(useProviderStore.getState().isPlacing).toBe(false);
+    view.unmount();
+  });
+
+  it("hides the pane when the interface breaks", async () => {
+    const view = render(<Harness />);
+    await waitFor(() => expect(paneIsOpen()).toBe(true));
+
+    // React takes everything down that is inside the error boundary.
+    view.unmount();
+
+    expect(providerGateway.setVisibility).toHaveBeenLastCalledWith(
+      "chatgpt",
+      false,
+    );
+  });
+
+  it("keeps the pane hidden when the interface breaks while it is being created", async () => {
+    const finishPane = delayPane();
+    const view = render(<Harness />);
+
+    view.unmount();
+    await finishPane();
+
+    expect(providerGateway.setVisibility).not.toHaveBeenCalledWith(
+      "chatgpt",
+      true,
+    );
+  });
+
+  it("reports the new place when the space for the pane changes its size", async () => {
     const view = render(<Harness />);
     await waitFor(() => expect(providerGateway.show).toHaveBeenCalledOnce());
 
-    window.dispatchEvent(new Event("resize"));
+    FakeResizeObserver.changeSizeOf(view.container.firstElementChild);
 
     await waitFor(() =>
       expect(providerGateway.resize).toHaveBeenCalledWith("chatgpt", {
@@ -108,6 +225,7 @@ describe("useEmbeddedProvider", () => {
       }),
     );
     view.unmount();
+    expect(FakeResizeObserver.active.size).toBe(0);
   });
 
   it("reports layout changes even when animation frames are never served", async () => {

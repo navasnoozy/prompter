@@ -24,6 +24,14 @@ type UseEmbeddedProviderResult = {
   hostRef: RefObject<HTMLDivElement | null>;
 };
 
+function hidePane(provider: Provider): void {
+  cancelCurrentPlacement();
+  useProviderStore.setState({ panelOpen: false });
+  void providerGateway
+    .setVisibility(provider, false)
+    .catch((error) => publishNotice("error", placementErrorMessage(error)));
+}
+
 // Owns the native child-webview lifecycle: creation, visibility, and layout
 // tracking against the host element. The pane is visible only while the window
 // is presented and no dialog covers it.
@@ -51,6 +59,15 @@ export function useEmbeddedProvider(): UseEmbeddedProviderResult {
     currentProviderRef.current = provider;
     visibleRef.current = visible;
   });
+  // The pane is no part of the page, so it stays when the interface breaks, and
+  // would cover the message about it.
+  useLayoutEffect(
+    () => () => {
+      visibleRef.current = false;
+      hidePane(currentProviderRef.current);
+    },
+    [],
+  );
   const pendingShowRef = useRef<{
     provider: Provider;
     promise: Promise<void>;
@@ -104,14 +121,8 @@ export function useEmbeddedProvider(): UseEmbeddedProviderResult {
     let resizeErrorReported = false;
 
     if (!visible) {
-      cancelCurrentPlacement();
-      useProviderStore.setState({ panelOpen: false });
-      void providerGateway
-        .setVisibility(provider, false)
-        .catch((error) => publishNotice("error", placementErrorMessage(error)));
-      return () => {
-        disposed = true;
-      };
+      hidePane(provider);
+      return;
     }
 
     const showProvider = async () => {
@@ -146,16 +157,13 @@ export function useEmbeddedProvider(): UseEmbeddedProviderResult {
     };
 
     void showProvider();
-    const observer =
-      typeof ResizeObserver === "undefined"
-        ? null
-        : new ResizeObserver(resizeProvider);
-    if (hostRef.current) observer?.observe(hostRef.current);
+    const observer = new ResizeObserver(resizeProvider);
+    if (hostRef.current) observer.observe(hostRef.current);
     window.addEventListener("resize", resizeProvider);
 
     return () => {
       disposed = true;
-      observer?.disconnect();
+      observer.disconnect();
       window.removeEventListener("resize", resizeProvider);
       window.clearTimeout(resizeTimer);
     };

@@ -35,7 +35,7 @@
    live outside this card (in the sidebar) where nothing native can ever cover
    them; z-index cannot safely overlay controls on the provider page. For the
    same reason the radius below shapes only the empty-state backdrop — the
-   pane's own corners are rounded natively in platform::macos. */
+   pane's own corners are rounded natively in platform::provider_pane. */
 .browser-card {
   position: relative;
   min-height: 420px;

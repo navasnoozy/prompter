@@ -568,6 +568,27 @@ describe("starting a new chat before placing", () => {
     expect(currentNotice().kind).toBe("success");
   });
 
+  it("places nothing when it is cancelled before the reset command fails", async () => {
+    useProviderStore.setState({ newChatMode: "url" });
+    let failReset = () => {};
+    vi.mocked(providerGateway.openNewChat).mockReturnValue(
+      new Promise((_, reject) => {
+        failReset = () => reject(new Error("The page is gone."));
+      }),
+    );
+    void placePrompt(COMPOSITION);
+    await settleMicrotasks();
+
+    cancelCurrentPlacement();
+    failReset();
+    await settleMicrotasks();
+
+    expect(placementCalls()).toHaveLength(0);
+    expect(currentNotice().message).toBe(
+      "Placing the prompt in ChatGPT was interrupted",
+    );
+  });
+
   it("leaves the conversation alone when the reset is switched off", async () => {
     useProviderStore.setState({ newChatMode: "off" });
 
