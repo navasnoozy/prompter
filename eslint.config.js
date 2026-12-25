@@ -1,3 +1,4 @@
+import { readdirSync } from "node:fs";
 import js from "@eslint/js";
 import reactHooks from "eslint-plugin-react-hooks";
 import { defineConfig } from "eslint/config";
@@ -9,11 +10,15 @@ const CONFIGURED_ZOD = {
   message: "Import z from shared/zod, which configures it.",
 };
 
-/** Which other features a feature may import. */
-const FEATURES = {
-  instructions: [],
-  lifecycle: [],
-  quickCapture: [],
+// From disk, so that a new feature stands alone until it is listed below.
+const FEATURES = readdirSync(new URL("src/features", import.meta.url), {
+  withFileTypes: true,
+})
+  .filter((entry) => entry.isDirectory())
+  .map((entry) => entry.name);
+
+/** Which other features a feature may import. The rest stand alone. */
+const MAY_IMPORT = {
   providers: ["instructions", "lifecycle", "quickCapture"],
   settings: ["instructions", "lifecycle", "quickCapture", "providers"],
 };
@@ -23,7 +28,7 @@ const FEATURES = {
  * import everything, `shared` knows neither `app` nor a feature.
  */
 function layer(folder, features) {
-  const forbidden = ["app", ...Object.keys(FEATURES)].filter(
+  const forbidden = ["app", ...FEATURES].filter(
     (name) => !features.includes(name) && !folder.endsWith(`/${name}`),
   );
   return {
@@ -36,7 +41,7 @@ function layer(folder, features) {
           paths: [CONFIGURED_ZOD],
           patterns: [
             {
-              regex: `^\\.\\..*/(${forbidden.join("|")})/`,
+              regex: `\\.\\./(.*/)?(${forbidden.join("|")})/`,
               message: `src/${folder} must not depend on it. See "Architecture" in README.md.`,
             },
           ],
@@ -62,15 +67,20 @@ export default defineConfig(
     rules: {
       ...reactHooks.configs.recommended.rules,
       "no-restricted-imports": ["error", { paths: [CONFIGURED_ZOD] }],
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector: "ImportExpression, TSImportType",
+          message: "Use an import statement. The layer rules see nothing else.",
+        },
+      ],
     },
     languageOptions: {
       globals: globals.browser,
     },
   },
   layer("shared", []),
-  ...Object.entries(FEATURES).map(([name, features]) =>
-    layer(`features/${name}`, features),
-  ),
+  ...FEATURES.map((name) => layer(`features/${name}`, MAY_IMPORT[name] ?? [])),
   {
     files: ["src/shared/zod.ts"],
     rules: { "no-restricted-imports": "off" },
@@ -80,6 +90,8 @@ export default defineConfig(
     rules: {
       // `expect(gateway.show)` only looks at the mock and never calls it.
       "@typescript-eslint/unbound-method": "off",
+      // Loads a module again, or names the type of the one a mock replaces.
+      "no-restricted-syntax": "off",
     },
   },
   {
