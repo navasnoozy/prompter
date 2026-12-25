@@ -10,13 +10,17 @@ import App from "./App";
 
 type NativeEvent = keyof typeof contract.events;
 type NativeCommand = keyof typeof contract.commands;
+type Listener = (event: { payload: unknown }) => void;
 
-/** Stands in for the native side. */
-const native = vi.hoisted(() => ({
-  calls: [] as [command: string, args: unknown][],
-  listeners: new Map<string, (event: { payload: unknown }) => void>(),
-  replies: {} as Record<string, unknown>,
-}));
+type NativeSide = {
+  calls: [command: string, args: unknown][];
+  listeners: Map<string, Listener>;
+  replies: Record<string, unknown>;
+};
+
+const native = vi.hoisted(
+  (): NativeSide => ({ calls: [], listeners: new Map(), replies: {} }),
+);
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: (command: string, args: unknown) => {
@@ -25,7 +29,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   },
 }));
 vi.mock("@tauri-apps/api/event", () => ({
-  listen: (event: string, listener: (event: { payload: unknown }) => void) => {
+  listen: (event: string, listener: Listener) => {
     native.listeners.set(event, listener);
     return Promise.resolve(() => native.listeners.delete(event));
   },
