@@ -13,8 +13,10 @@ Useful reports include the affected commit or version, macOS version and archite
 ## Security boundaries
 
 - The local main WebView may invoke only explicitly allowlisted native commands.
-- Remote provider WebViews receive no Tauri IPC capability.
-- Provider navigation and prompt placement use exact HTTPS host checks.
+- Provider WebViews receive no Tauri IPC capability, whatever page they show. A page can answer only through a `prompter://` address, and only an answer that names the provider and request ID of the placement in progress is accepted.
+- Page loading inside a provider WebView is not restricted: a link or redirect can take the pane to any website. WebKit reports page and iframe loads through the same hook, and Tauri passes on only the URL, so blocking by host would also break the provider's own frames.
+- Prompt placement requires the provider's exact HTTPS host and port. The native layer checks them before it runs the fill script, and the script checks them again in the page before it changes anything.
+- A link that opens a new window stays in the pane only for exact provider and sign-in hosts over HTTPS. Other `http` and `https` links open in the default browser, and every other scheme is ignored.
 - Settings commands use a fixed Application Support path and a fixed key schema.
 - Quick Capture bounds and materializes the clipboard snapshot before Copy, then checks the focused Accessibility element, frontmost process, and pasteboard change count at guarded points. An observed mismatch aborts capture or skips restoration instead of overwriting another clipboard update.
 - Prompt and clipboard contents must never be written to operational logs.
@@ -27,4 +29,4 @@ The macOS pasteboard API does not provide Prompter with an atomic snapshot/copy/
 
 Capture outcomes are intentionally held only in a bounded in-memory queue (the newest eight) so selected text is not persisted to disk. A renderer/process crash or a larger undrained burst can therefore lose an outcome. During an active clipboard fallback, every ordinary quit (`Command + Q`, the Dock, the menu-bar item, or a logout) prioritizes completing the guarded transaction over availability; an indefinitely blocked macOS Accessibility or lazy pasteboard provider can delay exit.
 
-Provider websites and their authentication policies are external security boundaries. Exact host allowlists prevent arbitrary pages from remaining in the address-bar-less pane, but every supported provider and login flow must still be smoke-tested on a clean profile before release.
+Provider websites and their authentication policies are external security boundaries. The pane has no address bar and does not show which website is open, so a user who follows a link to an imitation sign-in page gets no warning from Prompter. Prompter will not place a prompt there, but it cannot stop the user from typing into that page. Every supported provider and login flow must still be smoke-tested on a clean profile before release.

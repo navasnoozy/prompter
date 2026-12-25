@@ -10,7 +10,7 @@ Quick Capture first asks macOS Accessibility for the focused control's selected 
 
 ## Third-party providers
 
-ChatGPT and Gemini are third-party websites embedded in native WebViews. Their cookies, account sessions, storage, network requests, and handling of content are governed by their respective policies.
+ChatGPT and Gemini are third-party websites embedded in native WebViews. Their cookies, account sessions, storage, network requests, and handling of content are governed by their respective policies. The same applies to any other website the user reaches by following a link inside a pane.
 
 When the user chooses **Place**, Prompter writes the composed prompt into the provider website's editor. Prompter does not press Send, but the provider website can still autosave, process, or transmit editor contents before the user presses Send. Users should therefore treat **Place** as disclosure of that prompt to the selected provider.
 
@@ -18,7 +18,7 @@ Prompter does not read provider responses or account credentials. Authentication
 
 ## Logs
 
-Local diagnostic logs contain operational event names, safe error codes, durations, and request identifiers. Prompt text, selected text, clipboard contents, cookies, and credentials are not intentionally logged.
+Local diagnostic logs contain operational event names, safe error codes, durations, request identifiers, and the host name of each link Prompter opens in the default browser. Prompt text, selected text, clipboard contents, cookies, and credentials are not intentionally logged.
 
 ## Permissions
 
