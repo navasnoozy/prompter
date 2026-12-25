@@ -21,7 +21,9 @@ Prompter is a macOS-first Tauri 2 companion for rewriting selected text with a u
 
 ## Requirements
 
-Prompter is macOS-only: Quick Capture, the window lifecycle, and the embedded provider panes all depend on AppKit, and the code makes no attempt to build elsewhere.
+Prompter is macOS-only: Quick Capture, the window lifecycle, and the embedded provider panes all depend on AppKit, and the code makes no attempt to build elsewhere. It runs on macOS 11 or newer, because the interface cannot start with the WebKit of older versions. ChatGPT and Gemini may need a newer macOS than Prompter does.
+
+To build it, you need:
 
 - macOS with Xcode Command Line Tools
 - Node.js 22.23.1 with npm 10.9.8 (pinned by `.nvmrc` and `packageManager`)
@@ -29,7 +31,7 @@ Prompter is macOS-only: Quick Capture, the window lifecycle, and the embedded pr
 
 The `tauri` crate is pinned to a tested minor release because the embedded multi-webview API requires Tauri's `unstable` feature, which has no stability guarantee across releases. Re-verify both providers manually after bumping it.
 
-Quick Capture requires macOS 10.15 or newer and Prompter to be allowed under **System Settings → Privacy & Security → Accessibility**. Prompter uses that permission to read selected text exposed by the focused control and, when needed, press Copy for the user. Permission is requested from Settings, never silently at startup.
+Quick Capture requires Prompter to be allowed under **System Settings → Privacy & Security → Accessibility**. Prompter uses that permission to read selected text exposed by the focused control and, when needed, press Copy for the user. Permission is requested from Settings, never silently at startup.
 
 Closing the main window keeps Prompter running so the shortcut remains available. Use `Command + Q` to quit completely.
 

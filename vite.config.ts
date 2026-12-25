@@ -14,10 +14,10 @@ export default defineConfig(async () => ({
     }),
   ],
 
-  // Keep the bundle compatible with the WKWebView shipped on the oldest
-  // supported macOS release (Catalina / Safari 13 generation).
+  // The WebKit of macOS 11, the oldest version that Prompter supports. Vite
+  // translates newer syntax for it, but adds no missing functions.
   build: {
-    target: "safari13",
+    target: "safari14",
   },
 
   test: {

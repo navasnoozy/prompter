@@ -88,7 +88,7 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
 | R2 | The panic hook writes formatted panic messages to the log. A message from a library can contain the text it was working on, which the privacy promise rules out. No such case is known. | Closed in slice 5. |
 | R3 | Nothing checks that the packaged app starts. A mistake in the content policy, a capability or an entitlement would reach a release. | CI start-up check in slice 6. |
 | R4 | macOS 15.4 introduced a permission for reading the clipboard from code. The clipboard fallback could then show a macOS question. Whether and when macOS asks could not be tested. | Open. Listed for the owner to try. |
-| R5 | The app says it supports macOS 10.15, but no test runs there. | Open. A product decision for the owner. |
+| R5 | The app said it supports macOS 10.15, but its window stays empty there. *Reproduced* in a browser without the functions that this WebKit lacks. Found during slice 10. | Closed by decision 12. No test runs on macOS 11, so it needs a try before a release. |
 | R6 | Tauri 2.11 keeps one reference to the native view for each `with_webview` call, so a closed pane stays in memory. Prompter closes a pane only when its setup failed, so nothing builds up. Found during slice 5. | Open. Tauri 2.12 fixed it. Releasing the reference by hand would crash the app after that update. |
 
 ## Decisions
@@ -257,6 +257,21 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
 - **Not upgraded.** Tauri stays at 2.11 by decision. Vite 8, Vitest 5, `plugin-react` 6 and jsdom 31 are
   new major versions with no fix or feature Prompter needs. `npm audit` and `cargo audit` are clean.
 
+### 12. macOS 11 is the oldest supported version (necessary: R5)
+
+- **Problem.** The app said it runs on macOS 10.15. Zod calls `BigInt` while it loads, and WebKit has that
+  only since Safari 14 [14]. Every version of macOS 10.15 has the WebKit of Safari 13 [15], so the window
+  stays empty.
+- **Alternatives.** Zod's small variant, or a stand-in for `BigInt`, lets the interface start. That alone
+  helps nobody: users report that ChatGPT fails even with Safari 15.6 [16].
+- **Choice.** macOS 11 is the minimum. Vite builds for Safari 14, and the compiler accepts only functions
+  from ES2020 in the app's own code.
+- **Why.** On an older version, macOS now says why the app does not open. The interface was tried without
+  any function that is newer than Safari 14.0: it starts, saves settings and creates an instruction.
+- **Trade-offs.** None known. No version was ever released, and none since Zod was added opened there.
+- **Risks.** ChatGPT and Gemini may need a newer macOS. Only a try on such a Mac can tell.
+- **Migration.** None.
+
 ### Considered and left alone
 
 - **Context or a reducer instead of Zustand.** The stores are used outside React as well, by the
@@ -303,3 +318,11 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
     [`textAreaEditContext.ts`](https://github.com/microsoft/vscode/blob/main/src/vs/editor/browser/controller/editContext/textArea/textAreaEditContext.ts):
     on macOS, only selections under 500 characters are written to the field that Accessibility reads.
 13. Chromium, `browser_accessibility_cocoa.mm`: `AXSelectedText` is empty for a caret without a selection.
+14. MDN,
+    [browser compatibility data for `BigInt`](https://github.com/mdn/browser-compat-data/blob/main/javascript/builtins/BigInt.json):
+    Safari 14.
+15. Tauri 2, [Webview Versions](https://v2.tauri.app/reference/webview-versions/#webkit-versions-in-safari):
+    the WebKit in each version of macOS. An app gets the one that came with the system.
+16. OpenAI Developer Community,
+    [ChatGPT is not working with Safari 15.6.1](https://community.openai.com/t/chatgpt-is-not-working-with-safari-version-15-6-1-15613-3-9-1-16-15613-june-15-2024/821878):
+    a report by users, not a statement by OpenAI. OpenAI names no minimum version that could be found.
