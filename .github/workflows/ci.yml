@@ -50,9 +50,6 @@ jobs:
       - name: Verify version alignment
         run: npm run check:versions
 
-      - name: Audit JavaScript dependencies
-        run: npm audit --audit-level=low
-
       - name: Frontend tests with coverage
         run: npm run test -- --coverage
 
@@ -71,12 +68,6 @@ jobs:
       - name: Rust tests
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 
-      - name: Install cargo-audit
-        run: cargo install cargo-audit --version 0.22.2 --locked
-
-      - name: Rust dependency audit
-        run: cargo audit --file src-tauri/Cargo.lock
-
       - name: Build universal macOS app and DMG
         env:
           # Signs ad hoc. Only a signed app gets the hardened runtime of a release.
@@ -93,8 +84,9 @@ jobs:
       - name: Start the app
         run: scripts/check-app-starts.sh src-tauri/target/universal-apple-darwin/release/bundle/macos/Prompter.app
 
-  scheduled-audit:
-    if: github.event_name == 'schedule'
+  # Apart from the tests, because a new report about a dependency says nothing
+  # about the change that was pushed.
+  audit:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -109,9 +101,6 @@ jobs:
           node-version: 22.23.1
           cache: npm
 
-      - name: Audit JavaScript dependencies
-        run: npm audit --audit-level=low
-
       - name: Install Rust
         uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
         with:
@@ -120,5 +109,10 @@ jobs:
       - name: Install cargo-audit
         run: cargo install cargo-audit --version 0.22.2 --locked
 
+      - name: Audit JavaScript dependencies
+        run: npm audit --audit-level=low
+
       - name: Audit Rust dependencies
+        # Also when the first audit found something.
+        if: ${{ !cancelled() }}
         run: cargo audit --file src-tauri/Cargo.lock
