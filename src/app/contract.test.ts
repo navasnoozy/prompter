@@ -51,6 +51,7 @@ import {
   QuickCaptureStatusSchema,
   ShortcutRegistrationSchema,
 } from "../features/quickCapture/model";
+import { ThemeSchema } from "../features/settings/model";
 import {
   RestoredFromSchema,
   SETTINGS_COMMANDS,
@@ -96,6 +97,7 @@ describe("contracts/ipc.json", () => {
           ...Object.values(TAURI_COMMANDS),
         ],
         settingsKey: Object.values(SETTINGS_KEYS),
+        theme: ThemeSchema.options,
         settingsRestoredFrom: RestoredFromSchema.options,
         appShortcutAction: AppShortcutActionSchema.options,
         launchAtLogin: LaunchAtLoginSchema.options,

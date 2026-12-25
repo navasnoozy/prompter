@@ -76,7 +76,7 @@ describe("bootstrap", () => {
     expect(library.instructions[0].id).toBe("clearer");
     expect(library.selectedId).toBe("clearer");
     expect(provider).toBe("chatgpt");
-    expect(["light", "dark"]).toContain(theme);
+    expect(theme).toBe("system");
     expect(notice.message).toBe("Ready");
   });
 

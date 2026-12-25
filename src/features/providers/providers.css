@@ -11,16 +11,16 @@
   display: flex;
   align-items: center;
   padding: 0 11px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   border-radius: 10px;
-  color: #625d6c;
-  background: #fff;
+  color: var(--text-soft);
+  background: var(--surface);
   cursor: pointer;
   font-size: 12px;
   font-weight: 650;
 }
 .provider-button > * + * { margin-left: 8px; }
-.provider-button.selected { color: #4e35a7; border-color: #cfc1f3; background: #f7f4ff; }
+.provider-button.selected { color: var(--selected-text); border-color: var(--selected-border); background: var(--selected-surface); }
 .provider-logo { width: 21px; height: 21px; display: grid; place-items: center; border-radius: 7px; color: #fff; font-size: 12px; font-weight: 700; }
 .provider-logo.chatgpt { background: #292a2d; }
 .provider-logo.gemini { background: linear-gradient(135deg, #5286f4, #9c63db 64%, #ed7799); }
@@ -43,14 +43,14 @@
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: 18px;
-  background: #fbfafc;
-  box-shadow: 0 14px 40px rgba(45, 34, 72, .055);
+  background: var(--paper);
+  box-shadow: 0 14px 40px var(--shadow);
 }
 .browser-navigation-capsule {
   display: flex;
   align-items: center;
-  gap: 6px;
 }
+.browser-navigation-capsule > * + * { margin-left: 6px; }
 .browser-navigation-button {
   width: 30px;
   height: 30px;
@@ -104,8 +104,8 @@
   padding: 9px;
   border: 1px solid var(--border);
   border-radius: 16px;
-  background: rgba(255, 255, 255, .86);
-  box-shadow: 0 12px 34px rgba(45, 34, 72, .07);
+  background: var(--paper);
+  box-shadow: 0 12px 34px var(--shadow);
 }
 .dock-provider-options {
   display: grid;
@@ -126,30 +126,26 @@
   display: grid;
   grid-template-rows: minmax(60px, 1fr) auto;
   padding: 8px 10px 6px;
-  border: 1px solid #e3deea;
+  border: 1px solid var(--border-control);
   border-radius: 12px;
-  background: #fbfafd;
+  background: var(--surface);
   transition: border-color 130ms ease, box-shadow 130ms ease;
 }
 .dock-text-box:focus-within {
-  border-color: #b3a0ef;
-  box-shadow: 0 0 0 3px rgba(110, 81, 217, .14);
+  border-color: var(--accent-border);
+  box-shadow: 0 0 0 3px var(--focus-ring);
 }
 /* The dock's frame, its radius and its focus ring all belong to
    `.dock-text-box`; the textarea inside is deliberately borderless and square,
    so a ring of its own paints as a hard rectangle cutting across the rounded
-   one. The theme layer restates the generic field ring at exactly this
-   specificity and is imported after this file, so the dark-theme selector is
-   spelled out here to outrank it rather than tie with it. */
-.dock-text-box textarea:focus,
-.theme-dark .dock-text-box textarea:focus {
-  outline: none;
-  box-shadow: none;
-}
+   one. */
+.dock-text-box textarea:focus { box-shadow: none; }
 .dock-text-meta {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  color: var(--text-muted);
+  font-size: 11px;
 }
 .dock-text-meta > * + * { margin-left: 10px; }
 .dock-text-actions { display: flex; align-items: center; }
@@ -159,11 +155,11 @@
   align-items: center;
   padding: 0;
   border: 0;
-  color: var(--purple);
+  color: var(--accent-text);
   background: transparent;
   cursor: pointer;
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 650;
 }
 .dock-text-meta button > * + * { margin-left: 5px; }
 .dock-text-box textarea {
@@ -173,14 +169,12 @@
   padding: 7px 0 5px;
   resize: none;
   border: 0;
-  color: #37313e;
+  color: var(--text);
   background: transparent;
   font-size: 16px;
   line-height: 1.5;
 }
-.dock-text-box textarea::placeholder { color: #716b79; }
-.dock-text-meta { color: #6f6877; font-size: 11px; }
-.dock-text-meta button { color: #6e51d9; font-weight: 650; }
+.dock-text-box textarea::placeholder { color: var(--text-muted); }
 .dock-place-button {
   min-width: 0;
   display: flex;
@@ -197,12 +191,12 @@
 .dock-place-button > * + * { margin-left: 9px; }
 .dock-place-button > span { min-width: 0; display: grid; gap: 3px; text-align: left; }
 .dock-place-button strong { overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-.dock-place-button small { color: rgba(255, 255, 255, .86); font-size: 10px; }
+.dock-place-button small { color: rgba(255, 255, 255, .94); font-size: 10px; }
 .dock-place-button > .icon:last-child { margin-left: auto; }
 .dock-place-button:hover:not(:disabled) { background: linear-gradient(135deg, #6848d4, #5130b5); transform: translateY(-1px); }
 .dock-place-button:disabled { opacity: .46; cursor: not-allowed; box-shadow: none; }
 
-.status-bar { position: relative; z-index: 20; min-height: 29px; display: flex; align-items: center; padding: 0 5px; color: #686270; background: var(--paper); font-size: 11px; }
+.status-bar { position: relative; z-index: 20; min-height: 29px; display: flex; align-items: center; padding: 0 5px; color: var(--text-muted); background: var(--paper); font-size: 11px; }
 .status-bar > * + * { margin-left: 8px; }
 .status-bar .status-dot { width: 6px; height: 6px; }
 .status-spacer { flex: 1; }

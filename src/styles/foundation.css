@@ -1,18 +1,41 @@
 :root {
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
-  color: #20202a;
-  background: #f4f2f8;
+  color: var(--text);
+  background: var(--page);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
-  --ink: #20202a;
-  --muted: #6f6a79;
-  --border: #e8e4ef;
+
+  /* Every colour that differs between light and dark is here and in the block
+     below, and nowhere else. macOS decides which block applies: Settings and
+     `appearance.rs` change the appearance of the whole application, so menus,
+     native controls and provider pages always match. A colour written directly
+     into a rule is the same in both, as in the sidebar, which is always dark.
+     `colors.test.ts` checks the contrast. */
+  color-scheme: light dark;
+  --page: #f7f6fa;
   --paper: #ffffff;
-  --purple: #6e51d9;
-  --purple-dark: #5638c0;
-  --purple-soft: #f1edff;
-  --backdrop-bg: rgba(24, 20, 34, 0.48);
+  --surface: #fbfafc;
+  --border: #e8e4ef;
+  --border-control: #e3deea;
+  --border-strong: #908a96;
+  --text: #37313e;
+  --text-soft: #5f5966;
+  --text-muted: #6b6572;
+  --accent: #6e51d9;
+  --accent-text: #6e51d9;
+  --accent-border: #b3a0ef;
+  --selected-text: #4e35a7;
+  --selected-border: #7658ba;
+  --selected-surface: #f5f1ff;
+  --ok-text: #3f7a54;
+  --error-text: #a83b52;
+  --error-border: #b96879;
+  --error-surface: #fff6f8;
+  --focus-ring: rgba(110, 81, 217, .22);
+  --glow: rgba(179, 159, 237, .16);
+  --shadow: rgba(45, 34, 72, .06);
+  --backdrop: rgba(24, 20, 34, .48);
 
   /* Height of the band macOS draws its three window buttons over, now that the
      title bar is an overlay. Tauri's own docs warn that this height varies by
@@ -20,6 +43,34 @@
      measurement: 38px clears every version since 10.15 and nothing below the
      band depends on the exact figure. */
   --titlebar-height: 38px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #121118;
+    --paper: #1b1922;
+    --surface: #24212c;
+    --border: #34303f;
+    --border-control: #8a8195;
+    --border-strong: #8a8195;
+    --text: #eeebf4;
+    --text-soft: #d4cedb;
+    --text-muted: #9d97aa;
+    --accent: #8c6dfd;
+    --accent-text: #a08aff;
+    --accent-border: #735ab2;
+    --selected-text: #c9b9ff;
+    --selected-border: #735ab2;
+    --selected-surface: #2d263d;
+    --ok-text: #8fd0a5;
+    --error-text: #f0a0b0;
+    --error-border: #8f5262;
+    --error-surface: #2f2129;
+    --focus-ring: rgba(140, 109, 253, .28);
+    --glow: rgba(105, 74, 190, .2);
+    --shadow: rgba(0, 0, 0, .18);
+    --backdrop: rgba(10, 8, 16, .65);
+  }
 }
 
 * { box-sizing: border-box; }
@@ -40,19 +91,19 @@ html, body { height: 100%; margin: 0; overflow: hidden; }
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #625d6c;
-  background: #f7f6fa;
+  color: var(--text-soft);
+  background: var(--page);
   font-size: 14px;
   font-weight: 650;
 }
 .boot-screen > * + * { margin-left: 10px; }
-.boot-mark { color: #6e51d9; font-size: 22px; }
+.boot-mark { color: var(--accent-text); font-size: 22px; }
 
 button, input, textarea { font: inherit; }
 button { color: inherit; }
 
 button:focus {
-  outline: 3px solid #6e51d9;
+  outline: 3px solid var(--accent);
   outline-offset: 2px;
 }
 
@@ -62,7 +113,7 @@ button:focus {
 input:focus,
 textarea:focus {
   outline: none;
-  box-shadow: 0 0 0 3px rgba(110, 81, 217, .22);
+  box-shadow: 0 0 0 3px var(--focus-ring);
 }
 
 .app-shell {
@@ -70,13 +121,13 @@ textarea:focus {
   display: grid;
   grid-template-columns: 270px minmax(0, 1fr);
   background:
-    radial-gradient(circle at 65% -10%, rgba(179, 159, 237, 0.16), transparent 30%),
-    #f7f6fa;
+    radial-gradient(circle at 65% -10%, var(--glow), transparent 30%),
+    var(--page);
 }
 
 .eyebrow {
   margin: 0 0 5px;
-  color: var(--purple);
+  color: var(--accent-text);
   font-size: 10px;
   font-weight: 800;
   letter-spacing: 1.4px;
@@ -86,45 +137,11 @@ textarea:focus {
 h2, p { margin-top: 0; }
 .status-dot { width: 7px; height: 7px; flex: 0 0 auto; border-radius: 50%; background: #46b87b; box-shadow: 0 0 0 3px rgba(70,184,123,0.12); }
 .status-dot.info { background: #8b8798; box-shadow: 0 0 0 3px rgba(139,135,152,0.14); }
-.status-dot.progress { background: var(--purple); box-shadow: 0 0 0 3px rgba(110,81,217,0.16); animation: status-pulse 1.2s ease-in-out infinite; }
+.status-dot.progress { background: var(--accent); box-shadow: 0 0 0 3px rgba(110,81,217,0.16); animation: status-pulse 1.2s ease-in-out infinite; }
 .status-dot.error { background: #e5484d; box-shadow: 0 0 0 3px rgba(229,72,77,0.15); }
 @keyframes status-pulse {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.45; }
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --ink: #f0edf6;
-    --muted: #9d97aa;
-    --border: #34303f;
-    --paper: #1b1922;
-    --purple: #8c6dfd;
-    --purple-dark: #7452e6;
-    --purple-soft: #282038;
-    --backdrop-bg: rgba(10, 8, 16, 0.65);
-  }
-
-  .boot-screen {
-    color: #d9d5e2;
-    background: #17151d;
-  }
-
-  .icon-button {
-    color: #d4cedb;
-    border-color: var(--border);
-    background: #24212c;
-  }
-  .icon-button:hover {
-    color: var(--purple);
-    border-color: #55447a;
-  }
-
-  .error-boundary button {
-    background: var(--purple);
-    color: #fff;
-    border-color: var(--border);
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -139,13 +156,13 @@ h2, p { margin-top: 0; }
   text-align: center;
   padding: 24px;
 }
-.error-boundary p { color: var(--muted); max-width: 420px; }
+.error-boundary p { color: var(--text-muted); max-width: 420px; }
 .error-boundary button {
   justify-self: center;
   padding: 10px 18px;
-  border: 1px solid var(--border);
+  border: 1px solid #6848d2;
   border-radius: 10px;
-  background: var(--purple);
+  background: #6848d2;
   color: #fff;
   cursor: pointer;
 }
@@ -156,10 +173,10 @@ h2, p { margin-top: 0; }
   display: grid;
   place-items: center;
   padding: 0;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   border-radius: 10px;
-  color: #726d7f;
-  background: #fff;
+  color: var(--text-soft);
+  background: var(--surface);
   cursor: pointer;
 }
-.icon-button:hover { color: var(--purple); border-color: #d8cef4; }
+.icon-button:hover { color: var(--accent-text); border-color: var(--accent-border); }

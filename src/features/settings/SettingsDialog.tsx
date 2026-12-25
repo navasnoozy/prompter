@@ -1,14 +1,21 @@
 import { closeDialog } from "../../shared/dialog";
-import { Icon } from "../../shared/Icon";
+import { Icon, type IconName } from "../../shared/Icon";
 import { ModalBackdrop } from "../../shared/ModalBackdrop";
 import { useLifecycleStore } from "../lifecycle/store";
 import { NewChatSettings } from "../providers/NewChatSettings";
 import { hasPermissions } from "../quickCapture/model";
 import { ShortcutRecorder } from "../quickCapture/ShortcutRecorder";
 import { useCaptureStore } from "../quickCapture/store";
+import type { Theme } from "./model";
 import { useSettingsStore } from "./store";
 
 const TITLE_ID = "settings-title";
+
+const THEME_OPTIONS: { theme: Theme; label: string; icon: IconName }[] = [
+  { theme: "system", label: "System", icon: "display" },
+  { theme: "light", label: "Light", icon: "sun" },
+  { theme: "dark", label: "Dark", icon: "moon" },
+];
 
 export function SettingsDialog() {
   const theme = useSettingsStore((state) => state.theme);
@@ -73,27 +80,24 @@ export function SettingsDialog() {
         <div className="settings-section">
           <div>
             <strong>Appearance</strong>
-            <p>Choose how the Prompter interface looks.</p>
+            <p>
+              System follows your Mac. ChatGPT and Gemini follow this choice
+              too, unless you chose a theme in their own settings.
+            </p>
           </div>
           <div className="theme-options" role="group" aria-label="Appearance">
-            <button
-              aria-pressed={theme === "light"}
-              className={theme === "light" ? "selected" : ""}
-              onClick={() => setTheme("light")}
-              type="button"
-            >
-              <Icon name="sun" size={16} />
-              <span>Light</span>
-            </button>
-            <button
-              aria-pressed={theme === "dark"}
-              className={theme === "dark" ? "selected" : ""}
-              onClick={() => setTheme("dark")}
-              type="button"
-            >
-              <Icon name="moon" size={16} />
-              <span>Dark</span>
-            </button>
+            {THEME_OPTIONS.map((option) => (
+              <button
+                aria-pressed={theme === option.theme}
+                className={theme === option.theme ? "selected" : ""}
+                key={option.theme}
+                onClick={() => setTheme(option.theme)}
+                type="button"
+              >
+                <Icon name={option.icon} size={16} />
+                <span>{option.label}</span>
+              </button>
+            ))}
           </div>
         </div>
 

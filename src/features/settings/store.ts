@@ -1,29 +1,28 @@
 import { create } from "zustand";
 import { settingsGateway, SETTINGS_KEYS } from "../../shared/settingsGateway";
-
-export type AppTheme = "light" | "dark";
+import { setAppearance } from "../../shared/windowGateway";
+import { ThemeSchema, type Theme } from "./model";
 
 type SettingsState = {
-  theme: AppTheme;
-  setTheme: (theme: AppTheme) => void;
+  theme: Theme;
+  setTheme: (theme: Theme) => void;
 };
 
-function applyColorScheme(theme: AppTheme): void {
-  document.documentElement.style.colorScheme = theme;
-}
-
 export const useSettingsStore = create<SettingsState>()((set) => ({
-  theme: "light",
-  // Persist only explicit choices so a fresh install keeps following the
-  // system appearance until the user picks a theme.
+  theme: "system",
   setTheme: (theme) => {
     set({ theme });
-    applyColorScheme(theme);
+    setAppearance(theme === "system" ? null : theme);
     void settingsGateway.write(SETTINGS_KEYS.theme, theme);
   },
 }));
 
-export function initializeSettingsStore(theme: AppTheme): void {
-  useSettingsStore.setState({ theme });
-  applyColorScheme(theme);
+/**
+ * Only remembers the choice. The native side has applied it before the window
+ * was shown, and it also treats anything but a known choice as `system`.
+ */
+export function initializeSettingsStore(storedTheme: unknown): void {
+  useSettingsStore.setState({
+    theme: ThemeSchema.safeParse(storedTheme).data ?? "system",
+  });
 }

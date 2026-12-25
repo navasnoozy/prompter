@@ -49,7 +49,11 @@ unsafe_op_in_unsafe_fn = "warn"
 [lints.clippy]
 undocumented_unsafe_blocks = "warn"
 
-# AppKit needs the main thread, so this test runs its own `main`.
+# AppKit needs the main thread, so these tests run their own `main`.
+[[test]]
+name = "appearance"
+harness = false
+
 [[test]]
 name = "system_quit"
 harness = false

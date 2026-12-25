@@ -24,11 +24,15 @@ const ALLOWED_KEYS: [&str; 7] = [
     "presets",
     "unreadablePresets",
     "selectedInstructionId",
-    "theme",
+    THEME_KEY,
     "provider",
     "newChatMode",
     "newChatOverrides",
 ];
+
+/// The appearance chosen in Settings. The frontend writes it, and the Rust side
+/// reads it once, to apply it before the window is shown.
+pub(crate) const THEME_KEY: &str = "theme";
 
 /// The Quick Capture accelerator, owned by the Rust side.
 pub(crate) const QUICK_CAPTURE_SHORTCUT_KEY: &str = "quickCaptureShortcut";

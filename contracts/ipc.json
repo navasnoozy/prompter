@@ -31,6 +31,7 @@
       "newChatMode",
       "newChatOverrides"
     ],
+    "theme": ["system", "light", "dark"],
     "settingsRestoredFrom": ["backup", "defaults"],
     "appShortcutAction": ["place_prompt", "select_chatgpt", "select_gemini"],
     "launchAtLogin": ["enabled", "disabled", "unavailable"],

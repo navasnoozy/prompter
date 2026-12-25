@@ -4,6 +4,7 @@ import { publishNotice } from "./notices";
 /** Each needs its permission in `src-tauri/capabilities/default.json`. */
 export const WINDOW_COMMANDS = {
   startDragging: "plugin:window|start_dragging",
+  setAppearance: "plugin:app|set_app_theme",
 } as const;
 
 /**
@@ -37,4 +38,19 @@ export function beginWindowDrag(): void {
       `The window could not be dragged: ${String(error)}`,
     );
   });
+}
+
+/**
+ * Makes the whole application light or dark: the interface, the title bar, the
+ * menus and the provider pages. `null` follows macOS.
+ */
+export function setAppearance(theme: "light" | "dark" | null): void {
+  void invoke(WINDOW_COMMANDS.setAppearance, { theme }).catch(
+    (error: unknown) => {
+      publishNotice(
+        "error",
+        `The appearance could not be changed: ${String(error)}`,
+      );
+    },
+  );
 }

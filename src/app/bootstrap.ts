@@ -6,23 +6,13 @@ import {
   decodeStoredNewChatOverrides,
 } from "../features/providers/newChat";
 import { initializeProviderStore } from "../features/providers/store";
-import {
-  initializeSettingsStore,
-  type AppTheme,
-} from "../features/settings/store";
+import { initializeSettingsStore } from "../features/settings/store";
 import { publishNotice } from "../shared/notices";
 import {
   settingsGateway,
   type SettingsDocument,
   type SettingsRecovery,
 } from "../shared/settingsGateway";
-
-function systemTheme(): AppTheme {
-  return typeof window !== "undefined" &&
-    window.matchMedia?.("(prefers-color-scheme: dark)").matches
-    ? "dark"
-    : "light";
-}
 
 function describeRecovery({ keptAs, restoredFrom }: SettingsRecovery): string {
   const outcome =
@@ -55,11 +45,7 @@ export async function bootstrapStores(): Promise<void> {
   }
 
   initializeInstructionStore(instructions, entries.selectedInstructionId);
-  initializeSettingsStore(
-    entries.theme === "light" || entries.theme === "dark"
-      ? entries.theme
-      : systemTheme(),
-  );
+  initializeSettingsStore(entries.theme);
   initializeProviderStore(
     ProviderSchema.safeParse(entries.provider).data ?? "chatgpt",
     decodeStoredNewChatMode(entries.newChatMode),

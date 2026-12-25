@@ -70,6 +70,7 @@ pub fn run() {
         .invoke_handler(app_command_handler!())
         .on_window_event(app_lifecycle::handle_window_event)
         .setup(|app| {
+            app_lifecycle::apply_chosen_appearance(app.handle());
             let autostart_available = app_lifecycle::install_autostart_plugin(app.handle());
             app_lifecycle::initialize(app.handle(), autostart_available);
             app_lifecycle::install_tray(app.handle());
@@ -142,6 +143,8 @@ mod command_manifest_tests {
         // lands inside the system double-click interval and so strands a window
         // half-way through a nudge.
         expected.insert("core:window:allow-start-dragging".into());
+        // Lets Settings change the appearance of the whole application.
+        expected.insert("core:app:allow-set-app-theme".into());
 
         assert_eq!(actual, expected);
         assert_eq!(permissions.len(), expected.len(), "duplicate permission");

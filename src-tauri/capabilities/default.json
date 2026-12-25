@@ -12,6 +12,7 @@
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "core:window:allow-start-dragging",
+    "core:app:allow-set-app-theme",
     "allow-get-provider-navigation-state",
     "allow-control-provider-navigation",
     "allow-show-provider-webview",

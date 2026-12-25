@@ -172,6 +172,10 @@ Native calls cannot run in tests, so keep them thin. Put the decision in a plain
 `provider/geometry.rs`, or behind a trait with a fake, like `CaptureBackend` and
 `MainWindowActions`, and test that.
 
+What only a real app can show goes in `src-tauri/tests/` with `harness = false`, like `system_quit.rs`
+and `appearance.rs`. Judge the outcome after `run_return`: Tauri drops the status passed to
+`AppHandle::exit`, so a process that ends through it always counts as a success **(version)**.
+
 Then tell the owner what still needs trying on a Mac. Name only what the change could affect:
 
 - **Panes:** switch provider, drag-resize, maximise, move between two displays, open Settings over

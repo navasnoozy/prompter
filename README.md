@@ -17,7 +17,7 @@ Prompter is a macOS-first Tauri 2 companion for rewriting selected text with a u
 - Quick Capture (`Shift + Command + P` by default, rebindable from Settings) first reads selected text directly through macOS Accessibility. For controls that do not expose selection text, it snapshots the clipboard, checks the focused control, frontmost process, and pasteboard change count, and attempts restoration only while the observed change count still matches its capture transaction. It never sends the text automatically.
 - A menu-bar item keeps the background app discoverable: open the window, see the current Quick Capture shortcut, or quit from there at any time.
 - Keyboard-first: `Command + Return` places the prompt, `Command + 1` / `Command + 2` switch between ChatGPT and Gemini, and a finished Quick Capture focuses the text box directly.
-- Instructions, theme, and selections persist in a settings file in Application Support instead of depending on purgeable WKWebView storage. Prompter never overwrites saved data that it cannot read; see [If saved settings are damaged](#if-saved-settings-are-damaged).
+- Instructions, appearance, and selections persist in a settings file in Application Support instead of depending on purgeable WKWebView storage. Prompter never overwrites saved data that it cannot read; see [If saved settings are damaged](#if-saved-settings-are-damaged).
 
 ## Requirements
 
@@ -73,11 +73,11 @@ Frontend modules depend in one direction, and ESLint enforces it. `app` may impo
 - `src/features/lifecycle` owns the Zod schemas of the lifecycle messages, the lifecycle store, and window-visibility binding.
 - `src/features/providers` owns provider metadata, the typed Tauri gateway with structured `{version, code, message}` errors, the provider store, the placement request machine (`placement.ts`), and WebView lifecycle.
 - `src/features/quickCapture` owns the Zod schemas of the capture messages, the shortcut recorder, the capture store with durable event draining, and permission actions.
-- `src/features/settings` owns the theme store and settings UI.
+- `src/features/settings` owns the Settings dialog and the choice of appearance.
 - `src/shared` contains UI primitives, the notice store (severity + auto-expiry), the one dialog that can be open (`dialog.ts`), and the fixed-path native settings gateway.
 - `contracts/ipc.json` holds the names, codes, and limits that both sides use and one example of each message. It is not part of the app: the tests of both sides compare themselves with it, so a change on one side alone fails a test.
 - `src-tauri/src/prompt.rs` owns prompt validation and composition; `place_prompt` composes and fills in a single IPC round trip.
-- `src-tauri/src/app_lifecycle` owns the single permanent native window, close-to-background behavior, activation serialization, Dock/second-launch/tray handling, and Launch at Login integration.
+- `src-tauri/src/app_lifecycle` owns the single permanent native window, close-to-background behavior, activation serialization, Dock/second-launch/tray handling, the saved appearance, and Launch at Login integration.
 - `src-tauri/src/provider` is split by concern: `config` (providers + the hosts whose new windows stay in the pane), `geometry` (bounds + derived title-bar offset), `panes` (the state of each pane behind one lock: generation, loading, history, and the placement in progress), `bridge` (`prompter://` response correlation), `commands` (webview commands), `new_chat` (matcher and new-chat-URL validation), `error` (the typed command error contract).
 - `src-tauri/src/provider/navigation.rs` owns the browser-control commands and tells the frontend about changes, as versioned states ordered by generation and revision. They hold capability/loading booleans only—never provider URLs or titles.
 - `src-tauri/src/platform` isolates native window, system-quit, and provider WebView behavior, including typed WKWebView navigation and KVO observation of loading/back/forward state so SPA history, failures, and stopped loads remain authoritative.
@@ -87,6 +87,8 @@ Frontend modules depend in one direction, and ESLint enforces it. `app` may impo
 Quick Capture logs registration state, outcome codes, and timings to the standard Tauri application log directory. Selected text and clipboard contents are never logged.
 
 The configured `main` window is created once and never reconstructed during normal operation. Red-close hides the application, while Dock reopen, Quick Capture, and a second launch all activate the same native window on the user's currently active macOS Desktop/Space. `Command + Q`, Quit in the Dock, Quit in the menu-bar item, and a logout all exit; if a clipboard capture is active, exit waits for the transaction to finish so Prompter never intentionally terminates halfway through restoration. A logout that arrives during a capture is cancelled, Prompter quits when the capture ends, and the logout has to be started again.
+
+Prompter is light or dark like macOS, unless Settings says otherwise. The choice applies to the whole application through Tauri's `set_theme`, so the title bar, the menus, and pages that follow the system change with it. `app_lifecycle/appearance.rs` applies the saved choice before the window is shown. Styles only ask for `prefers-color-scheme`, and every color that differs between the two is a variable in `src/styles/foundation.css`.
 
 Provider websites can change their editor DOM. Update each provider's selector list in `src-tauri/src/provider/config.rs`, then run the adapter tests and manually verify both providers. The same file holds the built-in new-chat selectors, labels, and addresses; the split of responsibility is that Rust enforces the safety boundary (shape, bounds, allowed attribute families, same-origin URLs) while `src/features/providers/newChat.ts` applies the quality filter that decides which pasted signals are durable enough to keep.
 

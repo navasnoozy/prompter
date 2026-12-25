@@ -8,7 +8,6 @@ import { usePromptPlacement } from "../features/providers/usePromptPlacement";
 import { useProviderNavigation } from "../features/providers/useProviderNavigation";
 import { useQuickCapture } from "../features/quickCapture/useQuickCapture";
 import { SettingsDialog } from "../features/settings/SettingsDialog";
-import { useSettingsStore } from "../features/settings/store";
 import { useDialogStore } from "../shared/dialog";
 import { StatusBar } from "../shared/StatusBar";
 import { Sidebar } from "./Sidebar";
@@ -24,11 +23,10 @@ function App() {
   useAppShortcuts();
   const { hostRef } = useEmbeddedProvider();
 
-  const theme = useSettingsStore((state) => state.theme);
   const dialog = useDialogStore((state) => state.dialog);
 
   return (
-    <div className={`app-shell theme-${theme}`}>
+    <div className="app-shell">
       <Sidebar />
 
       <main className="workspace">
