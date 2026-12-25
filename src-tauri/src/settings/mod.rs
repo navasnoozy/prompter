@@ -77,23 +77,36 @@ impl SettingsCoordinator {
     fn lock(&self) -> MutexGuard<'_, SettingsState> {
         self.state.blocking_lock()
     }
+
+    fn finish_saves(&self) {
+        drop(self.lock());
+    }
 }
 
 #[derive(Default)]
 struct SettingsState {
     active_session_id: u64,
     latest_revisions: BTreeMap<String, u64>,
+    /// What the file held when this process last read or wrote it. It is newer
+    /// than the backup if the file is damaged or removed while the app runs.
+    document: Option<Document>,
     /// What had to be repaired, until the frontend has been told.
     recovery: Option<Recovery>,
 }
 
 impl SettingsState {
-    fn read(&mut self, path: &Path) -> Result<Document, SettingsCommandError> {
-        let (document, recovery) = file::read(path)?;
+    fn read(&mut self, path: &Path) -> Result<&Document, SettingsCommandError> {
+        let (document, recovery) = file::read(path, self.document.as_ref())?;
         if recovery.is_some() {
             self.recovery = recovery;
         }
-        Ok(document)
+        Ok(self.document.insert(document))
+    }
+
+    fn write(&mut self, path: &Path, document: Document) -> Result<(), SettingsCommandError> {
+        file::write(path, &document)?;
+        self.document = Some(document);
+        Ok(())
     }
 
     /// Starts a new page session and returns what the page may see.
@@ -104,7 +117,7 @@ impl SettingsState {
         self.active_session_id += 1;
         self.latest_revisions.clear();
 
-        let mut entries = self.read(path)?;
+        let mut entries = self.read(path)?.clone();
         entries.retain(|key, _| is_allowed_key(key));
         Ok(SettingsLoadResponse {
             version: LOAD_CONTRACT_VERSION,
@@ -148,12 +161,25 @@ impl SettingsState {
         }
 
         let saved_keys: Vec<String> = entries.keys().cloned().collect();
-        let mut document = self.read(path)?;
+        let mut document = self.read(path)?.clone();
         document.append(&mut entries);
-        file::write(path, &document)?;
+        self.write(path, document)?;
         self.latest_revisions
             .extend(saved_keys.into_iter().map(|key| (key, revision)));
         Ok(())
+    }
+
+    /// Stores a setting the page never sees, and leaves the others as they are.
+    fn save_backend_string(
+        &mut self,
+        path: &Path,
+        key: &str,
+        value: &str,
+    ) -> Result<(), SettingsCommandError> {
+        debug_assert!(BACKEND_KEYS.contains(&key), "{key} is not a backend key");
+        let mut document = self.read(path)?.clone();
+        document.insert(key.to_owned(), Value::String(value.to_owned()));
+        self.write(path, document)
     }
 }
 
@@ -251,7 +277,7 @@ async fn on_worker_thread<T: Send + 'static>(
 /// Waits for the saves that are in progress or in the queue. The app calls this
 /// when it quits, because the process does not wait for its worker threads.
 pub(crate) fn finish_saves<R: Runtime>(app: &AppHandle<R>) {
-    drop(app.state::<SettingsCoordinator>().lock());
+    app.state::<SettingsCoordinator>().finish_saves();
 }
 
 /// Reads a text setting, or `None` when it was never written or the settings
@@ -259,8 +285,10 @@ pub(crate) fn finish_saves<R: Runtime>(app: &AppHandle<R>) {
 /// settings file never stops the app from starting.
 pub(crate) fn read_string<R: Runtime>(app: &AppHandle<R>, key: &str) -> Option<String> {
     let path = settings_path(app).ok()?;
-    let document = app.state::<SettingsCoordinator>().lock().read(&path).ok()?;
-    document.get(key)?.as_str().map(str::to_owned)
+    let coordinator = app.state::<SettingsCoordinator>();
+    let mut state = coordinator.lock();
+    let value = state.read(&path).ok()?.get(key)?;
+    value.as_str().map(str::to_owned)
 }
 
 /// Writes a backend-owned text setting and leaves every other key as it is.
@@ -269,14 +297,10 @@ pub(crate) fn write_backend_string<R: Runtime>(
     key: &str,
     value: &str,
 ) -> Result<(), SettingsCommandError> {
-    debug_assert!(BACKEND_KEYS.contains(&key), "{key} is not a backend key");
     let path = settings_path(app)?;
-    let coordinator = app.state::<SettingsCoordinator>();
-    // Held from the read to the write, so neither side loses the other's change.
-    let mut state = coordinator.lock();
-    let mut document = state.read(&path)?;
-    document.insert(key.to_owned(), Value::String(value.to_owned()));
-    file::write(&path, &document)
+    app.state::<SettingsCoordinator>()
+        .lock()
+        .save_backend_string(&path, key, value)
 }
 
 fn settings_path<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, SettingsCommandError> {
@@ -294,7 +318,14 @@ fn settings_path<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, SettingsComm
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{
+        fs,
+        future::Future,
+        pin::pin,
+        task::{Context, Waker},
+        thread,
+        time::Duration,
+    };
 
     use serde_json::json;
 
@@ -306,7 +337,8 @@ mod tests {
     }
 
     fn stored(folder: &TestFolder) -> Document {
-        let (document, recovery) = file::read(&folder.settings()).expect("it should be readable");
+        let (document, recovery) =
+            file::read(&folder.settings(), None).expect("it should be readable");
         assert_eq!(recovery, None);
         document
     }
@@ -456,10 +488,80 @@ mod tests {
     }
 
     #[test]
+    fn a_native_setting_leaves_the_others_as_they_are() {
+        let folder = TestFolder::new();
+        let mut before = entries(json!({"presets": ["mine"], "theme": "dark", "new": 1}));
+        file::write(&folder.settings(), &before).unwrap();
+
+        SettingsState::default()
+            .save_backend_string(&folder.settings(), WINDOW_FRAME_KEY, "1180x760@0,0")
+            .unwrap();
+
+        before.insert(WINDOW_FRAME_KEY.into(), "1180x760@0,0".into());
+        assert_eq!(stored(&folder), before);
+    }
+
+    #[test]
+    fn damage_while_the_app_runs_loses_nothing() {
+        let folder = TestFolder::new();
+        let path = folder.settings();
+        let (mut state, session_id) = open_page(&folder);
+        for (presets, revision) in [("older", 1), ("newest", 2)] {
+            let update = entries(json!({"presets": presets}));
+            state.save(&path, update, session_id, revision).unwrap();
+        }
+
+        // The backup has only the older presets now.
+        fs::write(&path, "damaged").unwrap();
+        state
+            .save_backend_string(&path, WINDOW_FRAME_KEY, "1180x760@0,0")
+            .unwrap();
+        fs::remove_file(&path).unwrap();
+        let update = entries(json!({"theme": "dark"}));
+        state.save(&path, update, session_id, 3).unwrap();
+
+        assert_eq!(
+            stored(&folder),
+            entries(json!({
+                "presets": "newest",
+                "theme": "dark",
+                "windowFrame": "1180x760@0,0"
+            }))
+        );
+        let kept = ("settings.damaged-1.json".into(), "damaged".into());
+        assert!(folder.files().contains(&kept));
+    }
+
+    #[test]
+    fn quitting_waits_for_every_save_that_asked_first() {
+        let coordinator = SettingsCoordinator::default();
+        let running = coordinator.lock();
+        let mut queued = pin!(coordinator.state.lock());
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(queued.as_mut().poll(&mut context).is_pending());
+
+        let has_waited = thread::scope(|scope| {
+            let quitting = scope.spawn(|| coordinator.finish_saves());
+            let is_waiting = || {
+                thread::sleep(Duration::from_millis(50));
+                !quitting.is_finished()
+            };
+            let for_the_running_one = is_waiting();
+            drop(running);
+            let for_the_queued_one = is_waiting();
+            // The queued save gets its turn and ends at once.
+            let _ = queued.as_mut().poll(&mut context);
+            [for_the_running_one, for_the_queued_one]
+        });
+
+        assert_eq!(has_waited, [true, true]);
+    }
+
+    #[test]
     fn a_crashed_thread_does_not_lock_the_settings() {
         let coordinator = SettingsCoordinator::default();
 
-        let crashed = std::thread::scope(|scope| {
+        let crashed = thread::scope(|scope| {
             scope
                 .spawn(|| {
                     let _state = coordinator.lock();

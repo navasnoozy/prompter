@@ -51,13 +51,29 @@ enum Content {
     Valid(Document),
 }
 
-/// Reads the settings. If the file is missing or damaged, the backup is used,
-/// and without one an empty document. Damaged files are moved aside.
-pub(super) fn read(path: &Path) -> Result<(Document, Option<Recovery>), SettingsCommandError> {
+/// Reads the settings. A missing or damaged file is replaced by the best that
+/// is left: what the running app knows, then the backup, then an empty
+/// document. Damaged files are moved aside.
+pub(super) fn read(
+    path: &Path,
+    known: Option<&Document>,
+) -> Result<(Document, Option<Recovery>), SettingsCommandError> {
     let primary = match read_content(path)? {
         Content::Valid(document) => return Ok((document, None)),
         content => content,
     };
+    if let Some(document) = known {
+        // Nothing is lost, so there is nothing to tell the user.
+        if primary == Content::Damaged {
+            move_aside(path)?;
+            log::warn!(
+                target: "prompter::settings",
+                "event=settings_recovered restored_from=Memory damaged_files=1"
+            );
+        }
+        return Ok((document.clone(), None));
+    }
+
     let backup_path = backup_path(path);
     // Read before anything is moved, so that a failure here changes nothing.
     let backup = read_content(&backup_path)?;
@@ -262,7 +278,7 @@ mod tests {
 
         write(&folder.settings(), &written).unwrap();
 
-        assert_eq!(read(&folder.settings()).unwrap(), (written, None));
+        assert_eq!(read(&folder.settings(), None).unwrap(), (written, None));
     }
 
     /// Copied from a file the release before this change had written, with
@@ -273,7 +289,7 @@ mod tests {
         let folder = TestFolder::new();
         fs::write(folder.settings(), PREVIOUS_RELEASE).unwrap();
 
-        let (loaded, recovery) = read(&folder.settings()).unwrap();
+        let (loaded, recovery) = read(&folder.settings(), None).unwrap();
 
         assert_eq!(recovery, None);
         assert_eq!(serde_json::to_string(&loaded).unwrap(), PREVIOUS_RELEASE);
@@ -377,7 +393,7 @@ mod tests {
                 fs::write(backup_path(&path), content).unwrap();
             }
 
-            let (loaded, recovery) = read(&path).unwrap();
+            let (loaded, recovery) = read(&path, None).unwrap();
 
             assert_eq!(loaded, document(case.document), "{}", case.name);
             let kept_as: Vec<String> = case.kept.iter().map(|(name, _)| (*name).into()).collect();
@@ -398,7 +414,7 @@ mod tests {
 
             // The next save, and the start after it, find nothing left to repair.
             write(&path, &document(GOOD)).unwrap();
-            assert_eq!(read(&path).unwrap(), (document(GOOD), None));
+            assert_eq!(read(&path, None).unwrap(), (document(GOOD), None));
         }
     }
 
@@ -407,7 +423,7 @@ mod tests {
         let folder = TestFolder::new();
         for content in ["first", "second", "third"] {
             fs::write(folder.settings(), content).unwrap();
-            read(&folder.settings()).unwrap();
+            read(&folder.settings(), None).unwrap();
         }
 
         assert_eq!(
@@ -426,7 +442,7 @@ mod tests {
         let oversized = vec![b' '; MAX_BYTES as usize + 1];
         fs::write(folder.settings(), &oversized).unwrap();
 
-        let (loaded, recovery) = read(&folder.settings()).unwrap();
+        let (loaded, recovery) = read(&folder.settings(), None).unwrap();
 
         assert!(loaded.is_empty());
         assert_eq!(recovery.unwrap().kept_as, ["settings.damaged-1.json"]);
@@ -441,7 +457,7 @@ mod tests {
         fs::create_dir(unreadable_primary.settings()).unwrap();
         fs::write(backup_path(&unreadable_primary.settings()), OLDER).unwrap();
 
-        assert!(read(&unreadable_primary.settings()).is_err());
+        assert!(read(&unreadable_primary.settings(), None).is_err());
         assert!(unreadable_primary.settings().is_dir());
         assert_eq!(
             unreadable_primary.files(),
@@ -452,7 +468,7 @@ mod tests {
         fs::write(unreadable_backup.settings(), "damaged").unwrap();
         fs::create_dir(backup_path(&unreadable_backup.settings())).unwrap();
 
-        assert!(read(&unreadable_backup.settings()).is_err());
+        assert!(read(&unreadable_backup.settings(), None).is_err());
         assert_eq!(
             unreadable_backup.files(),
             [("settings.json".into(), "damaged".into())]
@@ -467,15 +483,33 @@ mod tests {
         write(&path, &document(GOOD)).unwrap();
         fs::write(&path, "not json").unwrap();
 
-        let (mut recovered, _) = read(&path).unwrap();
+        let (mut recovered, _) = read(&path, None).unwrap();
         assert_eq!(recovered, document(OLDER));
         recovered.insert("provider".into(), "gemini".into());
         write(&path, &recovered).unwrap();
 
-        assert_eq!(read(&path).unwrap(), (recovered, None));
+        assert_eq!(read(&path, None).unwrap(), (recovered, None));
         assert_eq!(
             read_content(&backup_path(&path)).unwrap(),
             Content::Valid(document(OLDER))
+        );
+    }
+
+    #[test]
+    fn a_damaged_file_never_becomes_the_backup() {
+        let folder = TestFolder::new();
+        let path = folder.settings();
+        fs::write(backup_path(&path), OLDER).unwrap();
+        fs::write(&path, "damaged after it was read").unwrap();
+
+        write(&path, &document(GOOD)).unwrap();
+
+        assert_eq!(
+            folder.files(),
+            [
+                ("settings.json".into(), GOOD.into()),
+                ("settings.json.bak".into(), OLDER.into())
+            ]
         );
     }
 

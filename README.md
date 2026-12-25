@@ -98,7 +98,8 @@ Provider websites can change their editor DOM. Update each provider's selector l
 
 Settings are in `~/Library/Application Support/app.prompter.desktop/settings.json`, next to `settings.json.bak`, the version before the last change.
 
-- If the file is damaged, Prompter renames it to `settings.damaged-1.json` or the next free number. It continues with the backup, or with the defaults if there is no usable backup, and says so at the bottom of the window.
+- If the file is damaged when Prompter starts, Prompter renames it to `settings.damaged-1.json` or the next free number. It continues with the backup, or with the defaults if there is no usable backup, and says so at the bottom of the window.
+- If the file is damaged while Prompter runs, no settings are lost. Prompter renames the file in the same way, and its next save writes all current settings again.
 - If only some instructions cannot be read, Prompter shows the others. The original list stays in the file, and the next change to an instruction moves it to `unreadablePresets`.
 
 To get something back, quit Prompter first. Then correct the JSON with a text editor and copy the instructions into `presets`, or rename the corrected file to `settings.json`.

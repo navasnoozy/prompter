@@ -1,5 +1,6 @@
 //! Light or dark, for the whole application.
 
+use log::info;
 use tauri::{AppHandle, Runtime, Theme};
 
 use crate::settings;
@@ -10,7 +11,12 @@ use crate::settings;
 /// later, the frontend reaches the same Tauri function through its own command.
 pub(crate) fn apply_chosen<R: Runtime>(app: &AppHandle<R>) {
     let choice = settings::read_string(app, settings::THEME_KEY);
-    app.set_theme(choice.as_deref().and_then(chosen_theme));
+    let theme = choice.as_deref().and_then(chosen_theme);
+    app.set_theme(theme);
+    info!(
+        target: "prompter::lifecycle",
+        "event=appearance_applied theme={theme:?}"
+    );
 }
 
 /// `None` follows macOS, which is also right for a choice that this version
