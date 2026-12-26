@@ -188,9 +188,13 @@ A provider page is a remote website inside the app, so treat everything it sends
 - `scripts/measure-app.sh` reports what the packaged app needs, and CI runs it at every push. GitHub's Macs
   differ from each other by more than most changes do. To judge one, start both versions in turns on the
   same machine.
+- From macOS 14 on, WebKit draws in a process of its own (`com.apple.WebKit.GPU`) if the Mac has four cores or
+  more. `macos-latest` has three, `macos-26-intel` four. Where the page's process draws, slow drawing also
+  delays the provider page, which the report shows. Elsewhere it only delays the frame, so measure when that
+  is on the screen.
 - Give a gradient on an element with a border `background-origin: border-box`. Otherwise WebKit repeats the
-  gradient to fill the border. It then draws it into a picture as large as the element first, and waits
-  until the graphics processor has returned it.
+  gradient to fill the border. It then draws it into a picture as large as the element first, and the frame
+  waits until the graphics processor has returned it.
 - Draw a symbol in `Icon` unless the system font has it, as it has ⌘, ⏎ and the arrows. For ✦, WebKit opened
   36 other fonts, once for each size and weight.
 - `removeUnusedCommands` leaves out every command of Tauri that no capability allows, and without the

@@ -11,7 +11,7 @@
     linear-gradient(175deg, #2c2348 0%, #1d1930 62%, #171523 100%);
   /* Without this the gradients end at the border and WebKit repeats them to
      fill it. For that it paints each one into a picture as large as the
-     sidebar, and drawing waits until the graphics processor has returned it. */
+     sidebar, and the frame waits until the graphics processor has returned it. */
   background-origin: border-box;
   border-right: 1px solid rgba(255,255,255,0.07);
 }

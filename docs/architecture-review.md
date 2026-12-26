@@ -285,22 +285,31 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
 
 ### 13. Prompter takes only what it uses (optional)
 
-- **Problem.** Nothing was broken. But the app took 20.5 MB on the disk, and once the interface had its
-  settings, GitHub's Macs needed another second or more until the provider page opened.
+- **Problem.** Nothing was broken. But the app took 20.5 MB on the disk. And on GitHub's Apple-silicon Macs,
+  the interface was on the screen only 1.2 seconds after it had its settings.
 - **Choice: a smaller app.** The release is optimised for size, over all packages at once, and a separate
   file keeps the names of its functions [22]. Tauri leaves out its own commands that no capability allows,
   and the code that grants permissions while the app runs, which Prompter never does. Zod's small variant
   checks the same rules with less code.
 - **Choice: less to draw.** The sidebar's gradients reach under its border. They used to end there, and
-  WebKit repeated them to fill it. For that it drew each one into a picture as large as the sidebar, and
-  waited until the graphics processor had returned it [23]. The symbols of ChatGPT and Gemini are drawings
-  now. The interface's font does not have the two characters they were, and WebKit opened up to 36 others
-  to find them.
+  WebKit repeated them to fill it. For that it drew each one into a picture as large as the sidebar, and the
+  frame waited until the graphics processor had returned it [23]. The symbols of ChatGPT and Gemini are
+  drawings now. The interface's font does not have the two characters they were, and WebKit opened up to 36
+  others to find them.
 - **Why.** The app takes 7.1 MB instead of 20.5, and its disk image 3.5 MB instead of 7.2. Both versions
-  were started in turns on three of GitHub's Macs, 72 times each. The provider page opens after 2.2 seconds
-  instead of 3.2, and 0.4 seconds after the settings are there instead of 1.3. In 70 of the 72 pairs, the
-  new version was the faster one. Memory stayed the same: about 70 MB for Prompter and 220 MB for ChatGPT's
-  page. So did the time that Quick Capture takes.
+  were started in turns on GitHub's Macs, at least 32 times each. Once the settings are there, it takes:
+
+  | | Until the interface is on the screen | Until the provider page opens |
+  |---|---|---|
+  | Apple silicon, drawing in a process of its own | 0.3 s instead of 1.2 | 0.4 s, as before |
+  | Apple silicon, drawing in the page's process | 0.3 s instead of 1.2 | 0.4 s instead of 1.3 |
+  | Intel, drawing in a process of its own | 0.04 s less | 0.04 s less |
+
+  WebKit draws in a process of its own from macOS 14 on, if the Mac has four cores or more [25]. GitHub's
+  Apple-silicon Macs have three, so the first row was measured with that setting switched on for the trial.
+  All of these Macs are virtual machines. How much a real one gains has not been measured. A start also takes
+  0.1 to 0.2 seconds less processor time. Memory stayed the same: less than 100 MB for Prompter, and about
+  200 MB for ChatGPT's page. So did the time that Quick Capture takes.
 - **Trade-offs.** A release build takes about a minute longer, and the file with the names must be kept
   with each release. Three details look different, by a pixel or two. The right edge of the sidebar has no
   violet glow near the top any more, which came from the repeated gradient. The two symbols sit in the
@@ -396,3 +405,8 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
 24. WebKit 7624.5.1.11.3,
     [`WKProcessPool.h`](https://github.com/WebKit/WebKit/blob/WebKit-7624.5.1.11.3/Source/WebKit/UIProcess/API/Cocoa/WKProcessPool.h):
     deprecated since macOS 12.
+25. WebKit 7624.5.1.11.3,
+    [`WebPreferencesDefaultValues.cpp`](https://github.com/WebKit/WebKit/blob/WebKit-7624.5.1.11.3/Source/WebKit/Shared/WebPreferencesDefaultValues.cpp)
+    (`defaultUseGPUProcessForDOMRenderingEnabled`) and
+    [`PlatformEnableCocoa.h`](https://github.com/WebKit/WebKit/blob/WebKit-7624.5.1.11.3/Source/WTF/wtf/PlatformEnableCocoa.h):
+    WebKit draws in a process of its own from macOS 14 on, if the Mac has four cores or more.
