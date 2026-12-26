@@ -235,10 +235,10 @@ jobs:
            pub(crate) use provider_pane::prepare_provider_pane;
           diff --git a/src-tauri/tests/hidden_app.rs b/src-tauri/tests/hidden_app.rs
           new file mode 100644
-          index 0000000..820abe9
+          index 0000000..0c912ec
           --- /dev/null
           +++ b/src-tauri/tests/hidden_app.rs
-          @@ -0,0 +1,169 @@
+          @@ -0,0 +1,172 @@
           +//! Hides a real Tauri application and shows it again.
           +//!
           +//! WebKit blinks the text cursor of a page as long as the page's window is the
@@ -354,7 +354,10 @@ jobs:
           +        hide(app)?;
           +        wait_for(page, AT_REST, "macOS hid the application", || Ok(()))?;
           +        app.show()?;
-          +        wait_for(page, IN_USE, "macOS showed it again", || Ok(()))?;
+          +        // macOS need not make an application active that shows itself, so this
+          +        // asks for it like Prompter. Tauri does that only for a window that is
+          +        // on the screen, so the window has to come back by itself.
+          +        wait_for(page, IN_USE, "macOS showed it again", || window.set_focus())?;
           +    }
           +    Ok(())
           +}
@@ -654,10 +657,10 @@ jobs:
            pub(crate) use provider_pane::prepare_provider_pane;
           diff --git a/src-tauri/tests/hidden_app.rs b/src-tauri/tests/hidden_app.rs
           new file mode 100644
-          index 0000000..820abe9
+          index 0000000..0c912ec
           --- /dev/null
           +++ b/src-tauri/tests/hidden_app.rs
-          @@ -0,0 +1,169 @@
+          @@ -0,0 +1,172 @@
           +//! Hides a real Tauri application and shows it again.
           +//!
           +//! WebKit blinks the text cursor of a page as long as the page's window is the
@@ -773,7 +776,10 @@ jobs:
           +        hide(app)?;
           +        wait_for(page, AT_REST, "macOS hid the application", || Ok(()))?;
           +        app.show()?;
-          +        wait_for(page, IN_USE, "macOS showed it again", || Ok(()))?;
+          +        // macOS need not make an application active that shows itself, so this
+          +        // asks for it like Prompter. Tauri does that only for a window that is
+          +        // on the screen, so the window has to come back by itself.
+          +        wait_for(page, IN_USE, "macOS showed it again", || window.set_focus())?;
           +    }
           +    Ok(())
           +}
