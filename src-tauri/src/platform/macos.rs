@@ -1,9 +1,8 @@
-use std::ptr::NonNull;
-
-use objc2::MainThreadMarker;
-use objc2_app_kit::{NSWindow, NSWindowCollectionBehavior, NSWorkspace};
+use objc2_app_kit::{NSWindowCollectionBehavior, NSWorkspace};
 use objc2_foundation::{NSString, NSURL};
 use tauri::{Runtime, Window};
+
+use super::main_window::native_window;
 
 /// Makes the permanent main window follow the user to their active macOS Space.
 ///
@@ -12,19 +11,7 @@ use tauri::{Runtime, Window};
 pub(crate) fn configure_main_window_active_space<R: Runtime>(
     window: &Window<R>,
 ) -> Result<(), String> {
-    let _main_thread = MainThreadMarker::new()
-        .ok_or_else(|| "active Space policy must be configured on the main thread".to_string())?;
-    let native_window = NonNull::new(
-        window
-            .ns_window()
-            .map_err(|error| format!("could not access the native window: {error}"))?,
-    )
-    .ok_or_else(|| "Tauri returned a null native window".to_string())?;
-
-    // SAFETY: Tauri returned the NSWindow pointer for this live Window. Setup
-    // calls this adapter on AppKit's main thread before lifecycle activation is
-    // enabled, and the reference does not escape this function.
-    let native_window = unsafe { native_window.cast::<NSWindow>().as_ref() };
+    let native_window = native_window(window)?;
     let behavior = behavior_for_active_space(native_window.collectionBehavior());
     native_window.setCollectionBehavior(behavior);
     Ok(())

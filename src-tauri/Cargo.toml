@@ -29,13 +29,14 @@ tauri = { version = "~2.11.0", default-features = false, features = ["compressio
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 log = "0.4"
+block2 = "0.6"
 tauri-plugin-log = "2"
 core-graphics = "0.25"
 core-foundation = "0.10"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSApplication", "NSPasteboard", "NSPasteboardItem", "NSResponder", "NSRunningApplication", "NSView", "NSWindow", "NSWorkspace", "objc2-quartz-core"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["CGEvent", "CGEventSource", "CGEventTypes"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSGeometry", "NSData", "NSDictionary", "NSKeyValueObserving", "NSObject", "NSString", "NSURL"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["block2", "NSArray", "NSGeometry", "NSData", "NSDictionary", "NSKeyValueObserving", "NSNotification", "NSObject", "NSOperation", "NSString", "NSURL"] }
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CALayer", "objc2-core-foundation"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "objc2-app-kit", "WKNavigation", "WKPreferences", "WKWebView", "WKWebViewConfiguration"] }
 tauri-plugin-global-shortcut = "2"
@@ -68,6 +69,10 @@ undocumented_unsafe_blocks = "warn"
 # AppKit needs the main thread, so these tests run their own `main`.
 [[test]]
 name = "appearance"
+harness = false
+
+[[test]]
+name = "hidden_app"
 harness = false
 
 [[test]]

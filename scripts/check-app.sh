@@ -248,8 +248,8 @@ prompter_is_in_front() {
   [[ "$(tell "System Events" 'get unix id of first process whose frontmost is true')" == "$pid" ]]
 }
 
-# Closing the window hides the whole app. macOS still describes the window then,
-# with everything in it.
+# Closing the window hides the whole app, so this asks for the app and not for
+# its window.
 prompter_visibility_is() {
   [[ "$(tell "System Events" "get visible of $prompter")" == "$1" ]]
 }

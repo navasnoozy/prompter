@@ -195,7 +195,7 @@ pub(crate) fn install_autostart_plugin<R: Runtime>(app: &AppHandle<R>) -> bool {
 
 pub(crate) fn initialize<R: Runtime>(app: &AppHandle<R>, autostart_available: bool) {
     let background_launch = is_background_launch(std::env::args());
-    configure_active_space_policy(app);
+    configure_main_window(app);
     window_geometry::restore(app);
     let coordinator = app.state::<AppLifecycleCoordinator>();
     let pending_activation = {
@@ -224,20 +224,23 @@ pub(crate) fn initialize<R: Runtime>(app: &AppHandle<R>, autostart_available: bo
     }
 }
 
-fn configure_active_space_policy<R: Runtime>(app: &AppHandle<R>) {
+fn configure_main_window<R: Runtime>(app: &AppHandle<R>) {
     let result = app
         .get_window(MAIN_WINDOW_LABEL)
         .ok_or_else(|| "main window not found".to_string())
-        .and_then(|window| platform::configure_main_window_active_space(&window));
+        .and_then(|window| {
+            platform::configure_main_window_active_space(&window)?;
+            platform::rest_while_hidden(&window)
+        });
 
     match result {
         Ok(()) => info!(
             target: "prompter::lifecycle",
-            "event=active_space_policy outcome=configured"
+            "event=main_window_policy outcome=configured"
         ),
         Err(error) => warn!(
             target: "prompter::lifecycle",
-            "event=active_space_policy outcome=failure reason={error} fallback=system_default"
+            "event=main_window_policy outcome=failure reason={error} fallback=system_default"
         ),
     }
 }

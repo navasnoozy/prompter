@@ -413,8 +413,41 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
 - **Trade-offs.** Closing the window no longer ends a placement. Afterwards the prompt is in the provider's
   text box, or a message says why not. And a page that could not open is no longer asked for when the window
   is opened again, only after a new layout, a dialog or a switch of the provider, or with the next prompt.
-- **Risks.** It relies on WebKit to rest a page whose window is hidden. CI reports at every push what
-  Prompter needs with its window closed.
+- **Risks.** WebKit has to rest a page whose window is hidden. For the page's text cursor, that took one more
+  change (decision 17). CI reports at every push what Prompter needs with its window closed. The fault of
+  decision 17 does not show there, because CI's Mac has only three cores [25, 33], but a test finds it.
+- **Migration.** None.
+
+### 17. While the app is hidden, its window is off the screen too (necessary)
+
+- **Problem.** After the window was closed, a text cursor could go on blinking in it where nobody saw it. That
+  cost about 5 % of one core for about eight minutes, until WebKit put the page to sleep. Closing the window
+  hides the app, and a page in a hidden app does not have the keyboard. But WebKit looks for that at a bad
+  moment [33]. When macOS has just hidden the app, AppKit names the hidden window as the key window, the one
+  that gets the keys, until the app is inactive some hundredths of a second later. Nothing tells WebKit about
+  the end of that. *Reproduced:* in all of 48 closings on macOS 15.8 and 26.7, AppKit named the hidden window,
+  and in 22 of them the page went on. This was so before. But until decision 16, closing the window hid the
+  provider's page too, and took the keyboard from it.
+- **Choice.** Once macOS has hidden the app, Prompter takes the window off the screen. When macOS shows the app
+  again, Prompter puts the window back.
+- **Why.** AppKit does not name a window that is off the screen, so WebKit gets the right answer whenever it
+  asks. macOS announces both moments, for every way to close and to return. On GitHub's Intel and Apple-silicon
+  Macs, a page of Prompter went on in 107 of 285 closings before and in none of 373 now, and Prompter needs
+  about 0.5 % of one core with its window closed. On Apple silicon, WebKit was told to draw in a process of
+  its own, as for decision 13. In 337 returns with ⌘Tab, the Dock, a second start, a click or a command to
+  the app, the keyboard and the text cursor were where they had been. In the other 36, the trial had not made
+  Prompter the active app, and the version before did the same. The window comes back all at once and to its
+  place among the others. If it comes later than before, that could not be told from the spread.
+- **Alternatives.** They were tried in the same way. Putting the window back at once makes macOS show the whole
+  app again. Making the app inactive first does not help. Taking the keyboard from the page does, but a rich
+  editor then forgets where its text cursor was. Sending WebKit the message of AppKit that it misses helps as
+  well, but that message is AppKit's to send.
+- **Trade-offs.** Other programs do not see the window while the app is hidden, and before they did.
+- **Risks.** The window depends on a message of macOS to come back. It came each time: when a display was
+  unplugged meanwhile, on another desktop, with an open question, and, tried on macOS 15 only, behind an app
+  in full screen and with an open file dialog. If the app is hidden while the window is still being
+  minimised, the window comes back to the screen and not to the Dock. macOS before 15 was not tried. A test
+  hides a real app, and looks for a key window at the last moment before the app is inactive.
 - **Migration.** None.
 
 ### Considered and left alone
@@ -453,6 +486,9 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
   A layer of its own for the text box or for the counter made no difference that could be told from the
   spread. Nor did hiding everything else in the window, or measuring a prompt only when it is near the size
   limit.
+- **A quicker first ⌘H.** On GitHub's Intel Macs with macOS 15, the first one after a start takes three
+  seconds, in TextEdit as well. macOS fills the Services menu for it and asks the Shortcuts service, which
+  does not answer there. Without that menu it would be quick, but people expect it in every Mac app.
 - **A text cursor that does not blink.** While nobody touches Prompter, WebKit's blinking cursor is all that
   takes processor time: 5 to 11 % of one core on GitHub's Intel Macs, 4 to 6 on one with Apple silicon, and
   less than 0.3 while no cursor is shown. WebKit draws every step of its fading again [29]. Most of the time
@@ -568,3 +604,10 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
 32. Apple,
     [`applicationShouldHandleReopen(_:hasVisibleWindows:)`](https://developer.apple.com/documentation/appkit/nsapplicationdelegate/applicationshouldhandlereopen(_:hasvisiblewindows:)):
     macOS sends this when someone opens a running app again in the Finder or uses the Dock.
+33. WebKit 7624.5.1.11.3,
+    [`WebPageProxyCocoa.mm`](https://github.com/WebKit/WebKit/blob/WebKit-7624.5.1.11.3/Source/WebKit/UIProcess/Cocoa/WebPageProxyCocoa.mm)
+    (`scheduleActivityStateUpdate`), `PageClientImplMac.mm` (`isViewWindowActive`) and
+    [`RemoteLayerTreeDrawingArea.mm`](https://github.com/WebKit/WebKit/blob/WebKit-7624.5.1.11.3/Source/WebKit/WebProcess/WebPage/RemoteLayerTree/RemoteLayerTreeDrawingArea.mm):
+    after a window has changed, WebKit waits for the end of the drawing in progress. Then it asks the window
+    and AppKit which one is the key window. If it draws in a process of its own [25], it goes on drawing a
+    page that nobody sees.

@@ -458,13 +458,15 @@ is safe.
 
 1. **Objective:** after a start, the saved provider can be used as early as possible. After a quiet start at
    login it opens with the window, on any screen.
-2. **Solves:** the owner asked for speed, see decision 14. The measurements and the reviews brought two
-   faults to light, see decisions 15 and 16.
+2. **Solves:** the owner asked for speed, see decision 14. The measurements and the reviews brought three
+   faults to light, see decisions 15 to 17.
 3. **Read first:** `src-tauri/src/provider/{commands,geometry,placement}.rs`,
    `src/features/providers/useEmbeddedProvider.ts`, `src-tauri/src/lib.rs`.
-4. **New files:** `src-tauri/src/provider/{preload,webview}.rs`.
+4. **New files:** `src-tauri/src/provider/{preload,webview}.rs`,
+   `src-tauri/src/platform/{hidden_app,main_window}.rs`, `src-tauri/tests/hidden_app.rs`.
 5. **Change or remove:** `provider/{commands,config,error,geometry,mod,navigation,panes,placement}.rs`,
-   `lib.rs`, `settings/mod.rs`, `app_lifecycle/mod.rs`, `src/app/bootstrap.ts`, `useEmbeddedProvider.ts`,
+   `platform/{macos,mod}.rs`, `lib.rs`, `settings/mod.rs`, `app_lifecycle/mod.rs`,
+   `src-tauri/Cargo.{toml,lock}`, `src/app/bootstrap.ts`, `useEmbeddedProvider.ts`,
    `providers/{gateway,model,store}.ts`, `lifecycle/{gateway,model,store,useAppLifecycle}.ts`,
    `contracts/ipc.json`, `scripts/{check-app,measure-app}.sh`, `.github/workflows/ci.yml`, `README.md`,
    `RELEASING.md`, the project skill.
@@ -481,13 +483,15 @@ is safe.
 10. **Tests:** where a waiting pane is, which provider is the saved one, and that a pane keeps its distances
     in a window of another size. That the interface leaves the pane alone until the window has been shown,
     never leaves out a layout, has at most one request for the pane on its way, and gives the newest state
-    the last word. On a Mac, that WebKit does not treat a page beside the window as hidden. The start-up
-    check tries a quiet start as well, and tells which side opened the page. It also checks that the page
-    follows a new layout, makes way for a dialog and for the other provider, and comes back with the window.
+    the last word. On a Mac, that WebKit does not treat a page beside the window as hidden, and that a page
+    rests while macOS hides the app and goes on where the user was. The start-up check tries a quiet start as
+    well, and tells which side opened the page. It also checks that the page follows a new layout, makes way
+    for a dialog and for the other provider, and comes back with the window.
 11. **Check with:** Frontend, Rust, CI.
 12. **Done when:** Prompter can be used earlier on every kind of Mac that was tried: the interface is there
     and the page takes text. After a quiet start the page opens every time, also if the window does not fit
-    the screen. And it is there however the user comes back to a closed window.
+    the screen. And it is there however the user comes back to a closed window, which costs next to nothing
+    until then.
 13. **Risk and recovery:** nothing that is stored changes. Without the call in `lib.rs`, the page loads as
     it did before.
 
@@ -612,11 +616,15 @@ while the window was dragged, that no test noticed when the page did not move to
 interface did not notice when a prompt had opened the page, and that a dialog could end up behind the page
 if it opened just when the page was shown. The third time, it found the same for a dialog that opens just
 when a prompt is placed, that no check noticed when the native side stopped hiding a page, and that three
-texts named an option of the check that was gone. The last time, it found that the page stayed away when a
+texts named an option of the check that was gone. After that, it found that the page stayed away when a
 closed window came back with ⌘Tab. This was so before the slice, but until then, placing a prompt had
 brought the page back. The cause was removed (decision 16). It also found that the check on a Mac could end
 without a word, would have missed a page that comes back over a dialog later, and could have taken a closed
-window for one that was back. All of this is corrected.
+window for one that was back. All of this is corrected. Last, it read the change for hidden apps
+(decision 17). It found no fault in it, but named uses that nobody had tried, such as a display that goes
+away while the window is closed, or an open question. They were tried on two Macs, and only one of them
+differs from before: a window that was still being minimised when the app was hidden. It also found closings
+that had been counted although the window had stayed open.
 
 **Quick Capture on a Mac.** On macOS 26.7.3 in CI, in two runs, the packaged app read the selected text in
 TextEdit within 26 ms, copied a file name from the Finder within 96 ms, and captured from its own window
@@ -630,11 +638,15 @@ there. The clipboard stayed as it was, also after the app that hung went on, and
 Nobody has used the app by hand on a Mac since this work began. CI proves on a Mac that the packaged app
 starts and captures text from other apps, and that the provider's page follows the layout, makes way for a
 dialog and for the other provider, and is back after the window was closed. It also proves that a real app
-follows the chosen appearance, passes the keyboard on, lets a page open windows only after a click, and
-quits properly. The rest needs a person:
+follows the chosen appearance, passes the keyboard on, rests while it is hidden, lets a page open windows
+only after a click, and quits properly. The rest needs a person:
 
 - **Panes:** drag an edge of the window, maximise it, move it to another display. Close it with the red
   button and come back with ⌘Tab.
+- **Processor time:** click into ChatGPT's text box, then close or minimise the window, and look at Prompter
+  in Activity Monitor. After a few seconds, it should need next to nothing. On GitHub's Intel Macs with
+  macOS 26, macOS sometimes did not tell the app that its window was minimised, and the page went on drawing
+  its text cursor. After ten minutes the pages have been put to sleep. Open the window again and type.
 - **Signing in:** both providers, also with Google. Links that open a new window still work after a click.
 - **Placing a prompt:** in both providers. Switch the provider, open Settings, press Stop or close the
   window while it runs.
