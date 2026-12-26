@@ -4,7 +4,7 @@ This plan carries out the decisions in [architecture-review.md](architecture-rev
 has read neither the code nor the review can start here. IDs such as D3 or W1 point to the findings
 in the review, where the evidence, the affected files and the severity are listed.
 
-All ten slices are done. The [progress table](#progress) says how each was checked. After it come the
+All eleven slices are done. The [progress table](#progress) says how each was checked. After it come the
 [findings of independent reviewers](#independent-review), [what to try on a Mac](#to-try-on-a-mac) and
 [what is left open](#left-open).
 
@@ -429,6 +429,28 @@ is safe.
     `expect(gateway.show)`, and its authors advise to turn it off there.
 13. **Risk and recovery:** build tools only. Restoring `package.json` and the lock file undoes it.
 
+### 11. Smaller and quicker
+
+1. **Objective:** Prompter takes no more disk space and time than its features need, and CI reports what it
+   takes.
+2. **Solves:** no finding. The owner asked for it, see decision 13.
+3. **Read first:** `src-tauri/Cargo.toml`, `src/features/instructions/instructions.css`,
+   `scripts/check-app.sh`.
+4. **New files:** `scripts/measure-app.sh`, `src/features/providers/PromptDock.test.tsx`.
+5. **Change or remove:** `src-tauri/{Cargo.toml,Cargo.lock,tauri.conf.json}`, the frontend's Zod schemas,
+   `instructions.css`, `Icon.tsx`, the provider symbols, `eslint.config.js`, `ci.yml`, `RELEASING.md`.
+6. **Do:** measure the app on a Mac first, and record one start to see what takes the time. Change only what
+   the recording points at. Compare each change with the version before it, in turns on the same Mac, and
+   take out what shows no gain.
+7. **Needs:** slice 10.
+8. **Contracts:** none change.
+9. **macOS:** nothing that a user would notice, except a faster start.
+10. **Tests:** the existing ones, and one for the names of the provider buttons. The old and the new schemas
+    agree on 500,000 generated messages. Pictures of the interface before and after.
+11. **Check with:** Frontend, Rust, CI.
+12. **Done when:** everything works as before, and each change shows its gain on a Mac.
+13. **Risk and recovery:** build settings, styles and drawings. Nothing that is stored changes.
+
 ## Data safety
 
 **What is stored.** `~/Library/Application Support/app.prompter.desktop/settings.json` and its backup
@@ -465,6 +487,7 @@ put back by hand. `README.md` says how.
 | Fill script | Runs the real script against a page in jsdom |
 | AppKit and WebKit | Real apps on macOS CI: quitting, appearance, keyboard focus, new windows, start-up of the packaged app |
 | Quick Capture | The packaged app captures from TextEdit, the Finder and itself on macOS CI |
+| Size, start and memory | The packaged app is measured on macOS CI. Only the size has a limit, because the rest depends on the machine |
 | Provider websites | By hand. They change without notice, and automated logins are not acceptable |
 
 A test exists for behaviour that would hurt the user if it broke. There is no target for the number of
@@ -493,6 +516,7 @@ run the checks before changing anything.
 | 8 | Done | macOS CI passed, including the start of the packaged app. 278 frontend tests. 15 of the new ones fail on the old code, at least one for each fault, and the placement tests that existed pass unchanged. In Chromium, a real double click on Delete deletes nothing, and the question takes the place of the buttons without moving the dialog. |
 | 9 | Done | macOS CI passed (141 Rust tests). A real application there passed its appearance on to a visible page and to one that was hidden meanwhile, and on Linux the same test fails without the call. In all 17 states of the interface, the colours of every element were compared with the version before, in light and in dark. Measured against the pixels behind it, no text is below 4.5:1, except in disabled controls and in the ChatGPT and Gemini symbols. |
 | 10 | Done | 292 frontend tests. Eight planted mistakes, such as a forgotten promise, a function that is too new, or a misspelled test option, are each found by the compiler or ESLint, and a correct line as a control is accepted. Built without shortening, the app differs from the one before only in the functions that were changed on purpose. ESLint still judges the 36 trial imports correctly. Limiting the functions showed that the app could never open on macOS 10.15, which led to decision 12. macOS CI passed (141 Rust tests). |
+| 11 | Done | 320 frontend tests. The app takes 7.1 MB instead of 20.5 MB, and on the same Macs the provider page opens after 2.2 seconds instead of 3.2. The old and the new schemas agree on 500,000 generated messages. Two changes that showed no gain on a Mac were taken out again: asking for the state of the window before the settings are there, and a sidebar without a layer of its own. macOS CI passed (154 Rust tests), and it now reports the size, the time to start and the memory at every push. |
 
 Before the first change, at `d523ca6`: 173 frontend tests, ESLint, build, version check, `cargo fmt` and
 Clippy for macOS passed on Linux. The Rust tests, `cargo audit` and the universal build passed on macOS CI.
@@ -526,6 +550,12 @@ light later, when CI captured text on a Mac for the first time, and in a look at
 | Prompter never released ⌘ after it had pressed ⌘C. macOS went on to take ⌘ for held, and the next capture ended with "keys held" if its shortcut was simulated, as some mouse buttons do. | Before | It presses and releases ⌘ and C, as `CGEvent.h` asks (source 19 in the review). |
 | Only the package called `tauri` was pinned. A plain `cargo update` would have moved the packages with the code for several webviews to 2.12. | Before | The version check covers them too, and Cargo respects the project's Rust version (decision 11). |
 
+**Slice 11.** One more reviewer read its changes against `60f0b41`. In a very low window, the sidebar could
+scroll out of view, because the slice had taken away its `position: sticky`. The measuring script counted
+WebKit processes of other apps, and closed the window of another app if that was in front. One fault was
+there before: after a quiet start at login, the provider page stayed closed if the user opened the window
+before the interface had its first answer. All of this is fixed.
+
 **Quick Capture on a Mac.** On macOS 26.7.3 in CI, in two runs, the packaged app read the selected text in
 TextEdit within 26 ms, copied a file name from the Finder within 96 ms, and captured from its own window
 within 102 ms. In the second run, Prompter's window was closed before the capture from the Finder, and it came
@@ -552,7 +582,7 @@ needs a person:
 - **Dialogs:** click the shortcut recorder, then somewhere else, and type. Press Escape while composing
   Japanese or Chinese text in the instruction editor.
 - **Appearance:** System, Light and Dark, with the provider pages set to follow the system.
-- **Launch at Login:** turn it on, log out and in again.
+- **Launch at Login:** turn it on, log out and in again. Open the window at once, and the provider page appears.
 - **macOS 15, from 15.4 on:** does macOS ask before Prompter reads the clipboard (R4)? macOS 26.7 does not.
 - **macOS 11:** does the app open, and do ChatGPT and Gemini work there (R5)?
 - **Certificate:** `npm run macos:cert` on a Mac that does not have the certificate yet.

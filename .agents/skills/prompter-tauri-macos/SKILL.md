@@ -183,6 +183,20 @@ A provider page is a remote website inside the app, so treat everything it sends
 - Do not add `tauri-plugin-window-state`. It saves positions that are wrong when displays have
   different scales; `app_lifecycle/window_geometry.rs` explains why and replaces it.
 
+## Speed, memory and size
+
+- `scripts/measure-app.sh` reports what the packaged app needs, and CI runs it at every push. GitHub's Macs
+  differ from each other by more than most changes do. To judge one, start both versions in turns on the
+  same machine.
+- Give a gradient on an element with a border `background-origin: border-box`. Otherwise WebKit repeats the
+  gradient to fill the border. It then draws it into a picture as large as the element first, and waits
+  until the graphics processor has returned it.
+- Draw a symbol in `Icon` unless the system font has it, as it has ⌘, ⏎ and the arrows. For ✦, WebKit opened
+  36 other fonts, once for each size and weight.
+- `removeUnusedCommands` leaves out every command of Tauri that no capability allows, and without the
+  `dynamic-acl` feature none can be allowed while the app runs. `tauri build` does this, `cargo test` does not.
+- The released app has no names of functions. `RELEASING.md` says how to read its crash reports.
+
 ## Making it testable
 
 Native calls cannot run in tests, so keep them thin. Put the decision in a plain function, as in

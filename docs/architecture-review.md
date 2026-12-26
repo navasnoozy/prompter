@@ -283,6 +283,31 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
 - **Risks.** ChatGPT and Gemini may need a newer macOS. Only a try on such a Mac can tell.
 - **Migration.** None.
 
+### 13. Prompter takes only what it uses (optional)
+
+- **Problem.** Nothing was broken. But the app took 20.5 MB on the disk, and once the interface had its
+  settings, GitHub's Macs needed another second or more until the provider page opened.
+- **Choice: a smaller app.** The release is optimised for size, over all packages at once, and a separate
+  file keeps the names of its functions [22]. Tauri leaves out its own commands that no capability allows,
+  and the code that grants permissions while the app runs, which Prompter never does. Zod's small variant
+  checks the same rules with less code.
+- **Choice: less to draw.** The sidebar's gradients reach under its border. They used to end there, and
+  WebKit repeated them to fill it. For that it drew each one into a picture as large as the sidebar, and
+  waited until the graphics processor had returned it [23]. The symbols of ChatGPT and Gemini are drawings
+  now. The interface's font does not have the two characters they were, and WebKit opened up to 36 others
+  to find them.
+- **Why.** The app takes 7.1 MB instead of 20.5, and its disk image 3.5 MB instead of 7.2. Both versions
+  were started in turns on three of GitHub's Macs, 72 times each. The provider page opens after 2.2 seconds
+  instead of 3.2, and 0.4 seconds after the settings are there instead of 1.3. In 70 of the 72 pairs, the
+  new version was the faster one. Memory stayed the same: about 70 MB for Prompter and 220 MB for ChatGPT's
+  page. So did the time that Quick Capture takes.
+- **Trade-offs.** A release build takes about a minute longer, and the file with the names must be kept
+  with each release. Three details look different, by a pixel or two. The right edge of the sidebar has no
+  violet glow near the top any more, which came from the repeated gradient. The two symbols sit in the
+  middle of their badges, and the star of the opening screen is level with its text.
+- **Risks.** None known.
+- **Migration.** None.
+
 ### Considered and left alone
 
 - **Context or a reducer instead of Zustand.** The stores are used outside React as well, by the
@@ -292,6 +317,18 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
 - **`NSPasteboard` notifications instead of polling.** AppKit offers none for changes by other apps.
 - **Reading the clipboard's text in Rust plugins.** The plugins save one text value. Prompter restores
   every format of every item.
+- **Closing a provider page that is hidden for long.** It would free 200 to 380 MB, and lose unsent text,
+  temporary chats and answers that are still being written. When memory gets short, macOS compresses such
+  a page by itself: in a test it kept 183 of 200 MB that way, and ended none.
+- **One WebKit process pool for all pages.** Each page brings its own, which lists the fonts of the system
+  once more, in 30 to 130 ms. Apple's interface for sharing a pool is deprecated [24], and separate pools
+  keep the provider pages further away from Prompter's own.
+- **Preact instead of React.** It would make the app 0.1 MB smaller, and it lacks `useEffectEvent`, which
+  the dialogs use.
+- **`panic = "abort"`.** It belongs to Tauri's advice for a small app [22], but one crashed thread would
+  then end Prompter.
+- **No number formats at the start.** The first one costs WebKit about 30 ms on GitHub's Macs. Without it,
+  a Mac in Arabic or Persian would show other digits below 1,000 than above.
 
 ## Sources
 
@@ -351,3 +388,11 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
     on its machines, the program that runs the jobs has the Accessibility permission.
 21. Rust, [Announcing Rust 1.84.0](https://blog.rust-lang.org/2025/01/09/Rust-1.84.0/): with
     `resolver = "3"`, Cargo prefers versions that fit the `rust-version` of the project.
+22. Tauri 2, [App Size](https://v2.tauri.app/concept/size/): the settings of the release profile and
+    `removeUnusedCommands`.
+23. WebKit 7624.5.1.11.3, the version in macOS 26.7,
+    [`GradientImage.cpp`](https://github.com/WebKit/WebKit/blob/WebKit-7624.5.1.11.3/Source/WebCore/platform/graphics/GradientImage.cpp)
+    (`drawPattern`): a repeated gradient goes through a picture of its full size.
+24. WebKit 7624.5.1.11.3,
+    [`WKProcessPool.h`](https://github.com/WebKit/WebKit/blob/WebKit-7624.5.1.11.3/Source/WebKit/UIProcess/API/Cocoa/WKProcessPool.h):
+    deprecated since macOS 12.
