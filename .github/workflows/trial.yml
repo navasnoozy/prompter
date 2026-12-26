@@ -236,10 +236,10 @@ jobs:
            pub(crate) use provider_pane::prepare_provider_pane;
           diff --git a/src-tauri/tests/hidden_app.rs b/src-tauri/tests/hidden_app.rs
           new file mode 100644
-          index 0000000..e67b17c
+          index 0000000..a195f82
           --- /dev/null
           +++ b/src-tauri/tests/hidden_app.rs
-          @@ -0,0 +1,222 @@
+          @@ -0,0 +1,227 @@
           +//! Hides a real Tauri application and shows it again.
           +//!
           +//! WebKit blinks the text cursor of a page as long as the page's window is the
@@ -403,25 +403,30 @@ jobs:
           +/// Hides the application. WebKit looks for the key window as soon as the main
           +/// thread is free again, so there must be none by then.
           +fn hide(app: &AppHandle) -> Outcome<()> {
-          +    let (sender, answer) = mpsc::channel();
-          +    let handle = app.clone();
-          +    app.run_on_main_thread(move || {
-          +        let hidden = handle.hide();
-          +        let main_thread = MainThreadMarker::new().expect("Tauri runs this on the main thread");
-          +        let app = NSApplication::sharedApplication(main_thread);
-          +        eprintln!(
-          +            "TRACE after hide: hidden={} key={} active={}",
-          +            app.isHidden(),
-          +            app.keyWindow().is_some(),
-          +            app.isActive()
-          +        );
-          +        let _ = sender.send(hidden.map(|()| (app.isHidden(), app.keyWindow().is_some())));
-          +    })?;
-          +    match answer.recv_timeout(TIME_LIMIT)?? {
-          +        (false, _) => Err("macOS did not hide the application".into()),
-          +        (true, true) => Err("the hidden application still has a key window".into()),
-          +        (true, false) => Ok(()),
+          +    let deadline = Instant::now() + TIME_LIMIT;
+          +    while Instant::now() < deadline {
+          +        let (sender, answer) = mpsc::channel();
+          +        let handle = app.clone();
+          +        app.run_on_main_thread(move || {
+          +            let hidden = handle.hide();
+          +            let main_thread = MainThreadMarker::new().expect("Tauri runs this on the main thread");
+          +            let app = NSApplication::sharedApplication(main_thread);
+          +            eprintln!(
+          +                "TRACE after hide: hidden={} key={} active={}",
+          +                app.isHidden(),
+          +                app.keyWindow().is_some(),
+          +                app.isActive()
+          +            );
+          +            let _ = sender.send(hidden.map(|()| (app.isHidden(), app.keyWindow().is_some())));
+          +        })?;
+          +        match answer.recv_timeout(TIME_LIMIT)?? {
+          +            // An application that is not active yet is hidden a moment later.
+          +            (false, _) => thread::sleep(POLL_INTERVAL),
+          +            (true, true) => return Err("the hidden application still has a key window".into()),
+          +            (true, false) => return Ok(()),
+          +        }
           +    }
+          +    Err("macOS did not hide the application".into())
           +}
           +
           +/// Waits until the page is in a state and stays in it.
