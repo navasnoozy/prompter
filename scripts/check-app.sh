@@ -109,14 +109,22 @@ wait_until() {
   shift
   until "$@"; do
     check_running "before this was true: $what"
-    ((SECONDS < deadline)) ||
-      fail "This never became true: $what. AppleScript: $(cat "$script_error") In front: $(in_front). Clipboard: $(pbpaste)"
+    ((SECONDS < deadline)) || fail "This never became true: $what. $(situation)"
     sleep 0.5
   done
 }
 
+situation() {
+  echo "AppleScript: $(cat "$script_error") In front: $(in_front). Clipboard: $(pbpaste). Keys held: $(held_keys)"
+}
+
 in_front() {
   tell "System Events" 'get name of first process whose frontmost is true'
+}
+
+# The modifier keys that macOS takes for pressed, as one number.
+held_keys() {
+  osascript -l JavaScript -e 'ObjC.import("AppKit"); $.NSEvent.modifierFlags & 0x1e0000' 2>&1
 }
 
 bring_to_front() {
@@ -146,8 +154,9 @@ finder_selects_the_file() {
   [[ "$(tell Finder 'get name of item 1 of (get selection)')" == "note.txt" ]]
 }
 
-clipboard_is_untouched() {
+nothing_is_left_behind() {
   [[ "$(pbpaste)" == "$COPIED" ]] || fail "The capture left this on the clipboard: $(pbpaste)"
+  [[ "$(held_keys)" == 0 ]] || fail "The capture left keys pressed: $(held_keys)"
 }
 
 # Presses ⌥⌘J, the shortcut in the settings above.
@@ -157,8 +166,9 @@ expect_capture() {
   press 'key code 38 using {option down, command down}' ||
     fail "The shortcut could not be pressed: $(cat "$script_error")"
   wait_until "capture $captures has ended" grep -qF "$entry" "$output"
-  [[ "$(grep -F "$entry" "$output")" == *"$1"* ]] || fail "Capture $captures should have ended with $1."
-  clipboard_is_untouched
+  [[ "$(grep -F "$entry" "$output")" == *"$1"* ]] ||
+    fail "Capture $captures should have ended with $1. $(situation)"
+  nothing_is_left_behind
 }
 
 prompter_is_in_front() {
@@ -191,8 +201,19 @@ wait_until "the text in TextEdit is selected" select_everything
 expect_capture "outcome=success"
 expect_text "$SELECTED"
 
+# Without a selection, Prompter presses ⌘C and waits in vain.
 wait_until "nothing in TextEdit is selected" select_nothing
 expect_capture "code=CopyTimedOut"
+
+# The Finder publishes no selected text, so this one has to be copied.
+open -R "$home/note.txt"
+wait_until "the Finder has selected the file" finder_selects_the_file
+expect_capture "outcome=success"
+expect_text "note.txt"
+
+# Prompter is in front now, with the text in its own text box selected.
+expect_capture "outcome=success"
+expect_text "note.txt"
 
 # An app that hangs would carry out a ⌘C later, when nobody restores the
 # clipboard any more.
@@ -202,13 +223,7 @@ kill -STOP "$textedit"
 expect_capture "code=AppNotResponding"
 kill -CONT "$textedit"
 sleep "$SECONDS_TO_SETTLE"
-clipboard_is_untouched
-
-# The Finder publishes no selected text, so this one has to be copied.
-open -R "$home/note.txt"
-wait_until "the Finder has selected the file" finder_selects_the_file
-expect_capture "outcome=success"
-expect_text "note.txt"
+nothing_is_left_behind
 
 grep -o "event=capture_completed.*" "$output"
-echo "Quick Capture worked with TextEdit and the Finder and left the clipboard alone."
+echo "Quick Capture worked with TextEdit, the Finder and Prompter itself, and left nothing behind."

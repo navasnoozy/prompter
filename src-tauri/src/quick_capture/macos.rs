@@ -207,18 +207,34 @@ impl CaptureBackend for MacCaptureBackend {
         Ok(())
     }
 
+    /// Presses ⌘C the way `CGEvent.h` asks for. ⌘ is pressed and released like
+    /// any other key, because macOS takes a modifier for held until an event
+    /// comes without it. The source is not the one for hardware, which
+    /// `wait_for_shortcut_release` asks what the user holds.
     fn copy_current_selection(&self) -> Result<(), BackendFailure> {
-        let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
+        let source = CGEventSource::new(CGEventSourceStateID::CombinedSessionState)
             .map_err(|_| BackendFailure::CopyFailed)?;
-        let key_down = CGEvent::new_keyboard_event(source.clone(), KeyCode::ANSI_C, true)
-            .map_err(|_| BackendFailure::CopyFailed)?;
-        let key_up = CGEvent::new_keyboard_event(source, KeyCode::ANSI_C, false)
-            .map_err(|_| BackendFailure::CopyFailed)?;
+        let command = CGEventFlags::CGEventFlagCommand;
+        // All events are made before the first is posted, so that a failure
+        // cannot leave ⌘ pressed.
+        let events = [
+            (KeyCode::COMMAND, true, command),
+            (KeyCode::ANSI_C, true, command),
+            (KeyCode::ANSI_C, false, command),
+            (KeyCode::COMMAND, false, CGEventFlags::CGEventFlagNull),
+        ]
+        .into_iter()
+        .map(|(key, is_pressed, modifiers)| {
+            let event = CGEvent::new_keyboard_event(source.clone(), key, is_pressed)?;
+            event.set_flags(modifiers);
+            Ok(event)
+        })
+        .collect::<Result<Vec<CGEvent>, ()>>()
+        .map_err(|()| BackendFailure::CopyFailed)?;
 
-        key_down.set_flags(CGEventFlags::CGEventFlagCommand);
-        key_up.set_flags(CGEventFlags::CGEventFlagCommand);
-        key_down.post(CGEventTapLocation::HID);
-        key_up.post(CGEventTapLocation::HID);
+        for event in events {
+            event.post(CGEventTapLocation::HID);
+        }
         Ok(())
     }
 
