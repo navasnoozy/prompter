@@ -62,7 +62,7 @@ check_running() {
   fi
 }
 
-signature="$(codesign --display --verbose "$APP" 2>&1)"
+signature="$(codesign --display --verbose "$APP" 2>&1 || true)"
 if ! [[ "$signature" =~ flags=[^[:space:]]*runtime ]]; then
   fail "The app is not signed with the hardened runtime: $signature"
 fi
