@@ -236,10 +236,10 @@ jobs:
            pub(crate) use provider_pane::prepare_provider_pane;
           diff --git a/src-tauri/tests/hidden_app.rs b/src-tauri/tests/hidden_app.rs
           new file mode 100644
-          index 0000000..9195e67
+          index 0000000..e67b17c
           --- /dev/null
           +++ b/src-tauri/tests/hidden_app.rs
-          @@ -0,0 +1,218 @@
+          @@ -0,0 +1,222 @@
           +//! Hides a real Tauri application and shows it again.
           +//!
           +//! WebKit blinks the text cursor of a page as long as the page's window is the
@@ -451,12 +451,16 @@ jobs:
           +    Err(format!("after {after}, the page has \"{current}\" instead of \"{wanted}\"").into())
           +}
           +
+          +/// What the page says about itself. While it is still loading, that is nothing.
           +fn state(page: &Webview) -> Outcome<String> {
           +    let (sender, answer) = mpsc::channel();
           +    page.eval_with_callback(STATE, move |state| {
           +        let _ = sender.send(state);
           +    })?;
-          +    Ok(serde_json::from_str(&answer.recv_timeout(TIME_LIMIT)?)?)
+          +    match answer.recv_timeout(TIME_LIMIT) {
+          +        Ok(state) => Ok(serde_json::from_str(&state)?),
+          +        Err(_) => Ok(String::new()),
+          +    }
           +}
           END_OF_PATCH
           git diff --stat
