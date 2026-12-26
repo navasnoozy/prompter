@@ -525,11 +525,12 @@ same fault.
 | If the settings file was damaged while Prompter ran, and Prompter then crashed before it saved again, the next start used the older backup without a word. | A review fix | The damaged file stays until a save replaces it, so the next start finds it and says so. |
 | Prompter never released ⌘ after it had pressed ⌘C. macOS went on to take ⌘ for held, and the next capture ended with "keys held" if its shortcut was simulated, as some mouse buttons do. | Before | It presses and releases ⌘ and C, as `CGEvent.h` asks (source 19 in the review). |
 
-**Quick Capture on a Mac.** On macOS 26.7.3 in CI, the packaged app read the selected text in TextEdit in
-6 ms, copied a file name from the Finder in 96 ms, and captured from its own window in 57 ms. With nothing
-selected it ended after the time limit for the copy, and with an app that hung after the three seconds. The
-captured texts arrived in Prompter's text box, and the keyboard went there. The clipboard stayed as it was,
-also after the app that hung went on, and no key counted as held.
+**Quick Capture on a Mac.** On macOS 26.7.3 in CI, in two runs, the packaged app read the selected text in
+TextEdit within 26 ms, copied a file name from the Finder within 96 ms, and captured from its own window
+within 102 ms. In the second run, Prompter's window was closed before the capture from the Finder, and it came
+back with the text. With nothing selected the capture ended after the time limit for the copy, and with an app
+that hung after the three seconds. The captured texts arrived in Prompter's text box, and the keyboard went
+there. The clipboard stayed as it was, also after the app that hung went on, and no key counted as held.
 
 ## To try on a Mac
 
