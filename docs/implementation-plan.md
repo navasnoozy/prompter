@@ -4,7 +4,7 @@ This plan carries out the decisions in [architecture-review.md](architecture-rev
 has read neither the code nor the review can start here. IDs such as D3 or W1 point to the findings
 in the review, where the evidence, the affected files and the severity are listed.
 
-All eleven slices are done. The [progress table](#progress) says how each was checked. After it come the
+All twelve slices are done. The [progress table](#progress) says how each was checked. After it come the
 [findings of independent reviewers](#independent-review), [what to try on a Mac](#to-try-on-a-mac) and
 [what is left open](#left-open).
 
@@ -36,7 +36,8 @@ any app and brings it into Prompter's text box.
 - One permanent window named `main` holds the interface, which is itself a webview. Each provider is a
   second webview placed on top of it, in the same window. It is a native view, so it covers any HTML
   below it. Dialogs can only be seen when the pane is hidden.
-- The frontend measures where the pane belongs and tells Rust, which stores the distance to each edge.
+- The frontend tells Rust how far the pane's place is from each edge of its page. Rust keeps these distances
+  and works out the place from the window.
 - Provider pages have no access to native commands. The script that fills in the prompt answers by
   navigating to a `prompter://` address, which Rust intercepts and checks.
 - Closing the window hides the app. The global shortcut keeps working.
@@ -52,7 +53,7 @@ sequenceDiagram
     UI->>Rust: place_prompt(request ID, text, instruction)
     Rust->>Rust: compose, check the host, build the script
     Rust->>Panes: register the request (refused while loading)
-    Rust->>Page: show, focus, run the script
+    Rust->>Page: focus, run the script
     Rust-->>UI: accepted
     Page->>Page: check the host again, fill the editor
     Page->>Rust: prompter://filled with the request ID
@@ -72,7 +73,7 @@ an example of the arguments of each command and of each payload.
 | `prompter://provider-navigation-state` | Rust | Loading, back and forward state of a pane |
 | `prompter://prompt-filled`, `prompter://provider-error` | Rust, after the page answered | Result of a placement |
 | `prompter://quick-capture-ready` | Rust | A capture result waits to be fetched |
-| `prompter://main-window-visibility` | Rust | The window was shown or closed |
+| `prompter://main-window-shown` | Rust | The window was shown |
 | `prompter://app-shortcut` | Rust | A menu shortcut was pressed |
 
 ### Who owns which state
@@ -187,8 +188,10 @@ flowchart LR
 commands, provider pages may not, every value from the page or the frontend is checked again in Rust,
 and the app holds no entitlement.
 
-**Lifetime of a pane.** Created on demand, hidden when another provider or a dialog is in front, kept
-until the app quits. Closing keeps its order: retire the generation, remove the observer, close.
+**Lifetime of a pane.** If a start shows the window, the pane of the saved provider is created at once, and
+waits out of sight until the interface has a place for it. Every other pane is created when it is first
+needed. Panes are hidden when another provider or a dialog is in front, and kept until the app quits.
+Closing one keeps its order: retire the generation, remove the observer, close.
 
 ## How to check a slice
 
@@ -334,7 +337,7 @@ is safe.
    time limit, and print the log. Added after the review: with `--hands-on`, the script goes on and
    captures text from other apps, as a person would.
 7. **Needs:** slices 1 (pane log line) and 5.
-8. **Contracts:** the script depends on seven log lines. A comment at each says so.
+8. **Contracts:** the script depends on some log lines. A comment at each says so.
 9. **macOS:** CI machines have a logged-in desktop, as `tests/system_quit.rs` already relies on.
 10. **Tests:** the step itself.
 11. **Check with:** CI.
@@ -451,6 +454,43 @@ is safe.
 12. **Done when:** everything works as before, and each change shows its gain on a Mac.
 13. **Risk and recovery:** build settings, styles and drawings. Nothing that is stored changes.
 
+### 12. A page that opens sooner, and every time
+
+1. **Objective:** after a start, the saved provider can be used as early as possible. After a quiet start at
+   login it opens with the window, on any screen.
+2. **Solves:** the owner asked for speed, see decision 14. The measurements and the reviews brought two
+   faults to light, see decisions 15 and 16.
+3. **Read first:** `src-tauri/src/provider/{commands,geometry,placement}.rs`,
+   `src/features/providers/useEmbeddedProvider.ts`, `src-tauri/src/lib.rs`.
+4. **New files:** `src-tauri/src/provider/{preload,webview}.rs`.
+5. **Change or remove:** `provider/{commands,config,error,geometry,mod,navigation,panes,placement}.rs`,
+   `lib.rs`, `settings/mod.rs`, `app_lifecycle/mod.rs`, `src/app/bootstrap.ts`, `useEmbeddedProvider.ts`,
+   `providers/{gateway,model,store}.ts`, `lifecycle/{gateway,model,store,useAppLifecycle}.ts`,
+   `contracts/ipc.json`, `scripts/{check-app,measure-app}.sh`, `.github/workflows/ci.yml`, `README.md`,
+   `RELEASING.md`, the project skill.
+6. **Do:** measure where the time of a start goes, what a key press costs, and what Prompter does while
+   nobody uses it. Try each idea on its own against the version before it, in turns on the same Mac, and
+   take out what shows no gain. Move the creation of a pane out of the command, so that the start can use it
+   too. Let the interface report distances instead of a place, through one command.
+7. **Needs:** slices 2 and 11.
+8. **Contracts:** `contracts/ipc.json` gets the default provider, which both sides now need. The layout is
+   four distances instead of a place, and `show_provider_webview` no longer carries one. The lifecycle
+   messages move to version 2: they say whether the window has been shown, and no longer that it was closed.
+9. **macOS:** the page is there sooner. After a quiet start at login, it still loads only when the window is
+   opened.
+10. **Tests:** where a waiting pane is, which provider is the saved one, and that a pane keeps its distances
+    in a window of another size. That the interface leaves the pane alone until the window has been shown,
+    never leaves out a layout, has at most one request for the pane on its way, and gives the newest state
+    the last word. On a Mac, that WebKit does not treat a page beside the window as hidden. The start-up
+    check tries a quiet start as well, and tells which side opened the page. It also checks that the page
+    follows a new layout, makes way for a dialog and for the other provider, and comes back with the window.
+11. **Check with:** Frontend, Rust, CI.
+12. **Done when:** Prompter can be used earlier on every kind of Mac that was tried: the interface is there
+    and the page takes text. After a quiet start the page opens every time, also if the window does not fit
+    the screen. And it is there however the user comes back to a closed window.
+13. **Risk and recovery:** nothing that is stored changes. Without the call in `lib.rs`, the page loads as
+    it did before.
+
 ## Data safety
 
 **What is stored.** `~/Library/Application Support/app.prompter.desktop/settings.json` and its backup
@@ -517,6 +557,7 @@ run the checks before changing anything.
 | 9 | Done | macOS CI passed (141 Rust tests). A real application there passed its appearance on to a visible page and to one that was hidden meanwhile, and on Linux the same test fails without the call. In all 17 states of the interface, the colours of every element were compared with the version before, in light and in dark. Measured against the pixels behind it, no text is below 4.5:1, except in disabled controls and in the ChatGPT and Gemini symbols. |
 | 10 | Done | 292 frontend tests. Eight planted mistakes, such as a forgotten promise, a function that is too new, or a misspelled test option, are each found by the compiler or ESLint, and a correct line as a control is accepted. Built without shortening, the app differs from the one before only in the functions that were changed on purpose. ESLint still judges the 36 trial imports correctly. Limiting the functions showed that the app could never open on macOS 10.15, which led to decision 12. macOS CI passed (141 Rust tests). |
 | 11 | Done | 320 frontend tests. The app takes 7.1 MB instead of 20.5 MB. On GitHub's Apple-silicon Macs, the interface is on the screen 0.3 seconds after its settings instead of 1.2, whichever way WebKit draws. The old and the new schemas agree on 500,000 generated messages. Two changes that showed no gain on a Mac were taken out again: asking for the state of the window before the settings are there, and a sidebar without a layer of its own. macOS CI passed (154 Rust tests), and it now reports the size, the time to start and the memory at every push. On GitHub's Intel Macs, tried once, the app opens ChatGPT on macOS 15 and 26. The Rust tests pass on macOS 26, and Quick Capture works on macOS 15. On 26 it could not be tried, because TextEdit opened no window there. |
+| 12 | In progress | 340 frontend tests. ChatGPT's text box can be used after 2.2 seconds instead of 2.7 on GitHub's Apple-silicon Macs, and after 1.9 instead of 2.1 on its Intel Macs, in 416 pairs of starts. The page opened in all 305 quiet starts. The check on a Mac finds the fault of decision 16, and three planted mistakes that no test notices: a page that does not follow the layout, one that stays over a dialog, and two pages at once. Ideas that showed no gain were taken out again, such as cheaper typing. |
 
 Before the first change, at `d523ca6`: 173 frontend tests, ESLint, build, version check, `cargo fmt` and
 Clippy for macOS passed on Linux. The Rust tests, `cargo audit` and the universal build passed on macOS CI.
@@ -556,6 +597,27 @@ WebKit processes of other apps, and closed the window of another app if that was
 there before: after a quiet start at login, the provider page stayed closed if the user opened the window
 before the interface had its first answer. All of this is fixed.
 
+**Slice 12.** Two more reviewers read its changes, which begin after `cf1f48d`. The first one found that the
+start-up check would have passed without the early start, and could have opened a second Prompter with the
+user's own settings, had the first one ended. One fault was there before: when the first place of the pane
+was refused, nothing asked again, and the page stayed away. Asking again did not always help, so the cause
+was removed (decision 15). The second one checked the finished code, the measurements and these documents,
+and found three rare faults. An older layout could arrive after a newer one, and the pane kept to it. A
+layout that changed while the interface asked for the pane again was not reported. And the message that the
+pane could not open stayed if a dialog, a closed window or another provider came in between. Some sentences
+and numbers in the documents were not exact, and are corrected.
+
+It then looked at each new version. The second time, it found that requests for a refused page piled up
+while the window was dragged, that no test noticed when the page did not move to a new layout, that the
+interface did not notice when a prompt had opened the page, and that a dialog could end up behind the page
+if it opened just when the page was shown. The third time, it found the same for a dialog that opens just
+when a prompt is placed, that no check noticed when the native side stopped hiding a page, and that three
+texts named an option of the check that was gone. The last time, it found that the page stayed away when a
+closed window came back with ⌘Tab. This was so before the slice, but until then, placing a prompt had
+brought the page back. The cause was removed (decision 16). It also found that the check on a Mac could end
+without a word, would have missed a page that comes back over a dialog later, and could have taken a closed
+window for one that was back. All of this is corrected.
+
 **Quick Capture on a Mac.** On macOS 26.7.3 in CI, in two runs, the packaged app read the selected text in
 TextEdit within 26 ms, copied a file name from the Finder within 96 ms, and captured from its own window
 within 102 ms. In the second run, Prompter's window was closed before the capture from the Finder, and it came
@@ -566,14 +628,16 @@ there. The clipboard stayed as it was, also after the app that hung went on, and
 ## To try on a Mac
 
 Nobody has used the app by hand on a Mac since this work began. CI proves on a Mac that the packaged app
-starts, opens a provider pane and captures text from other apps, and that a real app follows the chosen
-appearance, passes the keyboard on, lets a page open windows only after a click, and quits properly. The rest
-needs a person:
+starts and captures text from other apps, and that the provider's page follows the layout, makes way for a
+dialog and for the other provider, and is back after the window was closed. It also proves that a real app
+follows the chosen appearance, passes the keyboard on, lets a page open windows only after a click, and
+quits properly. The rest needs a person:
 
-- **Panes:** switch the provider, drag an edge of the window, maximise it, move it to another display, open
-  Settings over the pane, close and reopen the window.
+- **Panes:** drag an edge of the window, maximise it, move it to another display. Close it with the red
+  button and come back with ⌘Tab.
 - **Signing in:** both providers, also with Google. Links that open a new window still work after a click.
-- **Placing a prompt:** in both providers. Switch the provider, open Settings or press Stop while it runs.
+- **Placing a prompt:** in both providers. Switch the provider, open Settings, press Stop or close the
+  window while it runs.
 - **Keyboard:** place a prompt, then capture a text in another app and type. The letters belong in Prompter's
   text box. Type in ChatGPT, press ⌘2 and go on typing.
 - **Quick Capture:** a browser, more than 500 characters in VS Code, rich text or an image on the clipboard,

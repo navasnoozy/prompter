@@ -207,7 +207,7 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
 
 ### 8. An empty Accessibility answer means "unknown" (necessary: D1, D2; R1)
 
-- **Problem.** "Nothing selected" and "this editor hides long selections" look the same.
+- **Problem.** "Nothing selected" [13] and "this editor hides long selections" [12] look the same.
 - **Alternatives.** Compare the length of the selected range: VS Code empties that too. A list of
   known editors: it would never be complete.
 - **Choice.** An empty answer continues with the guarded copy, like a missing one. An answer that is
@@ -238,16 +238,21 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
 ### 10. CI starts the packaged app and captures text with it (optional: R3)
 
 - **Choice.** CI signs the app ad hoc, which turns on the hardened runtime, and starts it with saved
-  settings of its own. Then it waits until the log shows that these were applied, that the interface has
-  loaded them, and that a provider pane was created. After that, it selects text in other apps, presses the
-  shortcut and reads what arrives in Prompter's text box. GitHub's machines allow this [20].
+  settings of its own: first quietly, as at login, where no provider page may load before the window is
+  opened, and then as usual. Each time it waits until the log shows that the interface has loaded the
+  settings and that the saved provider is in its place, and the second time also that the native side has
+  applied them. After that, it uses the app as a person would. It closes a message, so that the interface
+  leaves more room for the page, opens and closes a dialog, switches to the other provider, and closes the
+  window and comes back. Each time it asks macOS whether exactly one page is shown, in the room left for it,
+  and none while the dialog is open. It also selects text in other apps, presses the shortcut and reads what
+  arrives in Prompter's text box. GitHub's machines allow this [20].
 - **Alternatives.** A WebDriver suite: Tauri has no driver for WKWebView on macOS. A manual checklist:
   it exists in `RELEASING.md`, and stays.
 - **Why.** One check covers permissions, entitlements, start-up order and pane creation, on a real Mac,
   at every push. It cannot judge the content policy: Tauri always allows the app's own scripts, and uses
   another channel when the policy blocks native commands. Nothing else runs the native half of Quick
   Capture, and the first try found a fault that no review had seen: ⌘ stayed pressed after a copy [19].
-- **Trade-offs.** Less than a minute of CI time, and a dependency on the wording of seven log lines.
+- **Trade-offs.** About a minute of CI time, and a dependency on the wording of the log lines it reads.
 
 ### 11. Toolchain policy (optional)
 
@@ -317,6 +322,101 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
 - **Risks.** None known.
 - **Migration.** None.
 
+### 14. The provider's page loads while the interface starts (optional)
+
+- **Problem.** Nothing was broken. But the provider's page is what a start waits for, and it began to load
+  last: the window came first, then the interface, and only then the page, 1.3 to 2.2 seconds after the
+  start on GitHub's Macs.
+- **Choice.** The native side opens the page of the saved provider as soon as the window is shown. The pane
+  waits 20,000 points left of the window, in the size it will most likely get, until the interface has a
+  place for it. After a quiet start at login no page loads until the window is opened, as before. If the
+  early start fails, the interface opens the page, also as before. And the interface leaves the pane alone
+  until it hears that the window has been shown. Before, it hid it.
+- **Why.** Neither needs the other, so they can load at the same time. Both versions were started in turns
+  on the same Macs, at least 67 times each. With ChatGPT, it takes from the start:
+
+  | | Until Prompter opens the page | Until the page shows something | Until its text box can be used | Until the interface is on the screen |
+  |---|---|---|---|---|
+  | Apple silicon, drawing in a process of its own | 0.7 s instead of 2.2 | 2.3 s instead of 2.8 | 2.3 s instead of 2.9 | 2.2 s, as before |
+  | Apple silicon, drawing in the page's process | 0.6 s instead of 2.0 | 2.1 s instead of 2.6 | 2.0 s instead of 2.5 | 2.0 s, as before |
+  | Intel, drawing in a process of its own | 0.8 s instead of 1.3 | 1.9 s instead of 2.1 | 1.9 s instead of 2.1 | 1.5 s, which is 0.1 later |
+
+  Gemini was tried less often. Its text box could be used 0.5 seconds sooner on Apple silicon, in 28 pairs
+  of starts, and 0.2 seconds sooner on Intel, in 46. Memory stayed the same. So did the processor time of a
+  start, very nearly: 0.3 seconds less on Apple silicon, and 0.1 seconds more on Intel, of about 6 each.
+  Both are at the edge of the spread. Each page had been opened once before, so its files were in the
+  cache as in everyday use, but nobody was signed in. As in decision 13, all of these Macs are virtual
+  machines.
+- **Alternatives.** Three other moments were tried, on some of these Macs. When the interface has its
+  settings: the text box could be used 0.2 seconds later than with the choice, and the interface appeared
+  0.1 seconds sooner on Intel, while no difference could be told from the spread on Apple silicon. Before
+  the interface may load, and when its page arrives: neither was faster. A pane that is hidden meanwhile:
+  its timers and its drawing would wait, but it would take the processor from the interface all the same,
+  because WebKit gives a load that the app starts the priority of the foreground [26]. A pane in its place
+  from the start: it would cover the message when the interface cannot start.
+- **Trade-offs.** The interface now shares the processor with the page. On Intel it is on the screen 0.1
+  seconds later than before. On Apple silicon, no difference can be told from the spread. But Prompter is of
+  use only when both are there, and that is sooner on all of them. Four numbers in `provider/geometry.rs`
+  say where the pane will most likely be. If the layout changes, the page only has to be laid out once more.
+- **Risks.** It relies on WebKit not asking where in its window a view is [27]. A test on macOS checks this
+  at every push. If it changed, the page would load as slowly as a hidden one until the interface shows it.
+- **Migration.** None.
+
+### 15. The interface reports distances, through one command (necessary)
+
+- **Problem.** The interface measured the pane's place in its own page, and the native side compared it with
+  the window a moment later. If the window had become smaller in between, the place did not fit. It was
+  refused, and the provider's page did not open. This happened after a quiet start at login, if the window
+  was too large for the screen when it was opened: on a small screen while no size was saved yet, or when a
+  larger display was gone. macOS makes such a window smaller at the moment it is shown. On GitHub's Intel
+  Macs, with a window of the default size and a simulated screen of 1024 × 768 points, the page stayed away
+  in 5 of 8 starts. Besides, two commands carried the layout. One runs at once on the main thread, the other
+  in a task. So an older layout could arrive after a newer one, and the pane kept to it.
+- **Choice.** The interface reports how far the pane's place is from the four edges of its page, all from
+  one layout. Only the command that runs at once carries them. The native side keeps the distances, and
+  works out the pane's frame from the window as it is at that moment. It does the same for a pane that is
+  still being created. A refresh on the main thread follows every change, because nothing can come between
+  measuring and placing there. The interface asks for the pane once each time it is to be shown, and again
+  only after a refusal or before it places a prompt. Showing and hiding a pane has to wait while one is
+  being created, so it runs in a task, and such calls can overtake each other. The interface therefore
+  repeats the call until nothing has changed during it. That leaves the last word to the newest state.
+  Placing a prompt only gives the pane the keyboard. It no longer shows it, because that call could come
+  last as well.
+- **Why.** The style sheets fix these distances, so they are the same before and after the window changes
+  its size, and no report is refused any more for that reason. With them, the page opened in all 305 quiet
+  starts that were tried, 280 on these Macs and 25 on one whose screen really is that small. And the last
+  layout arrives last, because calls reach the native side in the order the page made them. This was tried
+  on macOS 15.8 and 26.7.
+- **Alternatives.** Asking again after a refusal was tried first. The page still stayed away in 12 of 105
+  starts, because the new layout had come before the refusal, and nothing asked after that. Sending one
+  report at a time was tried as well. It guarded against reports that overtake each other on their way,
+  which does not happen.
+- **Trade-offs.** None known.
+- **Risks.** None known.
+- **Migration.** None. The distances are never stored.
+
+### 16. The provider's page stays in the window when it closes (necessary)
+
+- **Problem.** Closing the window hides the app, and the interface hid the provider's page as well. It
+  showed the page again when the native side said that the window was open. But macOS sends the message for
+  that only after a click in the Dock or in the Finder [32]. After ⌘Tab, the room for the page stayed empty.
+  *Reproduced* with a simulated ⌘Tab on macOS 15.8, and on 26.7 by bringing Prompter to the front without
+  the Dock.
+- **Choice.** The page stays as it is. The native side only says that the window has been shown, because
+  after a quiet start at login the interface waits for that. This never has to be taken back, so no message
+  about it can be missed or come too late.
+- **Why.** WebKit treats a page as hidden when its window is, whether or not its view is hidden too [27].
+  The page is back together with the window, however the user returns.
+- **Alternatives.** Showing the page when the window gets the keyboard, or when macOS says that a hidden app
+  can be seen again. Either would bring the page back a moment after the window, and keep a state that can
+  be wrong.
+- **Trade-offs.** Closing the window no longer ends a placement. Afterwards the prompt is in the provider's
+  text box, or a message says why not. And a page that could not open is no longer asked for when the window
+  is opened again, only after a new layout, a dialog or a switch of the provider, or with the next prompt.
+- **Risks.** It relies on WebKit to rest a page whose window is hidden. CI reports at every push what
+  Prompter needs with its window closed.
+- **Migration.** None.
+
 ### Considered and left alone
 
 - **Context or a reducer instead of Zustand.** The stores are used outside React as well, by the
@@ -330,14 +430,45 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
   temporary chats and answers that are still being written. When memory gets short, macOS compresses such
   a page by itself: in a test it kept 183 of 200 MB that way, and ended none.
 - **One WebKit process pool for all pages.** Each page brings its own, which lists the fonts of the system
-  once more, in 30 to 130 ms. Apple's interface for sharing a pool is deprecated [24], and separate pools
-  keep the provider pages further away from Prompter's own.
+  once more. Tried on three Macs in 96 pairs of starts, sharing one saved neither time nor processor time
+  that could be told from the spread. Apple's interface for it is deprecated [24].
 - **Preact instead of React.** It would make the app 0.1 MB smaller, and it lacks `useEffectEvent`, which
   the dialogs use.
 - **`panic = "abort"`.** It belongs to Tauri's advice for a small app [22], but one crashed thread would
   then end Prompter.
-- **No number formats at the start.** The first one costs WebKit about 30 ms on GitHub's Macs. Without it,
-  a Mac in Arabic or Persian would show other digits below 1,000 than above.
+- **No number formats at the start.** The first one costs WebKit about 30 ms on GitHub's Macs. In 30 pairs
+  of starts without it, a gain of that size could not be told from the spread.
+- **Opening both providers at the start.** The second page would be there at once, but it takes 200 to 380
+  MB, also for those who never use it.
+- **The interface only when the window is opened.** After a quiet start at login, Prompter waits with 68 MB
+  on GitHub's Intel Macs, 49 of them in WebKit's processes. These would not be there, but the first opening
+  and the first Quick Capture would have to wait until the interface has started.
+- **No codes from Mail and Messages in text fields.** macOS 26 offers them in every app, and starts a helper
+  for it that takes 7 to 11 MB, and 0.2 to 0.5 seconds of processor time at a start. An app can restrict
+  them to fields that ask for a code [28]. WebKit does not say which fields of a page do, so the codes would
+  disappear where they help: in the sign-in pages.
+- **Cheaper typing.** On GitHub's Intel Macs, a key press in a text of 2,000 characters takes 32 to 35 ms of
+  processor time, and Prompter's own code 2 to 3 of them. The rest is WebKit's and AppKit's, and half of it
+  is drawing. In a text of 200,000 characters it takes 85 to 107 ms, about 40 % of them in Prompter's code.
+  A layer of its own for the text box or for the counter made no difference that could be told from the
+  spread. Nor did hiding everything else in the window, or measuring a prompt only when it is near the size
+  limit.
+- **A text cursor that does not blink.** While nobody touches Prompter, WebKit's blinking cursor is all that
+  takes processor time: 5 to 11 % of one core on GitHub's Intel Macs, 4 to 6 on one with Apple silicon, and
+  less than 0.3 while no cursor is shown. WebKit draws every step of its fading again [29]. Most of the time
+  it is the cursor of the provider's page, and how it blinks is a setting of macOS, not of an app.
+- **No drawing beneath the provider's page.** On a Retina screen, each picture of the interface takes 19 MB
+  in a window of the default size, and 62 % of it lies beneath the pane. But WebKit never leaves the page's
+  own layer without a picture [30], and a web view cannot leave out its middle.
+- **Closing the provider's page together with the window.** It would free its memory, but an unsent text or
+  a running answer would be lost. WebKit does part of it by itself: before decision 16, all of Prompter's
+  processes together took about 0.5 % of one core with the window closed, on GitHub's Intel Macs. After
+  eight minutes the pages were put to sleep. Then it was 0.0 %, and ChatGPT's page took 110 MB instead of
+  145 to 175.
+- **The provider's page in one process from the start.** WebKit begins it in one process and goes on in
+  another, as it does whenever a page asks to be kept apart from others [31]. The first one is thrown away
+  after about 0.5 seconds of processor time on Apple silicon and 0.1 on Intel. Only WebKit's private
+  interface could prepare the second one ahead.
 
 ## Sources
 
@@ -374,7 +505,9 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
 12. VS Code,
     [`textAreaEditContext.ts`](https://github.com/microsoft/vscode/blob/main/src/vs/editor/browser/controller/editContext/textArea/textAreaEditContext.ts):
     on macOS, only selections under 500 characters are written to the field that Accessibility reads.
-13. Chromium, `browser_accessibility_cocoa.mm`: `AXSelectedText` is empty for a caret without a selection.
+13. Chromium,
+    [`browser_accessibility_cocoa.mm`](https://github.com/chromium/chromium/blob/main/ui/accessibility/platform/browser_accessibility_cocoa.mm)
+    (`AXSelectedText`): empty for a caret without a selection.
 14. MDN,
     [browser compatibility data for `BigInt`](https://github.com/mdn/browser-compat-data/blob/main/javascript/builtins/BigInt.json):
     Safari 14.
@@ -410,3 +543,28 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
     (`defaultUseGPUProcessForDOMRenderingEnabled`) and
     [`PlatformEnableCocoa.h`](https://github.com/WebKit/WebKit/blob/WebKit-7624.5.1.11.3/Source/WTF/wtf/PlatformEnableCocoa.h):
     WebKit draws in a process of its own from macOS 14 on, if the Mac has four cores or more.
+26. WebKit 7624.5.1.11.3,
+    [`WebPageProxyCocoa.mm`](https://github.com/WebKit/WebKit/blob/WebKit-7624.5.1.11.3/Source/WebKit/UIProcess/Cocoa/WebPageProxyCocoa.mm)
+    (`shouldForceForegroundPriorityForClientNavigation`).
+27. WebKit 7624.5.1.11.3,
+    [`PageClientImplMac.mm`](https://github.com/WebKit/WebKit/blob/WebKit-7624.5.1.11.3/Source/WebKit/UIProcess/mac/PageClientImplMac.mm)
+    (`isViewVisible`): a page counts as visible if its view is not hidden and its window is shown and not
+    covered.
+28. Apple,
+    [`NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac`](https://developer.apple.com/documentation/bundleresources/information-property-list/nsautofillrequirestextcontenttypeforonetimecodeonmac):
+    from macOS 26 on, every app that takes text offers codes that Mail and Messages received.
+29. WebKit 7624.5.1.11.3,
+    [`OpacityCaretAnimator.cpp`](https://github.com/WebKit/WebKit/blob/WebKit-7624.5.1.11.3/Source/WebCore/platform/OpacityCaretAnimator.cpp):
+    the text cursor fades in steps, and each step draws again.
+30. WebKit 7624.5.1.11.3,
+    [`RenderLayerBacking.cpp`](https://github.com/WebKit/WebKit/blob/WebKit-7624.5.1.11.3/Source/WebCore/rendering/RenderLayerBacking.cpp)
+    (`isSimpleContainerCompositingLayer`): the page's own layer is never left without a picture.
+31. WebKit 7624.5.1.11.3,
+    [`CrossOriginOpenerPolicy.cpp`](https://github.com/WebKit/WebKit/blob/WebKit-7624.5.1.11.3/Source/WebCore/loader/CrossOriginOpenerPolicy.cpp)
+    and
+    [`WebPageProxy.cpp`](https://github.com/WebKit/WebKit/blob/WebKit-7624.5.1.11.3/Source/WebKit/UIProcess/WebPageProxy.cpp)
+    (`triggerBrowsingContextGroupSwitchForNavigation`): a page with a `Cross-Origin-Opener-Policy` header gets
+    a new process.
+32. Apple,
+    [`applicationShouldHandleReopen(_:hasVisibleWindows:)`](https://developer.apple.com/documentation/appkit/nsapplicationdelegate/applicationshouldhandlereopen(_:hasvisiblewindows:)):
+    macOS sends this when someone opens a running app again in the Finder or uses the Dock.
