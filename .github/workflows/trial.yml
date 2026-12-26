@@ -3,6 +3,7 @@ name: Trial
 
 permissions:
   contents: read
+  actions: read
 
 on:
   push:
@@ -10,2203 +11,8 @@ on:
     paths: [.github/workflows/trial.yml]
 
 jobs:
-  pair:
-    runs-on: macos-26-intel
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 22.23.1
-      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
-        with:
-          toolchain: 1.88.0
-          targets: x86_64-apple-darwin
-      - name: Build
-        env:
-          APPLE_SIGNING_IDENTITY: "-"
-          TARGET: x86_64-apple-darwin
-        run: |
-          git log -1 --format="built from %H" && npm ci
-          build_as() {
-            CARGO_TARGET_DIR="$RUNNER_TEMP/target" npm run tauri build -- --target "$TARGET" --bundles app
-            mkdir -p "$RUNNER_TEMP/out/apps/$1" && mv "$RUNNER_TEMP/target/$TARGET/release/bundle/macos/Prompter.app" "$RUNNER_TEMP/out/apps/$1/"
-          }
-          build_as now
-          git apply --whitespace=nowarn <<'END_OF_PATCH'
-          diff --git a/contracts/ipc.json b/contracts/ipc.json
-          index 32fea2c..98b00da 100644
-          --- a/contracts/ipc.json
-          +++ b/contracts/ipc.json
-          @@ -201,9 +201,8 @@
-                 "version": 1,
-                 "action": "place_prompt"
-               },
-          -    "prompter://main-window-visibility": {
-          -      "version": 1,
-          -      "visible": false
-          +    "prompter://main-window-shown": {
-          +      "version": 2
-               },
-               "prompter://prompt-filled": {
-                 "version": 1,
-          @@ -246,9 +245,9 @@
-                 }
-               },
-               "appLifecycleStatus": {
-          -      "version": 1,
-          +      "version": 2,
-                 "launchAtLogin": "disabled",
-          -      "mainWindowVisible": true
-          +      "mainWindowShown": true
-               },
-               "quickCaptureStatus": {
-                 "version": 3,
-          @@ -291,7 +290,7 @@
-           
-             "errors": {
-               "appLifecycle": {
-          -      "version": 1,
-          +      "version": 2,
-                 "code": "launch_at_login_unavailable",
-                 "message": "A message for the user."
-               },
-          diff --git a/scripts/check-app.sh b/scripts/check-app.sh
-          index c0d8a69..70252f2 100755
-          --- a/scripts/check-app.sh
-          +++ b/scripts/check-app.sh
-          @@ -12,10 +12,11 @@
-           # app gets its own home folder, so it does not touch your settings.
-           #
-           # With --hands-on, it also uses the app as a person would: it closes a message,
-          -# opens a dialog, switches the provider and captures text from other apps. That
-          -# takes over the keyboard and replaces what you copied, so use it where nobody
-          -# is working. The program that runs it needs the Accessibility permission, which
-          -# GitHub's machines have, and hands it down to the app.
-          +# opens a dialog, switches the provider, closes the window and comes back, and
-          +# captures text from other apps. That takes over the keyboard and replaces what
-          +# you copied, so use it where nobody is working. The program that runs it needs
-          +# the Accessibility permission, which GitHub's machines have, and hands it down
-          +# to the app.
-           set -euo pipefail
-           
-           USAGE="Usage: check-app.sh <path to Prompter.app> [--hands-on]"
-          @@ -92,9 +93,13 @@ start_app() {
-             pid=$!
-           }
-           
-          +app_logged() {
-          +  grep -qF "$1" "$output"
-          +}
-          +
-           expect_entry() {
-             local deadline=$((SECONDS + SECONDS_TO_START))
-          -  until grep -qF "$1" "$output"; do
-          +  until app_logged "$1"; do
-               check_running "before it logged '$1'"
-               ((SECONDS < deadline)) || fail "The app did not log '$1' in time."
-               sleep 1
-          @@ -202,7 +207,7 @@ expect_capture() {
-             local entry="event=capture_completed request_id=capture-$captures "
-             press 'key code 38 using {option down, command down}' ||
-               fail "The shortcut could not be pressed: $(cat "$script_error")"
-          -  wait_until "capture $captures has ended" grep -qF "$entry" "$output"
-          +  wait_until "capture $captures has ended" app_logged "$entry"
-             [[ "$(grep -F "$entry" "$output")" == *"$1"* ]] ||
-               fail "Capture $captures should have ended with $1. $(situation)"
-             nothing_is_left_behind
-          @@ -210,7 +215,8 @@ expect_capture() {
-           
-           # The provider's page is a view of its own above the interface, which leaves room
-           # for it. This is how macOS describes both to a screen reader.
-          -window="window 1 of (first process whose unix id is $pid)"
-          +prompter="(first process whose unix id is $pid)"
-          +window="window 1 of $prompter"
-           page="group 2 of $window"
-           interface="UI element 1 of scroll area 1 of group 1 of group 1 of $window"
-           sidebar="group 1 of $interface"
-          @@ -242,6 +248,33 @@ prompter_is_in_front() {
-             [[ "$(tell "System Events" 'get unix id of first process whose frontmost is true')" == "$pid" ]]
-           }
-           
-          +# As ⌘Tab does it. A click in the Dock would also tell the app about it.
-          +bring_prompter_to_front() {
-          +  tell "System Events" "set frontmost of $prompter to true" >/dev/null
-          +  prompter_is_in_front
-          +}
-          +
-          +# Closing the window hides the whole app.
-          +window_is_closed() {
-          +  [[ "$(tell "System Events" "get visible of $prompter")" == false ]]
-          +}
-          +
-          +# Presses keys until they have worked. AppleScript can fail once, and another
-          +# app can be in front at that moment.
-          +press_until() {
-          +  local keys="$1"
-          +  shift
-          +  "$@" && return
-          +  prompter_is_in_front && press "$keys"
-          +  sleep 0.5
-          +  "$@"
-          +}
-          +
-          +close_window() {
-          +  wait_until "⌘W has closed the window" \
-          +    press_until 'keystroke "w" using command down' window_is_closed
-          +}
-          +
-           # Copying works only if Prompter's text box has the keyboard.
-           text_box_holds() {
-             prompter_is_in_front || return 1
-          @@ -270,16 +303,23 @@ echo "The page followed the layout of the interface, from $place to $(place_of "
-           press "click button \"Settings\" of $sidebar" ||
-             fail "The settings could not be opened: $(cat "$script_error")"
-           wait_until "the page has made way for a dialog" no_page_is_shown
-          -wait_until "Prompter is in front" prompter_is_in_front
-          -press 'key code 53' # Escape
-          -wait_until "the page is back after the dialog" page_fills_its_room
-          +sleep "$SECONDS_TO_SETTLE"
-          +wait_until "the page stays away from the dialog" no_page_is_shown
-          +wait_until "Escape has brought the page back" \
-          +  press_until 'key code 53' page_fills_its_room
-           
-          -press 'keystroke "1" using command down'
-          -expect_entry "event=provider_pane_shown provider=chatgpt"
-          +wait_until "⌘1 has opened ChatGPT's page" press_until \
-          +  'keystroke "1" using command down' \
-          +  app_logged "event=provider_pane_shown provider=chatgpt"
-           wait_until "ChatGPT's page has taken the place of Gemini's" page_fills_its_room
-           echo "The page made way for a dialog and for the page of another provider."
-           sleep "$SECONDS_TO_SETTLE"
-           
-          +close_window
-          +wait_until "Prompter is in front again" bring_prompter_to_front
-          +wait_until "the page has come back with the window" page_fills_its_room
-          +echo "The page came back with the window."
-          +
-           SELECTED="Selected in another app"
-           COPIED="Copied before the capture"
-           captures=0
-          @@ -301,9 +341,7 @@ wait_until "nothing in TextEdit is selected" select_nothing
-           expect_capture "code=CopyTimedOut"
-           
-           # Prompter often waits with its window closed.
-          -wait_until "Prompter is in front" prompter_is_in_front
-          -press 'keystroke "w" using command down'
-          -wait_until "Prompter's window is closed" grep -qF "event=red_close action=hide outcome=success" "$output"
-          +close_window
-           
-           # The Finder publishes no selected text, so this one has to be copied.
-           open -R "$home/note.txt"
-          diff --git a/scripts/measure-app.sh b/scripts/measure-app.sh
-          index 80852c0..81dc5c3 100755
-          --- a/scripts/measure-app.sh
-          +++ b/scripts/measure-app.sh
-          @@ -90,7 +90,7 @@ processes() {
-               done
-           }
-           
-          -page=""
-          +pane=""
-           settings=""
-           shown=""
-           for ((start = 1; start <= STARTS; start++)); do
-          @@ -98,7 +98,7 @@ for ((start = 1; start <= STARTS; start++)); do
-             sleep 2
-             start_app
-             wait_for "event=provider_pane_shown"
-          -  page+="$(milliseconds_until "event=provider_pane_created")"$'\n'
-          +  pane+="$(milliseconds_until "event=provider_pane_created")"$'\n'
-             settings+="$(milliseconds_until "event=settings_loaded")"$'\n'
-             shown+="$(milliseconds_until "event=provider_pane_shown")"$'\n'
-             sleep 2
-          @@ -113,7 +113,7 @@ sleep "$SECONDS_TO_SETTLE"
-           closed="$(processes "Window closed")"
-           machine="macOS $(sw_vers -productVersion), $(sysctl -n machdep.cpu.brand_string), $(sysctl -n hw.physicalcpu) cores"
-           size="$(du -sk "$APP" | awk '{ printf "%.1f", $1 / 1024 }')"
-          -page="$(median <<<"$page")"
-          +pane="$(median <<<"$pane")"
-           settings="$(median <<<"$settings")"
-           shown="$(median <<<"$shown")"
-           
-          @@ -122,7 +122,7 @@ tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}" <<REPORT
-           ### What the app needs
-           
-           - Disk space: $size MB, at most $LARGEST_SIZE_MB MB
-          -- Time until the app asks WebKit for the provider page: $page ms
-          +- Time until the provider pane is set up, with its page loading: $pane ms
-           - Time until the interface has its settings: $settings ms
-           - Time until the provider page is in its place: $shown ms
-           
-          diff --git a/src-tauri/src/app_lifecycle/mod.rs b/src-tauri/src/app_lifecycle/mod.rs
-          index 7ceaaea..e23d26b 100644
-          --- a/src-tauri/src/app_lifecycle/mod.rs
-          +++ b/src-tauri/src/app_lifecycle/mod.rs
-          @@ -19,19 +19,18 @@ pub(crate) const BACKGROUND_LAUNCH_ARG: &str = "--prompter-background";
-           
-           use crate::{platform, provider, MAIN_WINDOW_LABEL};
-           
-          -const CONTRACT_VERSION: u8 = 1;
-          -const VISIBILITY_EVENT: &str = "prompter://main-window-visibility";
-          +const CONTRACT_VERSION: u8 = 2;
-          +const SHOWN_EVENT: &str = "prompter://main-window-shown";
-           
-           #[derive(Debug, Default)]
-           struct LifecycleState {
-               ready: bool,
-               pending_activation: bool,
-          -    /// True once the window has been presented through an activation and until
-          -    /// the red-close button hides the app. System-level hides (⌘H) and
-          -    /// minimize are intentionally not tracked: native child webviews of a
-          -    /// hidden window do not render, so the frontend contract only needs the
-          -    /// presented/red-closed distinction.
-          -    visible: bool,
-          +    /// Whether the window has been shown, which a quiet start leaves to the
-          +    /// user. It stays true when the window closes. WebKit knows by itself that
-          +    /// a page in a hidden window cannot be seen, and macOS does not say when
-          +    /// ⌘Tab brings the window back.
-          +    shown: bool,
-               autostart_available: bool,
-           }
-           
-          @@ -165,15 +164,14 @@ fn present(actions: &mut impl MainWindowActions) -> Result<(), AppLifecycleError
-               Ok(())
-           }
-           
-          -fn emit_visibility<R: Runtime>(app: &AppHandle<R>, visible: bool) {
-          -    let payload = MainWindowVisibilityPayload {
-          +fn emit_shown<R: Runtime>(app: &AppHandle<R>) {
-          +    let payload = MainWindowShownPayload {
-                   version: CONTRACT_VERSION,
-          -        visible,
-               };
-          -    if let Err(error) = app.emit_to(MAIN_WINDOW_LABEL, VISIBILITY_EVENT, payload) {
-          +    if let Err(error) = app.emit_to(MAIN_WINDOW_LABEL, SHOWN_EVENT, payload) {
-                   warn!(
-                       target: "prompter::lifecycle",
-          -            "event=visibility_notification_failed visible={visible} reason={error}"
-          +            "event=shown_notification_failed reason={error}"
-                   );
-               }
-           }
-          @@ -299,11 +297,11 @@ pub(crate) fn request_activation<R: Runtime>(
-                   window: &window,
-               };
-               present(&mut actions)?;
-          -    state.visible = true;
-          +    state.shown = true;
-               state.pending_activation = false;
-               drop(state);
-           
-          -    emit_visibility(app, true);
-          +    emit_shown(app);
-               info!(
-                   target: "prompter::lifecycle",
-                   "event=activation source={} outcome=presented pid={} duration_ms={}",
-          @@ -338,39 +336,26 @@ pub(crate) fn handle_window_event<R: Runtime>(window: &Window<R>, event: &Window
-                   // Recorded before the app hides, so a hide that fails cannot also cost
-                   // the user the frame they left the window at.
-                   window_geometry::persist(app);
-          -        let coordinator = app.state::<AppLifecycleCoordinator>();
-          -        let mut state = coordinator
-          -            .state
-          -            .lock()
-          -            .unwrap_or_else(|poisoned| poisoned.into_inner());
-           
-                   match app.hide() {
-          -            Ok(()) => {
-          -                state.visible = false;
-          -                drop(state);
-          -                emit_visibility(app, false);
-          -                // `scripts/check-app.sh` waits for this event.
-          -                info!(
-          -                    target: "prompter::lifecycle",
-          -                    "event=red_close action=hide outcome=success pid={}",
-          -                    std::process::id()
-          -                );
-          -            }
-          -            Err(error) => {
-          -                warn!(
-          -                    target: "prompter::lifecycle",
-          -                    "event=red_close action=hide outcome=failure reason={error}"
-          -                );
-          -            }
-          +            // `scripts/measure-app.sh` waits for this event.
-          +            Ok(()) => info!(
-          +                target: "prompter::lifecycle",
-          +                "event=red_close action=hide outcome=success pid={}",
-          +                std::process::id()
-          +            ),
-          +            Err(error) => warn!(
-          +                target: "prompter::lifecycle",
-          +                "event=red_close action=hide outcome=failure reason={error}"
-          +            ),
-                   }
-               }
-           }
-           
-           #[derive(Debug, Clone, Copy, Serialize)]
-           #[serde(rename_all = "camelCase")]
-          -struct MainWindowVisibilityPayload {
-          +struct MainWindowShownPayload {
-               version: u8,
-          -    visible: bool,
-           }
-           
-           #[derive(Debug, Clone, Copy, Serialize)]
-          @@ -378,7 +363,7 @@ struct MainWindowVisibilityPayload {
-           pub(crate) struct AppLifecycleStatus {
-               version: u8,
-               launch_at_login: LaunchAtLoginState,
-          -    main_window_visible: bool,
-          +    main_window_shown: bool,
-           }
-           
-           #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-          @@ -413,25 +398,25 @@ impl AppLifecycleCommandError {
-               }
-           }
-           
-          -/// Whether the main window was shown and not closed since.
-          +/// Whether the main window has been shown since the app started.
-           pub(crate) fn is_main_window_shown<R: Runtime>(app: &AppHandle<R>) -> bool {
-               app.state::<AppLifecycleCoordinator>()
-                   .state
-                   .lock()
-                   .unwrap_or_else(|poisoned| poisoned.into_inner())
-          -        .visible
-          +        .shown
-           }
-           
-           fn lifecycle_status<R: Runtime>(
-               app: &AppHandle<R>,
-               coordinator: &AppLifecycleCoordinator,
-           ) -> AppLifecycleStatus {
-          -    let (main_window_visible, autostart_available) = {
-          +    let (main_window_shown, autostart_available) = {
-                   let state = coordinator
-                       .state
-                       .lock()
-                       .unwrap_or_else(|poisoned| poisoned.into_inner());
-          -        (state.visible, state.autostart_available)
-          +        (state.shown, state.autostart_available)
-               };
-               let launch_at_login = if !autostart_available {
-                   LaunchAtLoginState::Unavailable
-          @@ -452,7 +437,7 @@ fn lifecycle_status<R: Runtime>(
-               AppLifecycleStatus {
-                   version: CONTRACT_VERSION,
-                   launch_at_login,
-          -        main_window_visible,
-          +        main_window_shown,
-               }
-           }
-           
-          @@ -547,16 +532,15 @@ mod tests {
-                       json!(AppLifecycleStatus {
-                           version: CONTRACT_VERSION,
-                           launch_at_login: LaunchAtLoginState::Disabled,
-          -                main_window_visible: true,
-          +                main_window_shown: true,
-                       }),
-                       contract::entry("replies", "appLifecycleStatus")
-                   );
-                   assert_eq!(
-          -            json!(MainWindowVisibilityPayload {
-          +            json!(MainWindowShownPayload {
-                           version: CONTRACT_VERSION,
-          -                visible: false,
-                       }),
-          -            contract::entry("events", VISIBILITY_EVENT)
-          +            contract::entry("events", SHOWN_EVENT)
-                   );
-                   assert_eq!(
-                       json!(AppLifecycleCommandError {
-          diff --git a/src/app/App.test.tsx b/src/app/App.test.tsx
-          index 5e864b7..3938b44 100644
-          --- a/src/app/App.test.tsx
-          +++ b/src/app/App.test.tsx
-          @@ -110,16 +110,13 @@ describe("App", () => {
-               reply({
-                 get_app_lifecycle_status: {
-                   ...contract.replies.appLifecycleStatus,
-          -        mainWindowVisible: false,
-          +        mainWindowShown: false,
-                 },
-               });
-               await start();
-               expect(argumentsOf("show_provider_webview")).toEqual([]);
-           
-          -    await send("prompter://main-window-visibility", {
-          -      version: 1,
-          -      visible: true,
-          -    });
-          +    await send("prompter://main-window-shown");
-           
-               expect(argumentsOf("show_provider_webview")).toEqual([
-                 contract.commands.show_provider_webview,
-          diff --git a/src/app/contract.test.ts b/src/app/contract.test.ts
-          index 20c6425..e9920f2 100644
-          --- a/src/app/contract.test.ts
-          +++ b/src/app/contract.test.ts
-          @@ -11,7 +11,7 @@ import {
-             AppLifecycleErrorSchema,
-             AppLifecycleStatusSchema,
-             LaunchAtLoginSchema,
-          -  MainWindowVisibilitySchema,
-          +  MainWindowShownSchema,
-           } from "../features/lifecycle/model";
-           import {
-             providerGateway,
-          @@ -195,8 +195,7 @@ describe("contracts/ipc.json", () => {
-               expect(
-                 parsed(
-                   {
-          -          [APP_LIFECYCLE_EVENTS.mainWindowVisibility]:
-          -            MainWindowVisibilitySchema,
-          +          [APP_LIFECYCLE_EVENTS.mainWindowShown]: MainWindowShownSchema,
-                     [APP_SHORTCUT_EVENT]: AppShortcutEventSchema,
-                     [QUICK_CAPTURE_EVENTS.ready]: CaptureReadyEventSchema,
-                     [TAURI_EVENTS.promptFilled]: PromptFilledEventSchema,
-          diff --git a/src/features/lifecycle/gateway.test.ts b/src/features/lifecycle/gateway.test.ts
-          index 3ee976d..6519030 100644
-          --- a/src/features/lifecycle/gateway.test.ts
-          +++ b/src/features/lifecycle/gateway.test.ts
-          @@ -13,9 +13,9 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
-           vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
-           
-           const validStatus = {
-          -  version: 1 as const,
-          +  version: 2 as const,
-             launchAtLogin: "disabled" as const,
-          -  mainWindowVisible: true,
-          +  mainWindowShown: true,
-           };
-           
-           describe("application lifecycle gateway", () => {
-          @@ -52,7 +52,7 @@ describe("application lifecycle gateway", () => {
-               );
-             });
-           
-          -  it("subscribes to valid visibility events only", async () => {
-          +  it("reports the window as shown for valid events only", async () => {
-               let nativeHandler: ((event: { payload: unknown }) => void) | undefined;
-               const unlisten = vi.fn();
-               vi.mocked(listen).mockImplementationOnce((_event, handler) => {
-          @@ -61,23 +61,23 @@ describe("application lifecycle gateway", () => {
-               });
-               const handler = vi.fn();
-           
-          -    await expect(
-          -      appLifecycleGateway.onMainWindowVisibility(handler),
-          -    ).resolves.toBe(unlisten);
-          +    await expect(appLifecycleGateway.onMainWindowShown(handler)).resolves.toBe(
-          +      unlisten,
-          +    );
-               expect(listen).toHaveBeenCalledWith(
-          -      APP_LIFECYCLE_EVENTS.mainWindowVisibility,
-          +      APP_LIFECYCLE_EVENTS.mainWindowShown,
-                 expect.any(Function),
-               );
-           
-          -    nativeHandler?.({ payload: { version: 2, visible: true } });
-          -    nativeHandler?.({ payload: { version: 1, visible: true } });
-          +    nativeHandler?.({ payload: { version: 1 } });
-          +    expect(handler).not.toHaveBeenCalled();
-          +    nativeHandler?.({ payload: { version: 2 } });
-               expect(handler).toHaveBeenCalledOnce();
-          -    expect(handler).toHaveBeenCalledWith(true);
-             });
-           
-             it("does not expose unknown native error details", () => {
-               expect(normalizeAppLifecycleError("private native error")).toEqual({
-          -      version: 1,
-          +      version: 2,
-                 code: "launch_at_login_unavailable",
-                 message: "Prompter could not update Launch at Login. Please try again.",
-               });
-          diff --git a/src/features/lifecycle/gateway.ts b/src/features/lifecycle/gateway.ts
-          index 5169585..efa284c 100644
-          --- a/src/features/lifecycle/gateway.ts
-          +++ b/src/features/lifecycle/gateway.ts
-          @@ -3,7 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-           import {
-             AppLifecycleErrorSchema,
-             AppLifecycleStatusSchema,
-          -  MainWindowVisibilitySchema,
-          +  MainWindowShownSchema,
-             type AppLifecycleError,
-             type AppLifecycleStatus,
-           } from "./model";
-          @@ -14,7 +14,7 @@ export const APP_LIFECYCLE_COMMANDS = {
-           } as const;
-           
-           export const APP_LIFECYCLE_EVENTS = {
-          -  mainWindowVisibility: "prompter://main-window-visibility",
-          +  mainWindowShown: "prompter://main-window-shown",
-           } as const;
-           
-           export class AppLifecycleProtocolError extends Error {
-          @@ -35,7 +35,7 @@ export function normalizeAppLifecycleError(
-           ): AppLifecycleError {
-             return (
-               AppLifecycleErrorSchema.safeParse(error).data ?? {
-          -      version: 1,
-          +      version: 2,
-                 code: "launch_at_login_unavailable",
-                 message: "Prompter could not update Launch at Login. Please try again.",
-               }
-          @@ -55,15 +55,9 @@ export const appLifecycleGateway = {
-               );
-             },
-           
-          -  onMainWindowVisibility(
-          -    handler: (visible: boolean) => void,
-          -  ): Promise<UnlistenFn> {
-          -    return listen<unknown>(
-          -      APP_LIFECYCLE_EVENTS.mainWindowVisibility,
-          -      (event) => {
-          -        const { data } = MainWindowVisibilitySchema.safeParse(event.payload);
-          -        if (data) handler(data.visible);
-          -      },
-          -    );
-          +  onMainWindowShown(handler: () => void): Promise<UnlistenFn> {
-          +    return listen<unknown>(APP_LIFECYCLE_EVENTS.mainWindowShown, (event) => {
-          +      if (MainWindowShownSchema.safeParse(event.payload).success) handler();
-          +    });
-             },
-           };
-          diff --git a/src/features/lifecycle/model.test.ts b/src/features/lifecycle/model.test.ts
-          index 52ab6aa..121b05e 100644
-          --- a/src/features/lifecycle/model.test.ts
-          +++ b/src/features/lifecycle/model.test.ts
-          @@ -2,51 +2,43 @@ import { describe, expect, it } from "vitest";
-           import {
-             AppLifecycleErrorSchema,
-             AppLifecycleStatusSchema,
-          -  MainWindowVisibilitySchema,
-          +  MainWindowShownSchema,
-           } from "./model";
-           
-           describe("application lifecycle native contracts", () => {
-             it("parses lifecycle status and rejects unknown versions", () => {
-               const status = {
-          -      version: 1,
-          +      version: 2,
-                 launchAtLogin: "disabled",
-          -      mainWindowVisible: true,
-          +      mainWindowShown: true,
-               };
-           
-               expect(AppLifecycleStatusSchema.parse(status)).toEqual(status);
-               expect(
-          -      AppLifecycleStatusSchema.safeParse({ ...status, version: 2 }).success,
-          +      AppLifecycleStatusSchema.safeParse({ ...status, version: 1 }).success,
-               ).toBe(false);
-             });
-           
-          -  it("validates window visibility events", () => {
-          -    expect(
-          -      MainWindowVisibilitySchema.parse({ version: 1, visible: false }),
-          -    ).toEqual({
-          -      version: 1,
-          -      visible: false,
-          -    });
-          -    expect(
-          -      MainWindowVisibilitySchema.safeParse({ version: 1, visible: "false" })
-          -        .success,
-          -    ).toBe(false);
-          +  it("validates the event that the window was shown", () => {
-          +    expect(MainWindowShownSchema.parse({ version: 2 })).toEqual({ version: 2 });
-          +    expect(MainWindowShownSchema.safeParse({ version: 1 }).success).toBe(false);
-             });
-           
-             it("accepts only the public lifecycle error contract", () => {
-               expect(
-                 AppLifecycleErrorSchema.parse({
-          -        version: 1,
-          +        version: 2,
-                   code: "launch_at_login_unavailable",
-                   message: "Please try again.",
-                 }),
-               ).toEqual({
-          -      version: 1,
-          +      version: 2,
-                 code: "launch_at_login_unavailable",
-                 message: "Please try again.",
-               });
-               expect(
-                 AppLifecycleErrorSchema.safeParse({
-          -        version: 1,
-          +        version: 2,
-                   code: "native_details",
-                   message: "Sensitive",
-                 }).success,
-          diff --git a/src/features/lifecycle/model.ts b/src/features/lifecycle/model.ts
-          index ad3f0f6..8b9fd49 100644
-          --- a/src/features/lifecycle/model.ts
-          +++ b/src/features/lifecycle/model.ts
-          @@ -1,6 +1,6 @@
-           import { NonBlankString, z } from "../../shared/zod";
-           
-          -const ContractVersion = z.literal(1);
-          +const ContractVersion = z.literal(2);
-           
-           export const LaunchAtLoginSchema = z.enum([
-             "enabled",
-          @@ -11,14 +11,13 @@ export const LaunchAtLoginSchema = z.enum([
-           export const AppLifecycleStatusSchema = z.strictObject({
-             version: ContractVersion,
-             launchAtLogin: LaunchAtLoginSchema,
-          -  mainWindowVisible: z.boolean(),
-          +  mainWindowShown: z.boolean(),
-           });
-           
-           export type AppLifecycleStatus = z.infer<typeof AppLifecycleStatusSchema>;
-           
-          -export const MainWindowVisibilitySchema = z.strictObject({
-          +export const MainWindowShownSchema = z.strictObject({
-             version: ContractVersion,
-          -  visible: z.boolean(),
-           });
-           
-           export const AppLifecycleErrorSchema = z.strictObject({
-          diff --git a/src/features/lifecycle/store.test.ts b/src/features/lifecycle/store.test.ts
-          index ec81fab..c7968f0 100644
-          --- a/src/features/lifecycle/store.test.ts
-          +++ b/src/features/lifecycle/store.test.ts
-          @@ -11,25 +11,26 @@ vi.mock("./gateway", async (importOriginal) => {
-               appLifecycleGateway: {
-                 getStatus: vi.fn(),
-                 setLaunchAtLogin: vi.fn(),
-          -      onMainWindowVisibility: vi.fn(),
-          +      onMainWindowShown: vi.fn(),
-               },
-             };
-           });
-           
-           const lifecycleStatus = (
-             launchAtLogin: "enabled" | "disabled",
-          -  mainWindowVisible: boolean,
-          +  mainWindowShown = true,
-           ): AppLifecycleStatus => ({
-          -  version: 1,
-          +  version: 2,
-             launchAtLogin,
-          -  mainWindowVisible,
-          +  mainWindowShown,
-           });
-           
-           describe("application lifecycle store", () => {
-             beforeEach(() => {
-               vi.clearAllMocks();
-               useLifecycleStore.setState({
-          -      status: lifecycleStatus("disabled", true),
-          +      status: lifecycleStatus("disabled"),
-          +      mainWindowShown: false,
-                 isUpdatingLaunchAtLogin: false,
-               });
-               useNoticeStore.setState({
-          @@ -45,73 +46,52 @@ describe("application lifecycle store", () => {
-                 }),
-               );
-               vi.mocked(appLifecycleGateway.setLaunchAtLogin).mockResolvedValueOnce(
-          -      lifecycleStatus("enabled", true),
-          +      lifecycleStatus("enabled"),
-               );
-           
-               const refresh = useLifecycleStore.getState().refreshStatus();
-               await useLifecycleStore.getState().setLaunchAtLogin(true);
-          -    resolveRefresh(lifecycleStatus("disabled", true));
-          +    resolveRefresh(lifecycleStatus("disabled"));
-               await refresh;
-           
-               expect(useLifecycleStore.getState().status).toEqual(
-          -      lifecycleStatus("enabled", true),
-          +      lifecycleStatus("enabled"),
-               );
-             });
-           
-          -  it("ignores a refresh that predates a visibility event", async () => {
-          -    let resolveRefresh: (value: AppLifecycleStatus) => void = () => {};
-          -    vi.mocked(appLifecycleGateway.getStatus).mockReturnValueOnce(
-          -      new Promise((resolve) => {
-          -        resolveRefresh = resolve;
-          -      }),
-          -    );
-          -
-          -    const refresh = useLifecycleStore.getState().refreshStatus();
-          -    useLifecycleStore.getState().applyVisibility(false);
-          -    resolveRefresh(lifecycleStatus("disabled", true));
-          -    await refresh;
-          -
-          -    expect(useLifecycleStore.getState().status).toEqual(
-          -      lifecycleStatus("disabled", false),
-          -    );
-          -  });
-          -
-          -  it("asks again when the window opens before the first answer", async () => {
-          +  it("learns from the first answer that the window has been shown", async () => {
-               useLifecycleStore.setState({ status: null });
-          -    let resolveRefresh: (value: AppLifecycleStatus) => void = () => {};
-               vi.mocked(appLifecycleGateway.getStatus)
-          -      .mockReturnValueOnce(
-          -        new Promise((resolve) => {
-          -          resolveRefresh = resolve;
-          -        }),
-          -      )
-          -      .mockResolvedValueOnce(lifecycleStatus("enabled", true));
-          -
-          -    const refresh = useLifecycleStore.getState().refreshStatus();
-          -    useLifecycleStore.getState().applyVisibility(true);
-          -    resolveRefresh(lifecycleStatus("enabled", false));
-          -    await refresh;
-          +      .mockResolvedValueOnce(lifecycleStatus("disabled", false))
-          +      .mockResolvedValueOnce(lifecycleStatus("disabled", true));
-           
-          -    expect(useLifecycleStore.getState().status).toEqual(
-          -      lifecycleStatus("enabled", true),
-          -    );
-          +    await useLifecycleStore.getState().refreshStatus();
-          +    expect(useLifecycleStore.getState().mainWindowShown).toBe(false);
-          +    await useLifecycleStore.getState().refreshStatus();
-          +    expect(useLifecycleStore.getState().mainWindowShown).toBe(true);
-             });
-           
-          -  it("preserves a newer visibility event when a mutation response arrives", async () => {
-          -    let resolveUpdate: (value: AppLifecycleStatus) => void = () => {};
-          -    vi.mocked(appLifecycleGateway.setLaunchAtLogin).mockReturnValueOnce(
-          -      new Promise((resolve) => {
-          -        resolveUpdate = resolve;
-          -      }),
-          -    );
-          +  it.each([
-          +    ["getStatus", () => useLifecycleStore.getState().refreshStatus()],
-          +    ["setLaunchAtLogin", () => useLifecycleStore.getState().setLaunchAtLogin(true)],
-          +  ] as const)(
-          +    "remembers that the window was shown when %s gives an older answer",
-          +    async (command, ask) => {
-          +      let answer: (status: AppLifecycleStatus) => void = () => {};
-          +      vi.mocked(appLifecycleGateway[command]).mockReturnValueOnce(
-          +        new Promise((resolve) => {
-          +          answer = resolve;
-          +        }),
-          +      );
-           
-          -    const update = useLifecycleStore.getState().setLaunchAtLogin(true);
-          -    useLifecycleStore.getState().applyVisibility(false);
-          -    resolveUpdate(lifecycleStatus("enabled", true));
-          -    await update;
-          +      const asking = ask();
-          +      useLifecycleStore.setState({ mainWindowShown: true });
-          +      answer(lifecycleStatus("enabled", false));
-          +      await asking;
-           
-          -    expect(useLifecycleStore.getState().status).toEqual(
-          -      lifecycleStatus("enabled", false),
-          -    );
-          -  });
-          +      const { status, mainWindowShown } = useLifecycleStore.getState();
-          +      expect(status?.launchAtLogin).toBe("enabled");
-          +      expect(mainWindowShown).toBe(true);
-          +    },
-          +  );
-           });
-          diff --git a/src/features/lifecycle/store.ts b/src/features/lifecycle/store.ts
-          index c3c19fa..72cd8f8 100644
-          --- a/src/features/lifecycle/store.ts
-          +++ b/src/features/lifecycle/store.ts
-          @@ -5,29 +5,37 @@ import type { AppLifecycleStatus } from "./model";
-           
-           type LifecycleState = {
-             status: AppLifecycleStatus | null;
-          +  /** Never goes back to false, so an answer from before cannot undo it. */
-          +  mainWindowShown: boolean;
-             isUpdatingLaunchAtLogin: boolean;
-             refreshStatus: () => Promise<void>;
-             setLaunchAtLogin: (enabled: boolean) => Promise<void>;
-          -  applyVisibility: (visible: boolean) => void;
-           };
-           
-           let statusRequestGeneration = 0;
-           let launchUpdateGeneration = 0;
-          -let visibilityGeneration = 0;
-           
-           function invalidateStatusRequests(): void {
-             statusRequestGeneration += 1;
-           }
-           
-          +function adopt(status: AppLifecycleStatus) {
-          +  return (state: LifecycleState) => ({
-          +    status,
-          +    mainWindowShown: state.mainWindowShown || status.mainWindowShown,
-          +  });
-          +}
-          +
-           export const useLifecycleStore = create<LifecycleState>()((set, get) => ({
-             status: null,
-          +  mainWindowShown: false,
-             isUpdatingLaunchAtLogin: false,
-           
-             refreshStatus: async () => {
-               const generation = ++statusRequestGeneration;
-               try {
-                 const status = await appLifecycleGateway.getStatus();
-          -      if (generation === statusRequestGeneration) set({ status });
-          +      if (generation === statusRequestGeneration) set(adopt(status));
-               } catch {
-                 // The next window focus retries; the UI treats null as "checking".
-               }
-          @@ -35,7 +43,6 @@ export const useLifecycleStore = create<LifecycleState>()((set, get) => ({
-           
-             setLaunchAtLogin: async (enabled) => {
-               const generation = ++launchUpdateGeneration;
-          -    const visibilityAtStart = visibilityGeneration;
-               invalidateStatusRequests();
-               set({ isUpdatingLaunchAtLogin: true });
-               try {
-          @@ -43,15 +50,7 @@ export const useLifecycleStore = create<LifecycleState>()((set, get) => ({
-                 if (generation !== launchUpdateGeneration) return;
-           
-                 invalidateStatusRequests();
-          -      set((state) => ({
-          -        status: {
-          -          ...status,
-          -          mainWindowVisible:
-          -            visibilityGeneration !== visibilityAtStart && state.status
-          -              ? state.status.mainWindowVisible
-          -              : status.mainWindowVisible,
-          -        },
-          -      }));
-          +      set(adopt(status));
-                 publishNotice(
-                   "success",
-                   enabled
-          @@ -68,16 +67,4 @@ export const useLifecycleStore = create<LifecycleState>()((set, get) => ({
-                 }
-               }
-             },
-          -
-          -  applyVisibility: (visible) => {
-          -    visibilityGeneration += 1;
-          -    const { status, refreshStatus } = get();
-          -    if (!status) {
-          -      // The first answer is still on its way and may be older than this change.
-          -      void refreshStatus();
-          -      return;
-          -    }
-          -    invalidateStatusRequests();
-          -    set({ status: { ...status, mainWindowVisible: visible } });
-          -  },
-           }));
-          diff --git a/src/features/lifecycle/useAppLifecycle.ts b/src/features/lifecycle/useAppLifecycle.ts
-          index ede9b19..832e235 100644
-          --- a/src/features/lifecycle/useAppLifecycle.ts
-          +++ b/src/features/lifecycle/useAppLifecycle.ts
-          @@ -2,16 +2,16 @@ import { useEffect } from "react";
-           import { appLifecycleGateway } from "./gateway";
-           import { useLifecycleStore } from "./store";
-           
-          -// Binder hook: connects native window-visibility events to the lifecycle
-          -// store and refreshes the authoritative status on mount and window focus.
-          +// Binder hook: tells the lifecycle store when the window is shown, and
-          +// refreshes the authoritative status on mount and window focus.
-           export function useAppLifecycle(): void {
-             useEffect(() => {
-               let disposed = false;
-               let unlisten: (() => void) | undefined;
-           
-               void appLifecycleGateway
-          -      .onMainWindowVisibility((visible) => {
-          -        if (!disposed) useLifecycleStore.getState().applyVisibility(visible);
-          +      .onMainWindowShown(() => {
-          +        if (!disposed) useLifecycleStore.setState({ mainWindowShown: true });
-                 })
-                 .then((stopListening) => {
-                   if (disposed) {
-          diff --git a/src/features/providers/useEmbeddedProvider.test.tsx b/src/features/providers/useEmbeddedProvider.test.tsx
-          index b4bb146..a0050fc 100644
-          --- a/src/features/providers/useEmbeddedProvider.test.tsx
-          +++ b/src/features/providers/useEmbeddedProvider.test.tsx
-          @@ -68,10 +68,8 @@ function setProvider(provider: Provider) {
-             useProviderStore.setState({ provider, panelOpen: false });
-           }
-           
-          -function setWindowVisible(mainWindowVisible: boolean) {
-          -  useLifecycleStore.setState({
-          -    status: { version: 1, launchAtLogin: "disabled", mainWindowVisible },
-          -  });
-          +function setWindowShown(mainWindowShown: boolean) {
-          +  useLifecycleStore.setState({ mainWindowShown });
-           }
-           
-           /** Makes the pane take its time. Returns what opens it, or refuses it. */
-          @@ -107,11 +105,6 @@ function delayVisibility() {
-           /** What can come between a request for the pane and the next one. */
-           const DETOURS: [string, () => void, () => void][] = [
-             ["a dialog", () => openDialog({ kind: "settings" }), closeDialog],
-          -  [
-          -    "closing the window",
-          -    () => setWindowVisible(false),
-          -    () => setWindowVisible(true),
-          -  ],
-             [
-               "another provider",
-               () => setProvider("gemini"),
-          @@ -146,7 +139,7 @@ describe("useEmbeddedProvider", () => {
-                 vi.fn(() => 1),
-               );
-               vi.stubGlobal("cancelAnimationFrame", vi.fn());
-          -    setWindowVisible(true);
-          +    setWindowShown(true);
-               closeDialog();
-               useNoticeStore.setState({
-                 notice: { id: 0, kind: "info", message: "Ready" },
-          @@ -162,13 +155,13 @@ describe("useEmbeddedProvider", () => {
-               vi.unstubAllGlobals();
-             });
-           
-          -  it("leaves the pane alone until it knows whether the window is shown", async () => {
-          -    useLifecycleStore.setState({ status: null });
-          +  it("leaves the pane alone until the window has been shown", async () => {
-          +    setWindowShown(false);
-               render(<Harness />);
-               expect(providerGateway.show).not.toHaveBeenCalled();
-               expect(providerGateway.setVisibility).not.toHaveBeenCalled();
-           
-          -    act(() => setWindowVisible(true));
-          +    act(() => setWindowShown(true));
-               await waitFor(() => expect(paneIsOpen()).toBe(true));
-             });
-           
-          @@ -195,21 +188,6 @@ describe("useEmbeddedProvider", () => {
-               );
-             });
-           
-          -  it("shows no pane while the window is hidden", async () => {
-          -    setWindowVisible(false);
-          -    render(<Harness />);
-          -    expect(providerGateway.show).not.toHaveBeenCalled();
-          -
-          -    act(() => setWindowVisible(true));
-          -    await waitFor(() => expect(paneIsOpen()).toBe(true));
-          -
-          -    act(() => setWindowVisible(false));
-          -    expect(providerGateway.setVisibility).toHaveBeenLastCalledWith(
-          -      "chatgpt",
-          -      false,
-          -    );
-          -  });
-          -
-             it("keeps the pane hidden when a dialog opens while it is being created", async () => {
-               const finishPane = delayPane();
-               render(<Harness />);
-          diff --git a/src/features/providers/useEmbeddedProvider.ts b/src/features/providers/useEmbeddedProvider.ts
-          index 469a08f..f4842ea 100644
-          --- a/src/features/providers/useEmbeddedProvider.ts
-          +++ b/src/features/providers/useEmbeddedProvider.ts
-          @@ -25,23 +25,21 @@ type UseEmbeddedProviderResult = {
-           };
-           
-           // Shows the provider's pane over the host element and follows the layout. The
-          -// pane is visible only while the window is presented and no dialog covers it.
-          -// The first request creates it, unless the native side has loaded the page
-          -// already while the interface was starting.
-          +// pane is visible once the window has been shown, except while a dialog is open,
-          +// which it would cover. The first request creates it, unless the native side has
-          +// loaded the page already while the interface was starting.
-           //
-           // Layout is all this hook reports: the distances of the host element from the
-           // edges of the page. Where the pane ends up is decided natively, because the
-           // backend re-derives the pane's frame from them whenever the window itself moves
-           // or resizes. That split matters because the DOM cannot see a window resize that
-          -// AppKit has already applied, and this hook stops running altogether while the
-          -// window is hidden to the tray.
-          +// AppKit has already applied, and hears nothing about its layout while the window
-          +// is closed.
-           export function useEmbeddedProvider(): UseEmbeddedProviderResult {
-             const provider = useProviderStore((state) => state.provider);
-          -  const mainWindowVisible = useLifecycleStore(
-          -    (state) => state.status?.mainWindowVisible,
-          -  );
-          +  const windowShown = useLifecycleStore((state) => state.mainWindowShown);
-             const dialogOpen = useDialogStore((state) => state.dialog !== null);
-          -  const visible = mainWindowVisible === true && !dialogOpen;
-          +  const visible = windowShown && !dialogOpen;
-           
-             const hostRef = useRef<HTMLDivElement | null>(null);
-             // What the user should see by now, as a new object after every change.
-          @@ -125,9 +123,9 @@ export function useEmbeddedProvider(): UseEmbeddedProviderResult {
-             }, [ensureProvider]);
-           
-             useLayoutEffect(() => {
-          -    // Nothing to do until the state of the window is known. The native side may
-          -    // have opened the pane already, and a hidden page loads slowly.
-          -    if (mainWindowVisible === undefined) return;
-          +    // Leaves the pane alone until it hears that the window has been shown. The
-          +    // native side may have opened it already, and a hidden page loads slowly.
-          +    if (!windowShown) return;
-               if (!visible) {
-                 hidePane();
-                 return;
-          @@ -185,10 +183,10 @@ export function useEmbeddedProvider(): UseEmbeddedProviderResult {
-             }, [
-               ensureProvider,
-               hidePane,
-          -    mainWindowVisible,
-               provider,
-               readInsets,
-               visible,
-          +    windowShown,
-             ]);
-           
-             return { hostRef };
-          END_OF_PATCH
-          git diff --stat
-          build_as kept
-          cp scripts/check-app.sh "$RUNNER_TEMP/out/" && tar -czf "$RUNNER_TEMP/pair.tgz" -C "$RUNNER_TEMP/out" apps check-app.sh
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: pair
-          path: ${{ runner.temp }}/pair.tgz
-          retention-days: 3
-
-  planted:
-    runs-on: macos-26-intel
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 22.23.1
-      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
-        with:
-          toolchain: 1.88.0
-          targets: x86_64-apple-darwin
-      - name: Build
-        env:
-          APPLE_SIGNING_IDENTITY: "-"
-          TARGET: x86_64-apple-darwin
-          CARGO_PROFILE_RELEASE_LTO: "off"
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
-        run: |
-          git log -1 --format="built from %H" && npm ci
-          build_as() {
-            CARGO_TARGET_DIR="$RUNNER_TEMP/target" npm run tauri build -- --target "$TARGET" --bundles app
-            mkdir -p "$RUNNER_TEMP/out/apps/$1" && mv "$RUNNER_TEMP/target/$TARGET/release/bundle/macos/Prompter.app" "$RUNNER_TEMP/out/apps/$1/"
-          }
-          git apply --whitespace=nowarn <<'END_OF_PATCH'
-          diff --git a/contracts/ipc.json b/contracts/ipc.json
-          index 32fea2c..98b00da 100644
-          --- a/contracts/ipc.json
-          +++ b/contracts/ipc.json
-          @@ -201,9 +201,8 @@
-                 "version": 1,
-                 "action": "place_prompt"
-               },
-          -    "prompter://main-window-visibility": {
-          -      "version": 1,
-          -      "visible": false
-          +    "prompter://main-window-shown": {
-          +      "version": 2
-               },
-               "prompter://prompt-filled": {
-                 "version": 1,
-          @@ -246,9 +245,9 @@
-                 }
-               },
-               "appLifecycleStatus": {
-          -      "version": 1,
-          +      "version": 2,
-                 "launchAtLogin": "disabled",
-          -      "mainWindowVisible": true
-          +      "mainWindowShown": true
-               },
-               "quickCaptureStatus": {
-                 "version": 3,
-          @@ -291,7 +290,7 @@
-           
-             "errors": {
-               "appLifecycle": {
-          -      "version": 1,
-          +      "version": 2,
-                 "code": "launch_at_login_unavailable",
-                 "message": "A message for the user."
-               },
-          diff --git a/scripts/check-app.sh b/scripts/check-app.sh
-          index c0d8a69..70252f2 100755
-          --- a/scripts/check-app.sh
-          +++ b/scripts/check-app.sh
-          @@ -12,10 +12,11 @@
-           # app gets its own home folder, so it does not touch your settings.
-           #
-           # With --hands-on, it also uses the app as a person would: it closes a message,
-          -# opens a dialog, switches the provider and captures text from other apps. That
-          -# takes over the keyboard and replaces what you copied, so use it where nobody
-          -# is working. The program that runs it needs the Accessibility permission, which
-          -# GitHub's machines have, and hands it down to the app.
-          +# opens a dialog, switches the provider, closes the window and comes back, and
-          +# captures text from other apps. That takes over the keyboard and replaces what
-          +# you copied, so use it where nobody is working. The program that runs it needs
-          +# the Accessibility permission, which GitHub's machines have, and hands it down
-          +# to the app.
-           set -euo pipefail
-           
-           USAGE="Usage: check-app.sh <path to Prompter.app> [--hands-on]"
-          @@ -92,9 +93,13 @@ start_app() {
-             pid=$!
-           }
-           
-          +app_logged() {
-          +  grep -qF "$1" "$output"
-          +}
-          +
-           expect_entry() {
-             local deadline=$((SECONDS + SECONDS_TO_START))
-          -  until grep -qF "$1" "$output"; do
-          +  until app_logged "$1"; do
-               check_running "before it logged '$1'"
-               ((SECONDS < deadline)) || fail "The app did not log '$1' in time."
-               sleep 1
-          @@ -202,7 +207,7 @@ expect_capture() {
-             local entry="event=capture_completed request_id=capture-$captures "
-             press 'key code 38 using {option down, command down}' ||
-               fail "The shortcut could not be pressed: $(cat "$script_error")"
-          -  wait_until "capture $captures has ended" grep -qF "$entry" "$output"
-          +  wait_until "capture $captures has ended" app_logged "$entry"
-             [[ "$(grep -F "$entry" "$output")" == *"$1"* ]] ||
-               fail "Capture $captures should have ended with $1. $(situation)"
-             nothing_is_left_behind
-          @@ -210,7 +215,8 @@ expect_capture() {
-           
-           # The provider's page is a view of its own above the interface, which leaves room
-           # for it. This is how macOS describes both to a screen reader.
-          -window="window 1 of (first process whose unix id is $pid)"
-          +prompter="(first process whose unix id is $pid)"
-          +window="window 1 of $prompter"
-           page="group 2 of $window"
-           interface="UI element 1 of scroll area 1 of group 1 of group 1 of $window"
-           sidebar="group 1 of $interface"
-          @@ -242,6 +248,33 @@ prompter_is_in_front() {
-             [[ "$(tell "System Events" 'get unix id of first process whose frontmost is true')" == "$pid" ]]
-           }
-           
-          +# As ⌘Tab does it. A click in the Dock would also tell the app about it.
-          +bring_prompter_to_front() {
-          +  tell "System Events" "set frontmost of $prompter to true" >/dev/null
-          +  prompter_is_in_front
-          +}
-          +
-          +# Closing the window hides the whole app.
-          +window_is_closed() {
-          +  [[ "$(tell "System Events" "get visible of $prompter")" == false ]]
-          +}
-          +
-          +# Presses keys until they have worked. AppleScript can fail once, and another
-          +# app can be in front at that moment.
-          +press_until() {
-          +  local keys="$1"
-          +  shift
-          +  "$@" && return
-          +  prompter_is_in_front && press "$keys"
-          +  sleep 0.5
-          +  "$@"
-          +}
-          +
-          +close_window() {
-          +  wait_until "⌘W has closed the window" \
-          +    press_until 'keystroke "w" using command down' window_is_closed
-          +}
-          +
-           # Copying works only if Prompter's text box has the keyboard.
-           text_box_holds() {
-             prompter_is_in_front || return 1
-          @@ -270,16 +303,23 @@ echo "The page followed the layout of the interface, from $place to $(place_of "
-           press "click button \"Settings\" of $sidebar" ||
-             fail "The settings could not be opened: $(cat "$script_error")"
-           wait_until "the page has made way for a dialog" no_page_is_shown
-          -wait_until "Prompter is in front" prompter_is_in_front
-          -press 'key code 53' # Escape
-          -wait_until "the page is back after the dialog" page_fills_its_room
-          +sleep "$SECONDS_TO_SETTLE"
-          +wait_until "the page stays away from the dialog" no_page_is_shown
-          +wait_until "Escape has brought the page back" \
-          +  press_until 'key code 53' page_fills_its_room
-           
-          -press 'keystroke "1" using command down'
-          -expect_entry "event=provider_pane_shown provider=chatgpt"
-          +wait_until "⌘1 has opened ChatGPT's page" press_until \
-          +  'keystroke "1" using command down' \
-          +  app_logged "event=provider_pane_shown provider=chatgpt"
-           wait_until "ChatGPT's page has taken the place of Gemini's" page_fills_its_room
-           echo "The page made way for a dialog and for the page of another provider."
-           sleep "$SECONDS_TO_SETTLE"
-           
-          +close_window
-          +wait_until "Prompter is in front again" bring_prompter_to_front
-          +wait_until "the page has come back with the window" page_fills_its_room
-          +echo "The page came back with the window."
-          +
-           SELECTED="Selected in another app"
-           COPIED="Copied before the capture"
-           captures=0
-          @@ -301,9 +341,7 @@ wait_until "nothing in TextEdit is selected" select_nothing
-           expect_capture "code=CopyTimedOut"
-           
-           # Prompter often waits with its window closed.
-          -wait_until "Prompter is in front" prompter_is_in_front
-          -press 'keystroke "w" using command down'
-          -wait_until "Prompter's window is closed" grep -qF "event=red_close action=hide outcome=success" "$output"
-          +close_window
-           
-           # The Finder publishes no selected text, so this one has to be copied.
-           open -R "$home/note.txt"
-          diff --git a/scripts/measure-app.sh b/scripts/measure-app.sh
-          index 80852c0..81dc5c3 100755
-          --- a/scripts/measure-app.sh
-          +++ b/scripts/measure-app.sh
-          @@ -90,7 +90,7 @@ processes() {
-               done
-           }
-           
-          -page=""
-          +pane=""
-           settings=""
-           shown=""
-           for ((start = 1; start <= STARTS; start++)); do
-          @@ -98,7 +98,7 @@ for ((start = 1; start <= STARTS; start++)); do
-             sleep 2
-             start_app
-             wait_for "event=provider_pane_shown"
-          -  page+="$(milliseconds_until "event=provider_pane_created")"$'\n'
-          +  pane+="$(milliseconds_until "event=provider_pane_created")"$'\n'
-             settings+="$(milliseconds_until "event=settings_loaded")"$'\n'
-             shown+="$(milliseconds_until "event=provider_pane_shown")"$'\n'
-             sleep 2
-          @@ -113,7 +113,7 @@ sleep "$SECONDS_TO_SETTLE"
-           closed="$(processes "Window closed")"
-           machine="macOS $(sw_vers -productVersion), $(sysctl -n machdep.cpu.brand_string), $(sysctl -n hw.physicalcpu) cores"
-           size="$(du -sk "$APP" | awk '{ printf "%.1f", $1 / 1024 }')"
-          -page="$(median <<<"$page")"
-          +pane="$(median <<<"$pane")"
-           settings="$(median <<<"$settings")"
-           shown="$(median <<<"$shown")"
-           
-          @@ -122,7 +122,7 @@ tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}" <<REPORT
-           ### What the app needs
-           
-           - Disk space: $size MB, at most $LARGEST_SIZE_MB MB
-          -- Time until the app asks WebKit for the provider page: $page ms
-          +- Time until the provider pane is set up, with its page loading: $pane ms
-           - Time until the interface has its settings: $settings ms
-           - Time until the provider page is in its place: $shown ms
-           
-          diff --git a/src-tauri/src/app_lifecycle/mod.rs b/src-tauri/src/app_lifecycle/mod.rs
-          index 7ceaaea..e23d26b 100644
-          --- a/src-tauri/src/app_lifecycle/mod.rs
-          +++ b/src-tauri/src/app_lifecycle/mod.rs
-          @@ -19,19 +19,18 @@ pub(crate) const BACKGROUND_LAUNCH_ARG: &str = "--prompter-background";
-           
-           use crate::{platform, provider, MAIN_WINDOW_LABEL};
-           
-          -const CONTRACT_VERSION: u8 = 1;
-          -const VISIBILITY_EVENT: &str = "prompter://main-window-visibility";
-          +const CONTRACT_VERSION: u8 = 2;
-          +const SHOWN_EVENT: &str = "prompter://main-window-shown";
-           
-           #[derive(Debug, Default)]
-           struct LifecycleState {
-               ready: bool,
-               pending_activation: bool,
-          -    /// True once the window has been presented through an activation and until
-          -    /// the red-close button hides the app. System-level hides (⌘H) and
-          -    /// minimize are intentionally not tracked: native child webviews of a
-          -    /// hidden window do not render, so the frontend contract only needs the
-          -    /// presented/red-closed distinction.
-          -    visible: bool,
-          +    /// Whether the window has been shown, which a quiet start leaves to the
-          +    /// user. It stays true when the window closes. WebKit knows by itself that
-          +    /// a page in a hidden window cannot be seen, and macOS does not say when
-          +    /// ⌘Tab brings the window back.
-          +    shown: bool,
-               autostart_available: bool,
-           }
-           
-          @@ -165,15 +164,14 @@ fn present(actions: &mut impl MainWindowActions) -> Result<(), AppLifecycleError
-               Ok(())
-           }
-           
-          -fn emit_visibility<R: Runtime>(app: &AppHandle<R>, visible: bool) {
-          -    let payload = MainWindowVisibilityPayload {
-          +fn emit_shown<R: Runtime>(app: &AppHandle<R>) {
-          +    let payload = MainWindowShownPayload {
-                   version: CONTRACT_VERSION,
-          -        visible,
-               };
-          -    if let Err(error) = app.emit_to(MAIN_WINDOW_LABEL, VISIBILITY_EVENT, payload) {
-          +    if let Err(error) = app.emit_to(MAIN_WINDOW_LABEL, SHOWN_EVENT, payload) {
-                   warn!(
-                       target: "prompter::lifecycle",
-          -            "event=visibility_notification_failed visible={visible} reason={error}"
-          +            "event=shown_notification_failed reason={error}"
-                   );
-               }
-           }
-          @@ -299,11 +297,11 @@ pub(crate) fn request_activation<R: Runtime>(
-                   window: &window,
-               };
-               present(&mut actions)?;
-          -    state.visible = true;
-          +    state.shown = true;
-               state.pending_activation = false;
-               drop(state);
-           
-          -    emit_visibility(app, true);
-          +    emit_shown(app);
-               info!(
-                   target: "prompter::lifecycle",
-                   "event=activation source={} outcome=presented pid={} duration_ms={}",
-          @@ -338,39 +336,26 @@ pub(crate) fn handle_window_event<R: Runtime>(window: &Window<R>, event: &Window
-                   // Recorded before the app hides, so a hide that fails cannot also cost
-                   // the user the frame they left the window at.
-                   window_geometry::persist(app);
-          -        let coordinator = app.state::<AppLifecycleCoordinator>();
-          -        let mut state = coordinator
-          -            .state
-          -            .lock()
-          -            .unwrap_or_else(|poisoned| poisoned.into_inner());
-           
-                   match app.hide() {
-          -            Ok(()) => {
-          -                state.visible = false;
-          -                drop(state);
-          -                emit_visibility(app, false);
-          -                // `scripts/check-app.sh` waits for this event.
-          -                info!(
-          -                    target: "prompter::lifecycle",
-          -                    "event=red_close action=hide outcome=success pid={}",
-          -                    std::process::id()
-          -                );
-          -            }
-          -            Err(error) => {
-          -                warn!(
-          -                    target: "prompter::lifecycle",
-          -                    "event=red_close action=hide outcome=failure reason={error}"
-          -                );
-          -            }
-          +            // `scripts/measure-app.sh` waits for this event.
-          +            Ok(()) => info!(
-          +                target: "prompter::lifecycle",
-          +                "event=red_close action=hide outcome=success pid={}",
-          +                std::process::id()
-          +            ),
-          +            Err(error) => warn!(
-          +                target: "prompter::lifecycle",
-          +                "event=red_close action=hide outcome=failure reason={error}"
-          +            ),
-                   }
-               }
-           }
-           
-           #[derive(Debug, Clone, Copy, Serialize)]
-           #[serde(rename_all = "camelCase")]
-          -struct MainWindowVisibilityPayload {
-          +struct MainWindowShownPayload {
-               version: u8,
-          -    visible: bool,
-           }
-           
-           #[derive(Debug, Clone, Copy, Serialize)]
-          @@ -378,7 +363,7 @@ struct MainWindowVisibilityPayload {
-           pub(crate) struct AppLifecycleStatus {
-               version: u8,
-               launch_at_login: LaunchAtLoginState,
-          -    main_window_visible: bool,
-          +    main_window_shown: bool,
-           }
-           
-           #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-          @@ -413,25 +398,25 @@ impl AppLifecycleCommandError {
-               }
-           }
-           
-          -/// Whether the main window was shown and not closed since.
-          +/// Whether the main window has been shown since the app started.
-           pub(crate) fn is_main_window_shown<R: Runtime>(app: &AppHandle<R>) -> bool {
-               app.state::<AppLifecycleCoordinator>()
-                   .state
-                   .lock()
-                   .unwrap_or_else(|poisoned| poisoned.into_inner())
-          -        .visible
-          +        .shown
-           }
-           
-           fn lifecycle_status<R: Runtime>(
-               app: &AppHandle<R>,
-               coordinator: &AppLifecycleCoordinator,
-           ) -> AppLifecycleStatus {
-          -    let (main_window_visible, autostart_available) = {
-          +    let (main_window_shown, autostart_available) = {
-                   let state = coordinator
-                       .state
-                       .lock()
-                       .unwrap_or_else(|poisoned| poisoned.into_inner());
-          -        (state.visible, state.autostart_available)
-          +        (state.shown, state.autostart_available)
-               };
-               let launch_at_login = if !autostart_available {
-                   LaunchAtLoginState::Unavailable
-          @@ -452,7 +437,7 @@ fn lifecycle_status<R: Runtime>(
-               AppLifecycleStatus {
-                   version: CONTRACT_VERSION,
-                   launch_at_login,
-          -        main_window_visible,
-          +        main_window_shown,
-               }
-           }
-           
-          @@ -547,16 +532,15 @@ mod tests {
-                       json!(AppLifecycleStatus {
-                           version: CONTRACT_VERSION,
-                           launch_at_login: LaunchAtLoginState::Disabled,
-          -                main_window_visible: true,
-          +                main_window_shown: true,
-                       }),
-                       contract::entry("replies", "appLifecycleStatus")
-                   );
-                   assert_eq!(
-          -            json!(MainWindowVisibilityPayload {
-          +            json!(MainWindowShownPayload {
-                           version: CONTRACT_VERSION,
-          -                visible: false,
-                       }),
-          -            contract::entry("events", VISIBILITY_EVENT)
-          +            contract::entry("events", SHOWN_EVENT)
-                   );
-                   assert_eq!(
-                       json!(AppLifecycleCommandError {
-          diff --git a/src/app/App.test.tsx b/src/app/App.test.tsx
-          index 5e864b7..3938b44 100644
-          --- a/src/app/App.test.tsx
-          +++ b/src/app/App.test.tsx
-          @@ -110,16 +110,13 @@ describe("App", () => {
-               reply({
-                 get_app_lifecycle_status: {
-                   ...contract.replies.appLifecycleStatus,
-          -        mainWindowVisible: false,
-          +        mainWindowShown: false,
-                 },
-               });
-               await start();
-               expect(argumentsOf("show_provider_webview")).toEqual([]);
-           
-          -    await send("prompter://main-window-visibility", {
-          -      version: 1,
-          -      visible: true,
-          -    });
-          +    await send("prompter://main-window-shown");
-           
-               expect(argumentsOf("show_provider_webview")).toEqual([
-                 contract.commands.show_provider_webview,
-          diff --git a/src/app/contract.test.ts b/src/app/contract.test.ts
-          index 20c6425..e9920f2 100644
-          --- a/src/app/contract.test.ts
-          +++ b/src/app/contract.test.ts
-          @@ -11,7 +11,7 @@ import {
-             AppLifecycleErrorSchema,
-             AppLifecycleStatusSchema,
-             LaunchAtLoginSchema,
-          -  MainWindowVisibilitySchema,
-          +  MainWindowShownSchema,
-           } from "../features/lifecycle/model";
-           import {
-             providerGateway,
-          @@ -195,8 +195,7 @@ describe("contracts/ipc.json", () => {
-               expect(
-                 parsed(
-                   {
-          -          [APP_LIFECYCLE_EVENTS.mainWindowVisibility]:
-          -            MainWindowVisibilitySchema,
-          +          [APP_LIFECYCLE_EVENTS.mainWindowShown]: MainWindowShownSchema,
-                     [APP_SHORTCUT_EVENT]: AppShortcutEventSchema,
-                     [QUICK_CAPTURE_EVENTS.ready]: CaptureReadyEventSchema,
-                     [TAURI_EVENTS.promptFilled]: PromptFilledEventSchema,
-          diff --git a/src/features/lifecycle/gateway.test.ts b/src/features/lifecycle/gateway.test.ts
-          index 3ee976d..6519030 100644
-          --- a/src/features/lifecycle/gateway.test.ts
-          +++ b/src/features/lifecycle/gateway.test.ts
-          @@ -13,9 +13,9 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
-           vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
-           
-           const validStatus = {
-          -  version: 1 as const,
-          +  version: 2 as const,
-             launchAtLogin: "disabled" as const,
-          -  mainWindowVisible: true,
-          +  mainWindowShown: true,
-           };
-           
-           describe("application lifecycle gateway", () => {
-          @@ -52,7 +52,7 @@ describe("application lifecycle gateway", () => {
-               );
-             });
-           
-          -  it("subscribes to valid visibility events only", async () => {
-          +  it("reports the window as shown for valid events only", async () => {
-               let nativeHandler: ((event: { payload: unknown }) => void) | undefined;
-               const unlisten = vi.fn();
-               vi.mocked(listen).mockImplementationOnce((_event, handler) => {
-          @@ -61,23 +61,23 @@ describe("application lifecycle gateway", () => {
-               });
-               const handler = vi.fn();
-           
-          -    await expect(
-          -      appLifecycleGateway.onMainWindowVisibility(handler),
-          -    ).resolves.toBe(unlisten);
-          +    await expect(appLifecycleGateway.onMainWindowShown(handler)).resolves.toBe(
-          +      unlisten,
-          +    );
-               expect(listen).toHaveBeenCalledWith(
-          -      APP_LIFECYCLE_EVENTS.mainWindowVisibility,
-          +      APP_LIFECYCLE_EVENTS.mainWindowShown,
-                 expect.any(Function),
-               );
-           
-          -    nativeHandler?.({ payload: { version: 2, visible: true } });
-          -    nativeHandler?.({ payload: { version: 1, visible: true } });
-          +    nativeHandler?.({ payload: { version: 1 } });
-          +    expect(handler).not.toHaveBeenCalled();
-          +    nativeHandler?.({ payload: { version: 2 } });
-               expect(handler).toHaveBeenCalledOnce();
-          -    expect(handler).toHaveBeenCalledWith(true);
-             });
-           
-             it("does not expose unknown native error details", () => {
-               expect(normalizeAppLifecycleError("private native error")).toEqual({
-          -      version: 1,
-          +      version: 2,
-                 code: "launch_at_login_unavailable",
-                 message: "Prompter could not update Launch at Login. Please try again.",
-               });
-          diff --git a/src/features/lifecycle/gateway.ts b/src/features/lifecycle/gateway.ts
-          index 5169585..efa284c 100644
-          --- a/src/features/lifecycle/gateway.ts
-          +++ b/src/features/lifecycle/gateway.ts
-          @@ -3,7 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-           import {
-             AppLifecycleErrorSchema,
-             AppLifecycleStatusSchema,
-          -  MainWindowVisibilitySchema,
-          +  MainWindowShownSchema,
-             type AppLifecycleError,
-             type AppLifecycleStatus,
-           } from "./model";
-          @@ -14,7 +14,7 @@ export const APP_LIFECYCLE_COMMANDS = {
-           } as const;
-           
-           export const APP_LIFECYCLE_EVENTS = {
-          -  mainWindowVisibility: "prompter://main-window-visibility",
-          +  mainWindowShown: "prompter://main-window-shown",
-           } as const;
-           
-           export class AppLifecycleProtocolError extends Error {
-          @@ -35,7 +35,7 @@ export function normalizeAppLifecycleError(
-           ): AppLifecycleError {
-             return (
-               AppLifecycleErrorSchema.safeParse(error).data ?? {
-          -      version: 1,
-          +      version: 2,
-                 code: "launch_at_login_unavailable",
-                 message: "Prompter could not update Launch at Login. Please try again.",
-               }
-          @@ -55,15 +55,9 @@ export const appLifecycleGateway = {
-               );
-             },
-           
-          -  onMainWindowVisibility(
-          -    handler: (visible: boolean) => void,
-          -  ): Promise<UnlistenFn> {
-          -    return listen<unknown>(
-          -      APP_LIFECYCLE_EVENTS.mainWindowVisibility,
-          -      (event) => {
-          -        const { data } = MainWindowVisibilitySchema.safeParse(event.payload);
-          -        if (data) handler(data.visible);
-          -      },
-          -    );
-          +  onMainWindowShown(handler: () => void): Promise<UnlistenFn> {
-          +    return listen<unknown>(APP_LIFECYCLE_EVENTS.mainWindowShown, (event) => {
-          +      if (MainWindowShownSchema.safeParse(event.payload).success) handler();
-          +    });
-             },
-           };
-          diff --git a/src/features/lifecycle/model.test.ts b/src/features/lifecycle/model.test.ts
-          index 52ab6aa..121b05e 100644
-          --- a/src/features/lifecycle/model.test.ts
-          +++ b/src/features/lifecycle/model.test.ts
-          @@ -2,51 +2,43 @@ import { describe, expect, it } from "vitest";
-           import {
-             AppLifecycleErrorSchema,
-             AppLifecycleStatusSchema,
-          -  MainWindowVisibilitySchema,
-          +  MainWindowShownSchema,
-           } from "./model";
-           
-           describe("application lifecycle native contracts", () => {
-             it("parses lifecycle status and rejects unknown versions", () => {
-               const status = {
-          -      version: 1,
-          +      version: 2,
-                 launchAtLogin: "disabled",
-          -      mainWindowVisible: true,
-          +      mainWindowShown: true,
-               };
-           
-               expect(AppLifecycleStatusSchema.parse(status)).toEqual(status);
-               expect(
-          -      AppLifecycleStatusSchema.safeParse({ ...status, version: 2 }).success,
-          +      AppLifecycleStatusSchema.safeParse({ ...status, version: 1 }).success,
-               ).toBe(false);
-             });
-           
-          -  it("validates window visibility events", () => {
-          -    expect(
-          -      MainWindowVisibilitySchema.parse({ version: 1, visible: false }),
-          -    ).toEqual({
-          -      version: 1,
-          -      visible: false,
-          -    });
-          -    expect(
-          -      MainWindowVisibilitySchema.safeParse({ version: 1, visible: "false" })
-          -        .success,
-          -    ).toBe(false);
-          +  it("validates the event that the window was shown", () => {
-          +    expect(MainWindowShownSchema.parse({ version: 2 })).toEqual({ version: 2 });
-          +    expect(MainWindowShownSchema.safeParse({ version: 1 }).success).toBe(false);
-             });
-           
-             it("accepts only the public lifecycle error contract", () => {
-               expect(
-                 AppLifecycleErrorSchema.parse({
-          -        version: 1,
-          +        version: 2,
-                   code: "launch_at_login_unavailable",
-                   message: "Please try again.",
-                 }),
-               ).toEqual({
-          -      version: 1,
-          +      version: 2,
-                 code: "launch_at_login_unavailable",
-                 message: "Please try again.",
-               });
-               expect(
-                 AppLifecycleErrorSchema.safeParse({
-          -        version: 1,
-          +        version: 2,
-                   code: "native_details",
-                   message: "Sensitive",
-                 }).success,
-          diff --git a/src/features/lifecycle/model.ts b/src/features/lifecycle/model.ts
-          index ad3f0f6..8b9fd49 100644
-          --- a/src/features/lifecycle/model.ts
-          +++ b/src/features/lifecycle/model.ts
-          @@ -1,6 +1,6 @@
-           import { NonBlankString, z } from "../../shared/zod";
-           
-          -const ContractVersion = z.literal(1);
-          +const ContractVersion = z.literal(2);
-           
-           export const LaunchAtLoginSchema = z.enum([
-             "enabled",
-          @@ -11,14 +11,13 @@ export const LaunchAtLoginSchema = z.enum([
-           export const AppLifecycleStatusSchema = z.strictObject({
-             version: ContractVersion,
-             launchAtLogin: LaunchAtLoginSchema,
-          -  mainWindowVisible: z.boolean(),
-          +  mainWindowShown: z.boolean(),
-           });
-           
-           export type AppLifecycleStatus = z.infer<typeof AppLifecycleStatusSchema>;
-           
-          -export const MainWindowVisibilitySchema = z.strictObject({
-          +export const MainWindowShownSchema = z.strictObject({
-             version: ContractVersion,
-          -  visible: z.boolean(),
-           });
-           
-           export const AppLifecycleErrorSchema = z.strictObject({
-          diff --git a/src/features/lifecycle/store.test.ts b/src/features/lifecycle/store.test.ts
-          index ec81fab..c7968f0 100644
-          --- a/src/features/lifecycle/store.test.ts
-          +++ b/src/features/lifecycle/store.test.ts
-          @@ -11,25 +11,26 @@ vi.mock("./gateway", async (importOriginal) => {
-               appLifecycleGateway: {
-                 getStatus: vi.fn(),
-                 setLaunchAtLogin: vi.fn(),
-          -      onMainWindowVisibility: vi.fn(),
-          +      onMainWindowShown: vi.fn(),
-               },
-             };
-           });
-           
-           const lifecycleStatus = (
-             launchAtLogin: "enabled" | "disabled",
-          -  mainWindowVisible: boolean,
-          +  mainWindowShown = true,
-           ): AppLifecycleStatus => ({
-          -  version: 1,
-          +  version: 2,
-             launchAtLogin,
-          -  mainWindowVisible,
-          +  mainWindowShown,
-           });
-           
-           describe("application lifecycle store", () => {
-             beforeEach(() => {
-               vi.clearAllMocks();
-               useLifecycleStore.setState({
-          -      status: lifecycleStatus("disabled", true),
-          +      status: lifecycleStatus("disabled"),
-          +      mainWindowShown: false,
-                 isUpdatingLaunchAtLogin: false,
-               });
-               useNoticeStore.setState({
-          @@ -45,73 +46,52 @@ describe("application lifecycle store", () => {
-                 }),
-               );
-               vi.mocked(appLifecycleGateway.setLaunchAtLogin).mockResolvedValueOnce(
-          -      lifecycleStatus("enabled", true),
-          +      lifecycleStatus("enabled"),
-               );
-           
-               const refresh = useLifecycleStore.getState().refreshStatus();
-               await useLifecycleStore.getState().setLaunchAtLogin(true);
-          -    resolveRefresh(lifecycleStatus("disabled", true));
-          +    resolveRefresh(lifecycleStatus("disabled"));
-               await refresh;
-           
-               expect(useLifecycleStore.getState().status).toEqual(
-          -      lifecycleStatus("enabled", true),
-          +      lifecycleStatus("enabled"),
-               );
-             });
-           
-          -  it("ignores a refresh that predates a visibility event", async () => {
-          -    let resolveRefresh: (value: AppLifecycleStatus) => void = () => {};
-          -    vi.mocked(appLifecycleGateway.getStatus).mockReturnValueOnce(
-          -      new Promise((resolve) => {
-          -        resolveRefresh = resolve;
-          -      }),
-          -    );
-          -
-          -    const refresh = useLifecycleStore.getState().refreshStatus();
-          -    useLifecycleStore.getState().applyVisibility(false);
-          -    resolveRefresh(lifecycleStatus("disabled", true));
-          -    await refresh;
-          -
-          -    expect(useLifecycleStore.getState().status).toEqual(
-          -      lifecycleStatus("disabled", false),
-          -    );
-          -  });
-          -
-          -  it("asks again when the window opens before the first answer", async () => {
-          +  it("learns from the first answer that the window has been shown", async () => {
-               useLifecycleStore.setState({ status: null });
-          -    let resolveRefresh: (value: AppLifecycleStatus) => void = () => {};
-               vi.mocked(appLifecycleGateway.getStatus)
-          -      .mockReturnValueOnce(
-          -        new Promise((resolve) => {
-          -          resolveRefresh = resolve;
-          -        }),
-          -      )
-          -      .mockResolvedValueOnce(lifecycleStatus("enabled", true));
-          -
-          -    const refresh = useLifecycleStore.getState().refreshStatus();
-          -    useLifecycleStore.getState().applyVisibility(true);
-          -    resolveRefresh(lifecycleStatus("enabled", false));
-          -    await refresh;
-          +      .mockResolvedValueOnce(lifecycleStatus("disabled", false))
-          +      .mockResolvedValueOnce(lifecycleStatus("disabled", true));
-           
-          -    expect(useLifecycleStore.getState().status).toEqual(
-          -      lifecycleStatus("enabled", true),
-          -    );
-          +    await useLifecycleStore.getState().refreshStatus();
-          +    expect(useLifecycleStore.getState().mainWindowShown).toBe(false);
-          +    await useLifecycleStore.getState().refreshStatus();
-          +    expect(useLifecycleStore.getState().mainWindowShown).toBe(true);
-             });
-           
-          -  it("preserves a newer visibility event when a mutation response arrives", async () => {
-          -    let resolveUpdate: (value: AppLifecycleStatus) => void = () => {};
-          -    vi.mocked(appLifecycleGateway.setLaunchAtLogin).mockReturnValueOnce(
-          -      new Promise((resolve) => {
-          -        resolveUpdate = resolve;
-          -      }),
-          -    );
-          +  it.each([
-          +    ["getStatus", () => useLifecycleStore.getState().refreshStatus()],
-          +    ["setLaunchAtLogin", () => useLifecycleStore.getState().setLaunchAtLogin(true)],
-          +  ] as const)(
-          +    "remembers that the window was shown when %s gives an older answer",
-          +    async (command, ask) => {
-          +      let answer: (status: AppLifecycleStatus) => void = () => {};
-          +      vi.mocked(appLifecycleGateway[command]).mockReturnValueOnce(
-          +        new Promise((resolve) => {
-          +          answer = resolve;
-          +        }),
-          +      );
-           
-          -    const update = useLifecycleStore.getState().setLaunchAtLogin(true);
-          -    useLifecycleStore.getState().applyVisibility(false);
-          -    resolveUpdate(lifecycleStatus("enabled", true));
-          -    await update;
-          +      const asking = ask();
-          +      useLifecycleStore.setState({ mainWindowShown: true });
-          +      answer(lifecycleStatus("enabled", false));
-          +      await asking;
-           
-          -    expect(useLifecycleStore.getState().status).toEqual(
-          -      lifecycleStatus("enabled", false),
-          -    );
-          -  });
-          +      const { status, mainWindowShown } = useLifecycleStore.getState();
-          +      expect(status?.launchAtLogin).toBe("enabled");
-          +      expect(mainWindowShown).toBe(true);
-          +    },
-          +  );
-           });
-          diff --git a/src/features/lifecycle/store.ts b/src/features/lifecycle/store.ts
-          index c3c19fa..72cd8f8 100644
-          --- a/src/features/lifecycle/store.ts
-          +++ b/src/features/lifecycle/store.ts
-          @@ -5,29 +5,37 @@ import type { AppLifecycleStatus } from "./model";
-           
-           type LifecycleState = {
-             status: AppLifecycleStatus | null;
-          +  /** Never goes back to false, so an answer from before cannot undo it. */
-          +  mainWindowShown: boolean;
-             isUpdatingLaunchAtLogin: boolean;
-             refreshStatus: () => Promise<void>;
-             setLaunchAtLogin: (enabled: boolean) => Promise<void>;
-          -  applyVisibility: (visible: boolean) => void;
-           };
-           
-           let statusRequestGeneration = 0;
-           let launchUpdateGeneration = 0;
-          -let visibilityGeneration = 0;
-           
-           function invalidateStatusRequests(): void {
-             statusRequestGeneration += 1;
-           }
-           
-          +function adopt(status: AppLifecycleStatus) {
-          +  return (state: LifecycleState) => ({
-          +    status,
-          +    mainWindowShown: state.mainWindowShown || status.mainWindowShown,
-          +  });
-          +}
-          +
-           export const useLifecycleStore = create<LifecycleState>()((set, get) => ({
-             status: null,
-          +  mainWindowShown: false,
-             isUpdatingLaunchAtLogin: false,
-           
-             refreshStatus: async () => {
-               const generation = ++statusRequestGeneration;
-               try {
-                 const status = await appLifecycleGateway.getStatus();
-          -      if (generation === statusRequestGeneration) set({ status });
-          +      if (generation === statusRequestGeneration) set(adopt(status));
-               } catch {
-                 // The next window focus retries; the UI treats null as "checking".
-               }
-          @@ -35,7 +43,6 @@ export const useLifecycleStore = create<LifecycleState>()((set, get) => ({
-           
-             setLaunchAtLogin: async (enabled) => {
-               const generation = ++launchUpdateGeneration;
-          -    const visibilityAtStart = visibilityGeneration;
-               invalidateStatusRequests();
-               set({ isUpdatingLaunchAtLogin: true });
-               try {
-          @@ -43,15 +50,7 @@ export const useLifecycleStore = create<LifecycleState>()((set, get) => ({
-                 if (generation !== launchUpdateGeneration) return;
-           
-                 invalidateStatusRequests();
-          -      set((state) => ({
-          -        status: {
-          -          ...status,
-          -          mainWindowVisible:
-          -            visibilityGeneration !== visibilityAtStart && state.status
-          -              ? state.status.mainWindowVisible
-          -              : status.mainWindowVisible,
-          -        },
-          -      }));
-          +      set(adopt(status));
-                 publishNotice(
-                   "success",
-                   enabled
-          @@ -68,16 +67,4 @@ export const useLifecycleStore = create<LifecycleState>()((set, get) => ({
-                 }
-               }
-             },
-          -
-          -  applyVisibility: (visible) => {
-          -    visibilityGeneration += 1;
-          -    const { status, refreshStatus } = get();
-          -    if (!status) {
-          -      // The first answer is still on its way and may be older than this change.
-          -      void refreshStatus();
-          -      return;
-          -    }
-          -    invalidateStatusRequests();
-          -    set({ status: { ...status, mainWindowVisible: visible } });
-          -  },
-           }));
-          diff --git a/src/features/lifecycle/useAppLifecycle.ts b/src/features/lifecycle/useAppLifecycle.ts
-          index ede9b19..832e235 100644
-          --- a/src/features/lifecycle/useAppLifecycle.ts
-          +++ b/src/features/lifecycle/useAppLifecycle.ts
-          @@ -2,16 +2,16 @@ import { useEffect } from "react";
-           import { appLifecycleGateway } from "./gateway";
-           import { useLifecycleStore } from "./store";
-           
-          -// Binder hook: connects native window-visibility events to the lifecycle
-          -// store and refreshes the authoritative status on mount and window focus.
-          +// Binder hook: tells the lifecycle store when the window is shown, and
-          +// refreshes the authoritative status on mount and window focus.
-           export function useAppLifecycle(): void {
-             useEffect(() => {
-               let disposed = false;
-               let unlisten: (() => void) | undefined;
-           
-               void appLifecycleGateway
-          -      .onMainWindowVisibility((visible) => {
-          -        if (!disposed) useLifecycleStore.getState().applyVisibility(visible);
-          +      .onMainWindowShown(() => {
-          +        if (!disposed) useLifecycleStore.setState({ mainWindowShown: true });
-                 })
-                 .then((stopListening) => {
-                   if (disposed) {
-          diff --git a/src/features/providers/useEmbeddedProvider.test.tsx b/src/features/providers/useEmbeddedProvider.test.tsx
-          index b4bb146..a0050fc 100644
-          --- a/src/features/providers/useEmbeddedProvider.test.tsx
-          +++ b/src/features/providers/useEmbeddedProvider.test.tsx
-          @@ -68,10 +68,8 @@ function setProvider(provider: Provider) {
-             useProviderStore.setState({ provider, panelOpen: false });
-           }
-           
-          -function setWindowVisible(mainWindowVisible: boolean) {
-          -  useLifecycleStore.setState({
-          -    status: { version: 1, launchAtLogin: "disabled", mainWindowVisible },
-          -  });
-          +function setWindowShown(mainWindowShown: boolean) {
-          +  useLifecycleStore.setState({ mainWindowShown });
-           }
-           
-           /** Makes the pane take its time. Returns what opens it, or refuses it. */
-          @@ -107,11 +105,6 @@ function delayVisibility() {
-           /** What can come between a request for the pane and the next one. */
-           const DETOURS: [string, () => void, () => void][] = [
-             ["a dialog", () => openDialog({ kind: "settings" }), closeDialog],
-          -  [
-          -    "closing the window",
-          -    () => setWindowVisible(false),
-          -    () => setWindowVisible(true),
-          -  ],
-             [
-               "another provider",
-               () => setProvider("gemini"),
-          @@ -146,7 +139,7 @@ describe("useEmbeddedProvider", () => {
-                 vi.fn(() => 1),
-               );
-               vi.stubGlobal("cancelAnimationFrame", vi.fn());
-          -    setWindowVisible(true);
-          +    setWindowShown(true);
-               closeDialog();
-               useNoticeStore.setState({
-                 notice: { id: 0, kind: "info", message: "Ready" },
-          @@ -162,13 +155,13 @@ describe("useEmbeddedProvider", () => {
-               vi.unstubAllGlobals();
-             });
-           
-          -  it("leaves the pane alone until it knows whether the window is shown", async () => {
-          -    useLifecycleStore.setState({ status: null });
-          +  it("leaves the pane alone until the window has been shown", async () => {
-          +    setWindowShown(false);
-               render(<Harness />);
-               expect(providerGateway.show).not.toHaveBeenCalled();
-               expect(providerGateway.setVisibility).not.toHaveBeenCalled();
-           
-          -    act(() => setWindowVisible(true));
-          +    act(() => setWindowShown(true));
-               await waitFor(() => expect(paneIsOpen()).toBe(true));
-             });
-           
-          @@ -195,21 +188,6 @@ describe("useEmbeddedProvider", () => {
-               );
-             });
-           
-          -  it("shows no pane while the window is hidden", async () => {
-          -    setWindowVisible(false);
-          -    render(<Harness />);
-          -    expect(providerGateway.show).not.toHaveBeenCalled();
-          -
-          -    act(() => setWindowVisible(true));
-          -    await waitFor(() => expect(paneIsOpen()).toBe(true));
-          -
-          -    act(() => setWindowVisible(false));
-          -    expect(providerGateway.setVisibility).toHaveBeenLastCalledWith(
-          -      "chatgpt",
-          -      false,
-          -    );
-          -  });
-          -
-             it("keeps the pane hidden when a dialog opens while it is being created", async () => {
-               const finishPane = delayPane();
-               render(<Harness />);
-          diff --git a/src/features/providers/useEmbeddedProvider.ts b/src/features/providers/useEmbeddedProvider.ts
-          index 469a08f..f4842ea 100644
-          --- a/src/features/providers/useEmbeddedProvider.ts
-          +++ b/src/features/providers/useEmbeddedProvider.ts
-          @@ -25,23 +25,21 @@ type UseEmbeddedProviderResult = {
-           };
-           
-           // Shows the provider's pane over the host element and follows the layout. The
-          -// pane is visible only while the window is presented and no dialog covers it.
-          -// The first request creates it, unless the native side has loaded the page
-          -// already while the interface was starting.
-          +// pane is visible once the window has been shown, except while a dialog is open,
-          +// which it would cover. The first request creates it, unless the native side has
-          +// loaded the page already while the interface was starting.
-           //
-           // Layout is all this hook reports: the distances of the host element from the
-           // edges of the page. Where the pane ends up is decided natively, because the
-           // backend re-derives the pane's frame from them whenever the window itself moves
-           // or resizes. That split matters because the DOM cannot see a window resize that
-          -// AppKit has already applied, and this hook stops running altogether while the
-          -// window is hidden to the tray.
-          +// AppKit has already applied, and hears nothing about its layout while the window
-          +// is closed.
-           export function useEmbeddedProvider(): UseEmbeddedProviderResult {
-             const provider = useProviderStore((state) => state.provider);
-          -  const mainWindowVisible = useLifecycleStore(
-          -    (state) => state.status?.mainWindowVisible,
-          -  );
-          +  const windowShown = useLifecycleStore((state) => state.mainWindowShown);
-             const dialogOpen = useDialogStore((state) => state.dialog !== null);
-          -  const visible = mainWindowVisible === true && !dialogOpen;
-          +  const visible = windowShown && !dialogOpen;
-           
-             const hostRef = useRef<HTMLDivElement | null>(null);
-             // What the user should see by now, as a new object after every change.
-          @@ -125,9 +123,9 @@ export function useEmbeddedProvider(): UseEmbeddedProviderResult {
-             }, [ensureProvider]);
-           
-             useLayoutEffect(() => {
-          -    // Nothing to do until the state of the window is known. The native side may
-          -    // have opened the pane already, and a hidden page loads slowly.
-          -    if (mainWindowVisible === undefined) return;
-          +    // Leaves the pane alone until it hears that the window has been shown. The
-          +    // native side may have opened it already, and a hidden page loads slowly.
-          +    if (!windowShown) return;
-               if (!visible) {
-                 hidePane();
-                 return;
-          @@ -185,10 +183,10 @@ export function useEmbeddedProvider(): UseEmbeddedProviderResult {
-             }, [
-               ensureProvider,
-               hidePane,
-          -    mainWindowVisible,
-               provider,
-               readInsets,
-               visible,
-          +    windowShown,
-             ]);
-           
-             return { hostRef };
-          END_OF_PATCH
-          git diff --stat
-          perl -0pi -e 's/(remember\(provider, insets\);\n)    refresh\(app\);\n/$1/' src-tauri/src/provider/placement.rs && git diff -- src-tauri/src/provider/placement.rs | grep "^[-+]"
-          build_as follows-not; git checkout -q -- src-tauri/src/provider/placement.rs
-          perl -0pi -e 's/(\} else \{\n\s+)platform::hide_provider_pane\(&webview\)(\n\s+\};)/$1Ok(())$2/' src-tauri/src/provider/commands.rs && git diff -- src-tauri/src/provider/commands.rs | grep "^[-+]"
-          build_as hides-not; git checkout -q -- src-tauri/src/provider/commands.rs
-          perl -0pi -e 's/let should_show = visible && candidate == provider;/let should_show = visible;/' src-tauri/src/provider/commands.rs && git diff -- src-tauri/src/provider/commands.rs | grep "^[-+]"
-          build_as shows-both; git checkout -q -- src-tauri/src/provider/commands.rs
-
-          cp scripts/check-app.sh "$RUNNER_TEMP/out/" && tar -czf "$RUNNER_TEMP/planted.tgz" -C "$RUNNER_TEMP/out" apps check-app.sh
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: planted
-          path: ${{ runner.temp }}/planted.tgz
-          retention-days: 3
-
-  hands-on:
-    needs: [pair, planted]
-    name: hands-on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15-intel, macos-26-intel]
-    steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: pair
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: planted
-      - run: |
-          cat >return.sh <<'END_OF_FILE'
-          #!/usr/bin/env bash
-          # return.sh <version ...>: closes the window with ⌘W and comes back in several ways. Is the provider's page there, and does the app hear of it?
-          set -uo pipefail
-          work="$(mktemp -d)"; output="$work/output.txt"; pid=""
-          trap '[[ -n "$pid" ]] && kill "$pid" 2>/dev/null; rm -rf "$work"' EXIT
-          events() { osascript -e "tell application \"System Events\" to $1" 2>&1; }
-          front() { events 'get name of first process whose frontmost is true'; }
-          wait_for() { local end=$((SECONDS + $2)); until grep -qF "$1" "$output"; do ((SECONDS < end)) || { echo "!! '$1' did not come"; return 1; }; sleep 0.2; done; }
-          for version in "$@"; do
-            : >"$output"; mkdir -p "$work/$version"; HOME="$work/$version" "apps/$version/Prompter.app/Contents/MacOS/prompter" >"$output" 2>&1 & pid=$!
-            wait_for "event=provider_pane_shown" 90; sleep 8; it="(first process whose unix id is $pid)"
-            look() { echo "in front: $(front) | Prompter visible: $(events "get visible of $it") | windows: $(events "count windows of $it") | views in it: $(events "get {position, size} of every group of window 1 of $it")"; }
-            echo "RETURN $version at first | $(look)"
-            for way in tab front dock tab; do
-              events "set frontmost of $it to true" >/dev/null; sleep 1; events 'keystroke "w" using command down' >/dev/null; sleep 3
-              echo "RETURN $version closed | $(look)"; lines="$(wc -l <"$output")"
-              case "$way" in
-                tab) events 'key code 48 using command down' ;;
-                front) events "set frontmost of $it to true" ;;
-                dock) open "apps/$version/Prompter.app" ;;
-              esac >/dev/null 2>&1
-              sleep 5; echo "RETURN $version by $way | $(look) | the app says: $(tail -n +$((lines + 1)) "$output" | grep -oE "event=[a-z_]+( source=[a-z_]+)?" | tr '\n' ' ')"
-            done
-            kill "$pid"; wait "$pid" 2>/dev/null; pid=""; sleep 2
-          done
-          END_OF_FILE
-          cat >hands-on.sh <<'END_OF_FILE'
-          #!/usr/bin/env bash
-          # hands-on.sh <version ...>: the check that uses the app like a person. The new version has to pass, the others have to be found out.
-          set -uo pipefail
-          sw_vers -productVersion
-          for way in "$@"; do
-            start=$SECONDS; bash check-app.sh "apps/$way/Prompter.app" --hands-on >"$way.txt" 2>&1; echo "== $way: exit code $? after $((SECONDS - start)) s"
-            sed '/^Output of the app:/,$d' "$way.txt" | cut -c1-900
-            grep -E "event=(provider_|startup|red_close|shortcut_reg)" "$way.txt" | tail -8 | cut -c1-200 | sed 's/^/     /'
-          done
-          exit 0
-          END_OF_FILE
-          tar -xzf planted.tgz && tar -xzf pair.tgz && ls apps && bash return.sh now kept
-          bash hands-on.sh kept now follows-not hides-not shows-both kept
-
-  closed:
-    needs: [pair]
-    name: closed ${{ matrix.os }}
+  look:
+    name: look ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -2217,6 +23,8 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: pair
+          run-id: 52001089917
+          github-token: ${{ github.token }}
       - run: |
           cat >trial.m <<'END_OF_FILE'
           // For a trial only. Says when the interface and the provider's page have reached what a person waits for, and can tell
@@ -2283,6 +91,13 @@ jobs:
               "})();";
           static NSString *const counter = @"window.__frames = 0; { const ask = window.requestAnimationFrame.bind(window); window.requestAnimationFrame = (f) => { window.__frames++; return ask(f); }; }";
           static NSMutableArray<WKWebView *> *all;
+          static NSResponder *kept_responder;
+          static NSString *windowState(void) {
+              NSWindow *window = all.count ? all[0].window : nil; if (!window) return @"no window";
+              NSString *keyboard = window.firstResponder == window ? @"window" : NSStringFromClass(window.firstResponder.class);
+              for (NSUInteger i = 0; i < all.count; i++) if ([window.firstResponder isKindOfClass:NSView.class] && [(NSView *)window.firstResponder isDescendantOf:all[i]]) keyboard = [NSString stringWithFormat:@"view%lu", (unsigned long)i];
+              return [NSString stringWithFormat:@"key=%d main=%d app.key=%d active=%d hidden=%d visible=%d seen=%d mini=%d keyboard=%@", window.keyWindow, window.mainWindow, NSApp.keyWindow == window, NSApp.active, NSApp.hidden, window.visible, (window.occlusionState & NSWindowOcclusionStateVisible) != 0, window.miniaturized, keyboard];
+          }
           static void listLayers(CALayer *layer, NSMutableArray<NSString *> *rows, double *sum) {
               if (layer.contents) {
                   CGSize size = layer.bounds.size; CGFloat scale = layer.contentsScale; double megabytes = size.width * size.height * scale * scale * 4 / 1e6; *sum += megabytes;
@@ -2304,11 +119,12 @@ jobs:
               else if ([order isEqualToString:@"minimize"]) [window miniaturize:nil];
               else if ([order isEqualToString:@"restore"]) [window deminiaturize:nil];
               else if ([order isEqualToString:@"close"]) [window performClose:nil];
-              else if ([order isEqualToString:@"screen"]) {
-                  NSString *keyboard = NSStringFromClass(window.firstResponder.class);
-                  for (NSUInteger i = 0; i < all.count; i++) if ([window.firstResponder isKindOfClass:NSView.class] && [(NSView *)window.firstResponder isDescendantOf:all[i]]) keyboard = [NSString stringWithFormat:@"web view %lu", (unsigned long)i];
-                  fprintf(stderr, "answer %d window visible=%d key=%d app hidden=%d keyboard=%s page hidden=%d\n", order_number, window.visible, window.keyWindow, NSApp.hidden, keyboard.UTF8String, all.count > 1 && all[1].hidden); return;
-              }
+              else if ([order isEqualToString:@"apphide"]) [NSApp hide:nil];
+              else if ([order isEqualToString:@"orderout"]) [window orderOut:nil];
+              else if ([order isEqualToString:@"orderin"]) [window makeKeyAndOrderFront:nil];
+              else if ([order isEqualToString:@"nokeyboard"]) { kept_responder = window.firstResponder; [window makeFirstResponder:nil]; }
+              else if ([order isEqualToString:@"givekeyboard"]) [window makeFirstResponder:kept_responder];
+              else if ([order isEqualToString:@"screen"]) { fprintf(stderr, "answer %d %s\n", order_number, windowState().UTF8String); return; }
               else if ([order isEqualToString:@"layers"]) {
                   NSMutableArray<NSString *> *rows = [NSMutableArray new]; double sum = 0; listLayers(view.layer, rows, &sum);
                   fprintf(stderr, "answer %d %lu %lu layers with a picture, %.1f MB: %s\n", order_number, (unsigned long)number, (unsigned long)rows.count, sum, [rows componentsJoinedByString:@" | "].UTF8String); return;
@@ -2382,9 +198,12 @@ jobs:
               say([NSString stringWithFormat:@"window_fitted %@ to %@", NSStringFromRect(frame), NSStringFromRect(fitted)], now()); return fitted;
           }
           __attribute__((constructor)) static void prepare(void) {
-              for (NSString *name in @[NSApplicationDidHideNotification, NSApplicationDidUnhideNotification]) [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {
-                  say([name isEqualToString:NSApplicationDidHideNotification] ? @"app_hidden" : @"app_unhidden", now());
-              }];
+              for (NSString *name in @[NSApplicationWillHideNotification, NSApplicationDidHideNotification, NSApplicationWillUnhideNotification, NSApplicationDidUnhideNotification, NSApplicationDidBecomeActiveNotification, NSApplicationDidResignActiveNotification,
+                  NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification, NSWindowDidBecomeMainNotification, NSWindowDidResignMainNotification, NSWindowDidMiniaturizeNotification, NSWindowDidDeminiaturizeNotification, @"NSWindowDidOrderOffScreenNotification", @"NSWindowDidOrderOnScreenNotification"])
+                  [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {
+                      if ([note.object isKindOfClass:NSWindow.class] && (!all.count || note.object != all[0].window)) return;
+                      say([NSString stringWithFormat:@"note %@ %@", [[name stringByReplacingOccurrencesOfString:@"Notification" withString:@""] stringByReplacingOccurrencesOfString:@"NS" withString:@""], windowState()], now());
+                  }];
               launched = atof(getenv("LAUNCHED") ?: "0") * 1000;
               if (getenv("TRIAL_COMMANDS")) listenTo(getenv("TRIAL_COMMANDS"));
               if (getenv("TRIAL_SMALL")) method_setImplementation(class_getInstanceMethod(NSWindow.class, @selector(constrainFrameRect:toScreen:)), (IMP)fitIntoSmallScreen);
@@ -2392,78 +211,367 @@ jobs:
               original = method_setImplementation(method, (IMP)replacement);
           }
           END_OF_FILE
-          cat >reopen.sh <<'END_OF_FILE'
+          cat >look.sh <<'END_OF_FILE'
           #!/usr/bin/env bash
-          # reopen.sh <blocks> <times> <version ...>: closes the window and opens it as a click in the Dock does. When has the provider's page been drawn again?
-          # Times in ms since macOS has brought the app back.
+          # look.sh <version> <provider>: closes, hides and covers the window in every way. What does AppKit say about it, what does each page believe,
+          # what do all processes of Prompter cost then, and where is the text cursor afterwards?
           set -uo pipefail
-          blocks="$1"; times="$2"; shift 2; ways=("$@"); work="$(mktemp -d)"; output="$work/output.txt"; pid=""; sent=0; said=""
+          way="$1" provider="$2"; work="$(mktemp -d)"; output="$work/output.txt"; pid=""; sent=0; said=""
           trap '[[ -n "$pid" ]] && kill "$pid" 2>/dev/null; rm -rf "$work"' EXIT
-          mkfifo "$work/commands"
-          tell() { local end=$((SECONDS + 20)) line; sent=$((sent + 1)); echo "$1" >"$work/commands"; until line="$(grep -m 1 "^[0-9]* answer $sent " "$output")"; do ((SECONDS < end)) || { said="no answer"; echo "!! no answer to order $sent: ${1:0:60}"; return 1; }; sleep 0.1; done; said="$(cut -d' ' -f4- <<<"$line" | cut -c1-400)"; }
-          wait_for() { local end=$((SECONDS + $2)); until (($(grep -cF "$1" "$output") >= ${3:-1})); do ((SECONDS < end)) || { echo "!! '$1' did not come"; return 1; }; sleep 0.1; done; }
-          free() { top -l 2 -s 1 -n 0 | awk '/^CPU usage/ { v = $7 } END { print int(v) }'; }
-          quiet() { local end=$((SECONDS + $1)) f; while f="$(free)"; ((f < 85)); do ((SECONDS < end)) || break; sleep 2; done; echo "$f"; }
-          sudo -n mdutil -a -i off >/dev/null 2>&1; echo "FREE $(quiet 300) after $SECONDS s"
-          for ((block = 0; block < blocks; block++)); do
-            for ((i = 0; i < ${#ways[@]}; i++)); do
-              way="${ways[(i + block) % ${#ways[@]}]}"; : >"$output"; sent=0; home="$work/home-$way"; mkdir -p "$home"; LAUNCHED="$(perl -MTime::HiRes=time -e 'printf "%.3f", time')"; export LAUNCHED
-              env HOME="$home" TRIAL_COMMANDS="$work/commands" DYLD_INSERT_LIBRARIES="$PWD/trial.dylib" "apps/$way/Prompter.app/Contents/MacOS/prompter" > >(perl -MTime::HiRes=time -ne 'BEGIN { $| = 1 } printf "%d %s", (time - $ENV{LAUNCHED}) * 1000, $_' >"$output") 2>&1 &
-              pid=$!; wait_for " page_load" 60; wait_for " editor" 10; sleep 8; tell "1 focus"; sleep 1; tell "0 screen"; echo "KEYBOARD $way open: $said"
-              for ((time = 1; time <= times; time++)); do
-                hidden="$(grep -c " app_hidden" "$output")"; tell "0 close"; wait_for " app_hidden" 20 "$((hidden + 1))"; sleep 2; lines="$(wc -l <"$output")"
-                drawn="$(grep -c " page_drawn" "$output")"; open "apps/$way/Prompter.app"; wait_for " page_drawn" 20 "$((drawn + 1))"; sleep 2; tail -n +$((lines + 1)) "$output" >"$work/part.txt"
-                awk -v head="REOPEN $way $block $time" '$2 == "trial" && $4 == "app_unhidden" { t = $3 } $2 == "trial" && $4 == "page_now_visible" { v = $3 } $2 == "trial" && $4 == "page_drawn" { d = $3 } /event=activation/ { a = $1 } /event=provider_pane_shown/ { s = $1 }
-                  END { printf "%s activated %s pane_shown %s page_visible %s page_drawn %s\n", head, (a == "" ? "-" : a - t), (s == "" ? "-" : s - t), (v == "" ? "-" : v - t), (d == "" ? "-" : d - t) }' "$work/part.txt"
-              done
-              tell "0 screen"; echo "KEYBOARD $way after coming back: $said"
-              if ((block == 0)); then tail -n 40 "$work/part.txt" | cut -c1-260 | sed "s/^/LAST $way /"; fi
-              kill "$pid"; wait "$pid" 2>/dev/null; pid=""; sleep 2
-            done
-          done
-          END_OF_FILE
-          cat >closed.sh <<'END_OF_FILE'
-          #!/usr/bin/env bash
-          # closed.sh <steps> <version ...>: closes the window and notes every 30 s what each process of Prompter does from then on: processor time in % of
-          # one core, how often per second it woke an idle processor, and its memory. If one still wakes up at the end, a sample says what for.
-          set -uo pipefail
-          steps="$1"; shift; work="$(mktemp -d)"; output="$work/output.txt"; pid=""; sent=0; said=""
-          trap '[[ -n "$pid" ]] && kill "$pid" 2>/dev/null; rm -rf "$work"' EXIT
-          mkfifo "$work/commands"
+          mkfifo "$work/commands"; : >"$output"
           helpers() { launchctl print "pid/$pid" | awk '$1 == "services" { l = 1; next } $1 == "}" { l = 0 } l && $1 > 0 { print $1 }'; }
           name_of() { basename "$(ps -o comm= -p "$1")" | sed -e 's/com.apple.WebKit.//' -e 's/com.apple.SafariPlatformSupport.//'; }
           used() { local p; for p in "$pid" $(helpers); do echo "$p $(name_of "$p") $(ps -o cputime= -p "$p" | awk '{ split($1, t, ":"); print (t[1] * 60 + t[2]) * 1000 }')"; done; }
-          tell() { local end=$((SECONDS + 20)) line; sent=$((sent + 1)); echo "$1" >"$work/commands"; until line="$(grep -m 1 "^[0-9]* answer $sent " "$output")"; do ((SECONDS < end)) || { said="no answer"; echo "!! no answer to order $sent: ${1:0:60}"; return 1; }; sleep 0.1; done; said="$(cut -d' ' -f4- <<<"$line" | cut -c1-400)"; }
+          tell() { local end=$((SECONDS + 20)) line; sent=$((sent + 1)); echo "$1" >"$work/commands"; until line="$(grep -m 1 "^[0-9]* answer $sent " "$output")"; do ((SECONDS < end)) || { said="no answer"; echo "!! no answer to order $sent: ${1:0:60}"; return 1; }; sleep 0.1; done; said="$(cut -d' ' -f4- <<<"$line" | cut -c1-600)"; }
           wait_for() { local end=$((SECONDS + $2)); until grep -qF "$1" "$output"; do ((SECONDS < end)) || { echo "!! '$1' did not come"; return 1; }; sleep 0.2; done; }
           free() { top -l 2 -s 1 -n 0 | awk '/^CPU usage/ { v = $7 } END { print int(v) }'; }
           quiet() { local end=$((SECONDS + $1)) f; while f="$(free)"; ((f < 85)); do ((SECONDS < end)) || break; sleep 2; done; echo "$f"; }
-          rest() { # <version> <situation> <seconds>
-            local flags=() p; for p in "$pid" $(helpers); do flags+=(-pid "$p"); done
-            used >"$work/a.txt"; top -c d -l 2 -s "$3" "${flags[@]}" -stats pid,idlew >"$work/top.txt" 2>&1; used >"$work/b.txt"; top -l 1 "${flags[@]}" -stats pid,mem >"$work/mem.txt" 2>&1
-            echo "CLOSED $1 $2$(awk -v s="$3" 'FILENAME ~ /a.txt/ { a[$1] = $3; next } FILENAME ~ /top.txt/ { if (/^PID/) t++; else if (t == 2 && $1 + 0 > 0) w[$1 + 0] = $2 + 0; next } FILENAME ~ /mem.txt/ { if (/^PID/) l = 1; else if (l) m[$1 + 0] = $2; next } ($1 in a) { printf " %s:%s=%.2f,%.1f,%s", $2, $1, ($3 - a[$1]) / s / 10, w[$1] / s, m[$1] }' "$work/a.txt" "$work/top.txt" "$work/mem.txt" "$work/b.txt")"
-            awk -v s="$3" '/^PID/ { t++; next } t == 2 && $2 + 0 >= 3 * s { print $1 + 0 }' "$work/top.txt" >"$work/busy.txt"
+          events() { osascript -e "tell application \"System Events\" to $1" 2>&1; }
+          it() { echo "(first process whose unix id is $pid)"; }
+          cost() { used >"$work/a.txt"; sleep "${1:-12}"; used >"$work/b.txt"; awk -v s="${1:-12}" 'FNR == NR { a[$1] = $3; next } ($1 in a) { d = ($3 - a[$1]) / s / 10; sum += d; if (d >= 0.05) t = t sprintf(" %s:%s=%.2f", $2, $1, d) } END { printf "all=%.2f%s", sum, t }' "$work/a.txt" "$work/b.txt"; }
+          page='js (() => { const e = document.activeElement, s = getSelection(); return JSON.stringify({ focus: document.hasFocus(), hidden: document.hidden, at: e ? e.localName + "#" + e.id : "", caret: e && "selectionStart" in e ? e.selectionStart : (s.rangeCount ? s.anchorOffset + " in " + (s.anchorNode.data || s.anchorNode.nodeName).slice(0, 20) : "none") }); })()'
+          report() { # <what> [seconds to measure]
+            local window interface provider_page; tell "0 screen"; window="$said"; tell "0 $page"; interface="$said"; tell "1 $page"; provider_page="$said"
+            echo "LOOK $way | $1 | $window | in front: $(events 'get name of first process whose frontmost is true') | interface $interface | page $provider_page${2:+ | $(cost "$2")}"
           }
-          state="js JSON.stringify({ focus: document.hasFocus(), at: document.activeElement.localName + '#' + document.activeElement.id, hidden: document.hidden, moving: document.getAnimations().filter((a) => a.playState === 'running').length })"
+          notes() { tail -n +"$lines" "$output" | awk '$2 == "trial" && $4 == "note" { $1 = ""; print }' | sed "s/^/NOTE $way $1 /" | head -24; lines="$(($(wc -l <"$output") + 1))"; }
+          front() { events "set frontmost of $(it) to true" >/dev/null; sleep 1; }
+          leave() { # <way>
+            case "$1" in
+              button) events "click (first button of window 1 of $(it) whose subrole is \"AXCloseButton\")" ;;
+              order) tell "0 close" ;;
+              keys) events 'keystroke "w" using command down' ;;
+              hide) events 'keystroke "h" using command down' ;;
+              apphide) tell "0 apphide" ;;
+              finder) events 'set frontmost of process "Finder" to true' ;;
+              minimize) tell "0 minimize" ;;
+            esac >/dev/null
+          }
+          settings="$work/Library/Application Support/app.prompter.desktop"; mkdir -p "$settings"; echo "{\"provider\":\"$provider\"}" >"$settings/settings.json"
           sudo -n mdutil -a -i off >/dev/null 2>&1; echo "FREE $(quiet 300) after $SECONDS s"
-          for way in "$@"; do
-            : >"$output"; sent=0; home="$work/home-$way"; mkdir -p "$home"; LAUNCHED="$(perl -MTime::HiRes=time -e 'printf "%.3f", time')"; export LAUNCHED
-            # With "env" only the app gets the library, not the program that stamps the time.
-            env HOME="$home" TRIAL_COMMANDS="$work/commands" DYLD_INSERT_LIBRARIES="$PWD/trial.dylib" "apps/$way/Prompter.app/Contents/MacOS/prompter" > >(perl -MTime::HiRes=time -ne 'BEGIN { $| = 1 } printf "%d %s", (time - $ENV{LAUNCHED}) * 1000, $_' >"$output") 2>&1 &
-            pid=$!
-            wait_for "event=provider_pane_created" 60; wait_for " page_load" 30; sleep 40; rest "$way" open 20
-            tell "0 close"; closed=$SECONDS; sleep 2; tell "1 $state"; echo "STATE $way window closed: $said"
-            for ((step = 1; step <= steps; step++)); do rest "$way" "$((SECONDS - closed))" 30; done
-            for p in $(cat "$work/busy.txt"); do
-              echo "BUSY $way $(name_of "$p"):$p"; sudo -n sample "$p" 5 10 -mayDie -file "$work/sample.txt" >/dev/null 2>&1
-              { grep -E "^ +[0-9]+ Thread_" "$work/sample.txt" | sort | uniq -c | sort -rn | head -30; sed -n '/Sort by top of stack/,/^$/p' "$work/sample.txt" | head -30; grep -E "scaveng|DisplayLink|displayDidRefresh|RunLoopTimer|fireTimers" "$work/sample.txt" | sed 's/^[ +!:|]*//' | cut -c1-140 | sort | uniq -c | sort -rn | head -12; } | sed "s/^/SAMPLE $p /"
-            done
-            tell "1 $state"; echo "STATE $way at the end: $said"
-            kill "$pid"; wait "$pid" 2>/dev/null; pid=""; sleep 2
+          LAUNCHED="$(perl -MTime::HiRes=time -e 'printf "%.3f", time')"; export LAUNCHED
+          # Only if it is set, because the library takes an empty one for "inside".
+          extra=(); [[ -n "${DRAWING-}" ]] && extra=("DRAWING=$DRAWING")
+          env HOME="$work" ${extra[@]+"${extra[@]}"} TRIAL_COMMANDS="$work/commands" DYLD_INSERT_LIBRARIES="$PWD/trial.dylib" "apps/$way/Prompter.app/Contents/MacOS/prompter" > >(perl -MTime::HiRes=time -ne 'BEGIN { $| = 1 } printf "%d %s", (time - $ENV{LAUNCHED}) * 1000, $_' >"$output") 2>&1 &
+          pid=$!; wait_for "event=provider_pane_created" 60; wait_for " page_load" 40; wait_for " editor" 20; sleep 25; lines=1
+          grep -oE "drawing in a process.*" "$output" | head -1
+          write='js (() => { const e = document.activeElement; document.execCommand("insertText", false, "one two three"); if ("selectionStart" in e) e.setSelectionRange(5, 5); else { const w = document.createTreeWalker(e, NodeFilter.SHOW_TEXT), n = w.nextNode(); if (n) getSelection().collapse(n, 5); } return "written"; })()'
+          own='js (() => { const d = document.createElement("div"); d.id = "trial"; d.contentEditable = "true"; d.textContent = "one two three"; d.style.cssText = "position:fixed;left:20px;top:80px;width:300px;height:40px;background:#fff;color:#000;z-index:99999"; document.body.append(d); d.focus(); getSelection().collapse(d.firstChild, 5); return "added"; })()'
+          focus_box="js (() => { const e = [...document.querySelectorAll(\"$([[ "$provider" == gemini ]] && echo ".ql-editor[contenteditable='true']" || echo "#prompt-textarea, textarea")\")].find((x) => x.getClientRects().length); if (!e) return 'no box'; e.focus(); return e.localName + '#' + e.id; })()"
+          front; tell "1 focus"; tell "1 $focus_box"; echo "BOX $way $said"; tell "1 $write"; notes start; report "page, open" 12
+          for how in button order keys hide apphide finder minimize; do
+            leave "$how"; sleep 3; report "page, $how" 12; notes "$how"
+            [[ "$how" == minimize ]] && { tell "0 restore"; sleep 1; }
+            open "apps/$way/Prompter.app"; sleep 3; report "page, back after $how"; notes "back after $how"
           done
+          # The cursor in Prompter's own text box.
+          front; tell "0 focus"; tell "0 js (() => { document.querySelector('textarea').focus(); return document.activeElement.localName; })()"; tell "0 $write"; report "interface, open" 12
+          for how in button hide finder; do leave "$how"; sleep 3; report "interface, $how" 12; open "apps/$way/Prompter.app"; sleep 3; report "interface, back after $how"; done
+          # Without the keyboard while the window is closed, and given back afterwards.
+          front; tell "1 focus"; tell "1 $focus_box"; tell "1 $write"; report "page again"; tell "0 nokeyboard"; tell "0 close"; sleep 3; report "page, no keyboard, closed" 12
+          open "apps/$way/Prompter.app"; sleep 3; tell "0 givekeyboard"; sleep 1; report "page, keyboard given back"
+          # The same with a rich editor whose text cursor stands in the middle.
+          tell "1 $own"; report "rich editor, open"; leave order; sleep 3; report "rich editor, closed" 12; open "apps/$way/Prompter.app"; sleep 3; report "rich editor, back"
+          tell "0 nokeyboard"; sleep 1; tell "0 givekeyboard"; sleep 1; report "rich editor, keyboard taken and given back"
+          # The window taken off the screen by itself before the app hides.
+          tell "1 $own"; lines="$(($(wc -l <"$output") + 1))"; tell "0 orderout"; sleep 1; report "ordered out"; tell "0 apphide"; sleep 3; report "ordered out, then hidden" 12; notes "ordered out"
+          front; sleep 2; report "ordered out, back by front"; tell "0 orderin"; sleep 2; report "ordered out, ordered in"; notes "ordered in"
+          kill "$pid"; wait "$pid" 2>/dev/null; pid=""
+          exit 0
           END_OF_FILE
           clang -dynamiclib -fobjc-arc -framework WebKit -framework AppKit -framework QuartzCore trial.m -o trial.dylib
-          tar -xzf pair.tgz && for app in apps/*/Prompter.app; do codesign --force --sign - "$app"; done; ls apps
+          tar -xzf *.tgz && for app in apps/*/Prompter.app; do codesign --force --sign - "$app"; done; ls apps
           sw_vers -productVersion; sysctl -n machdep.cpu.brand_string hw.physicalcpu
-          bash reopen.sh 4 6 now kept
-          bash closed.sh 20 now kept
+          bash look.sh kept chatgpt; bash look.sh now chatgpt; bash look.sh kept gemini
 
+  arm:
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22.23.1
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
+        with:
+          toolchain: 1.88.0
+          targets: aarch64-apple-darwin
+      - env:
+          APPLE_SIGNING_IDENTITY: "-"
+        run: |
+          git log -1 --format="built from %H" && npm ci && npm run tauri build -- --target aarch64-apple-darwin --bundles app
+          mkdir -p apps/kept && mv src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Prompter.app apps/kept/ && tar -czf arm.tgz apps
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: arm
+          path: arm.tgz
+          retention-days: 3
+
+  look-arm:
+    needs: [arm]
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: arm
+      - run: |
+          cat >trial.m <<'END_OF_FILE'
+          // For a trial only. Says when the interface and the provider's page have reached what a person waits for, and can tell
+          // WebKit whether to draw pages in a process of its own, as it does on Macs with four cores or more.
+          #import <WebKit/WebKit.h>
+          #import <QuartzCore/QuartzCore.h>
+          #import <objc/runtime.h>
+          #import <fcntl.h>
+          #import <libproc.h>
+          #import <mach/mach_time.h>
+          @interface _WKFeature : NSObject
+          @property (nonatomic, readonly, copy) NSString *key;
+          @end
+          @interface WKPreferences (Trial)
+          + (NSArray<_WKFeature *> *)_features;
+          - (BOOL)_isEnabledForFeature:(_WKFeature *)feature;
+          - (void)_setEnabled:(BOOL)value forFeature:(_WKFeature *)feature;
+          @end
+          @interface WKWebView (Trial)
+          - (void)_doAfterNextPresentationUpdate:(void (^)(void))block;
+          - (void)_setOverrideDeviceScaleFactor:(CGFloat)scale;
+          - (pid_t)_webProcessIdentifier;
+          - (pid_t)_provisionalWebProcessIdentifier;
+          @end
+          static double launched;
+          static double now(void) { return [NSDate date].timeIntervalSince1970 * 1000; }
+          static void say(NSString *name, double time) { fprintf(stderr, "trial %.0f %s\n", time - launched, name.UTF8String); }
+          static void later(void (^block)(void)) { dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_MSEC), dispatch_get_main_queue(), block); }
+          static void watchInterface(WKWebView *view) {
+              if (!view.URL || view.loading) { later(^{ watchInterface(view); }); return; }
+              [view evaluateJavaScript:@"!!document.querySelector('.sidebar')" completionHandler:^(id there, NSError *error) {
+                  if (![there boolValue]) { later(^{ watchInterface(view); }); return; }
+                  say(@"interface_built", now());
+                  [view _doAfterNextPresentationUpdate:^{ say(@"interface_on_screen", now()); }];
+              }];
+          }
+          @interface PageWatch : NSObject <WKScriptMessageHandler>
+          @end
+          @implementation PageWatch
+          - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
+              if ([message.body isKindOfClass:NSArray.class] && [message.body count] == 2) say([message.body[0] description], [message.body[1] doubleValue]);
+          }
+          - (void)observeValueForKeyPath:(NSString *)path ofObject:(WKWebView *)view change:(NSDictionary *)change context:(void *)context {
+              say(view.loading ? @"loading" : @"loaded", now());
+          }
+          @end
+          static NSString *const probe = @"(() => {"
+              "if (location.protocol !== 'https:') return;"
+              "const at = (time) => performance.timeOrigin + time, say = (name, time) => webkit.messageHandlers.trial.postMessage([name, time]);"
+              "say('page_start', at(0)); say('page_' + document.visibilityState, at(performance.now()));"
+              "try { new PerformanceObserver((list) => { for (const e of list.getEntries()) say(e.name.replace('first-contentful-paint', 'page_paint'), at(e.startTime)); }).observe({ type: 'paint', buffered: true }); } catch {}"
+              "document.addEventListener('visibilitychange', () => { say('page_now_' + document.visibilityState, at(performance.now()));"
+              "  if (!document.hidden) requestAnimationFrame(() => requestAnimationFrame(() => say('page_drawn', at(performance.now())))); });"
+              "addEventListener('DOMContentLoaded', () => say('page_dom', at(performance.now())));"
+              "addEventListener('load', () => { const n = performance.getEntriesByType('navigation')[0]; say('page_load', at(performance.now()));"
+              "  if (n) { say('page_request', at(n.requestStart)); say('page_answer', at(n.responseStart)); say('page_received', at(n.responseEnd)); }"
+              "  setTimeout(() => say('page_is ' + JSON.stringify({ at: location.hostname + location.pathname, title: document.title, elements: document.querySelectorAll('*').length, seen: document.visibilityState,"
+              "    boxes: Object.fromEntries(boxes.map((s) => [s, document.querySelectorAll(s).length])), now: document.activeElement && document.activeElement.localName + '#' + document.activeElement.id }), at(performance.now())), 1500); });"
+              "const boxes = location.hostname === 'gemini.google.com' ? [\"rich-textarea .ql-editor[contenteditable='true']\", \".ql-editor[contenteditable='true']\", \"div[contenteditable='true']\", 'textarea']"
+              "  : ['#prompt-textarea', \"div.ProseMirror[contenteditable='true']\", \"div[contenteditable='true'][data-virtualkeyboard]\", \"main div[contenteditable='true']\", 'textarea'];"
+              "const usable = (e) => e.getClientRects().length && !e.disabled && !e.readOnly && (e.isContentEditable || e.localName === 'textarea');"
+              "const look = () => { for (const s of boxes) for (const e of document.querySelectorAll(s)) if (usable(e)) { watch.disconnect(); say('editor', at(performance.now())); say('editor_is ' + s + ' ' + e.localName, at(performance.now())); return; } };"
+              "const watch = new MutationObserver(look); watch.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['contenteditable', 'id'] });"
+              "})();";
+          static NSString *const counter = @"window.__frames = 0; { const ask = window.requestAnimationFrame.bind(window); window.requestAnimationFrame = (f) => { window.__frames++; return ask(f); }; }";
+          static NSMutableArray<WKWebView *> *all;
+          static NSResponder *kept_responder;
+          static NSString *windowState(void) {
+              NSWindow *window = all.count ? all[0].window : nil; if (!window) return @"no window";
+              NSString *keyboard = window.firstResponder == window ? @"window" : NSStringFromClass(window.firstResponder.class);
+              for (NSUInteger i = 0; i < all.count; i++) if ([window.firstResponder isKindOfClass:NSView.class] && [(NSView *)window.firstResponder isDescendantOf:all[i]]) keyboard = [NSString stringWithFormat:@"view%lu", (unsigned long)i];
+              return [NSString stringWithFormat:@"key=%d main=%d app.key=%d active=%d hidden=%d visible=%d seen=%d mini=%d keyboard=%@", window.keyWindow, window.mainWindow, NSApp.keyWindow == window, NSApp.active, NSApp.hidden, window.visible, (window.occlusionState & NSWindowOcclusionStateVisible) != 0, window.miniaturized, keyboard];
+          }
+          static void listLayers(CALayer *layer, NSMutableArray<NSString *> *rows, double *sum) {
+              if (layer.contents) {
+                  CGSize size = layer.bounds.size; CGFloat scale = layer.contentsScale; double megabytes = size.width * size.height * scale * scale * 4 / 1e6; *sum += megabytes;
+                  [rows addObject:[NSString stringWithFormat:@"%@ %@ %.0fx%.0f@%.0f %@ %.2f MB", NSStringFromClass(layer.class), layer.name ?: @"-", size.width, size.height, scale, NSStringFromClass([layer.contents class]), megabytes]];
+              }
+              for (CALayer *child in layer.sublayers) listLayers(child, rows, sum);
+          }
+          // Obeys what the script writes into the pipe TRIAL_COMMANDS: "<number of the web view> hide | show | minimize | restore | close | js <code>".
+          static void obey(NSString *line) {
+              static int orders; int order_number = ++orders;
+              NSUInteger space = [line rangeOfString:@" "].location; if (space == NSNotFound) return;
+              NSUInteger number = [line substringToIndex:space].integerValue; NSString *order = [line substringFromIndex:space + 1];
+              if (number >= all.count) { fprintf(stderr, "answer %d no web view %lu\n", order_number, (unsigned long)number); return; }
+              WKWebView *view = all[number]; NSWindow *window = all[0].window;
+              if ([order isEqualToString:@"hide"]) view.hidden = YES;
+              else if ([order isEqualToString:@"show"]) view.hidden = NO;
+              else if ([order hasPrefix:@"corners "]) { CGFloat radius = [order substringFromIndex:8].doubleValue; view.layer.cornerRadius = radius; view.layer.masksToBounds = radius > 0; }
+              else if ([order isEqualToString:@"focus"]) [window makeFirstResponder:view];
+              else if ([order isEqualToString:@"minimize"]) [window miniaturize:nil];
+              else if ([order isEqualToString:@"restore"]) [window deminiaturize:nil];
+              else if ([order isEqualToString:@"close"]) [window performClose:nil];
+              else if ([order isEqualToString:@"apphide"]) [NSApp hide:nil];
+              else if ([order isEqualToString:@"orderout"]) [window orderOut:nil];
+              else if ([order isEqualToString:@"orderin"]) [window makeKeyAndOrderFront:nil];
+              else if ([order isEqualToString:@"nokeyboard"]) { kept_responder = window.firstResponder; [window makeFirstResponder:nil]; }
+              else if ([order isEqualToString:@"givekeyboard"]) [window makeFirstResponder:kept_responder];
+              else if ([order isEqualToString:@"screen"]) { fprintf(stderr, "answer %d %s\n", order_number, windowState().UTF8String); return; }
+              else if ([order isEqualToString:@"layers"]) {
+                  NSMutableArray<NSString *> *rows = [NSMutableArray new]; double sum = 0; listLayers(view.layer, rows, &sum);
+                  fprintf(stderr, "answer %d %lu %lu layers with a picture, %.1f MB: %s\n", order_number, (unsigned long)number, (unsigned long)rows.count, sum, [rows componentsJoinedByString:@" | "].UTF8String); return;
+              }
+              else if ([order hasPrefix:@"js "]) { [view evaluateJavaScript:[order substringFromIndex:3] completionHandler:^(id result, NSError *error) { fprintf(stderr, "answer %d %lu %s\n", order_number, (unsigned long)number, [error ?: result description].UTF8String); }]; return; }
+              fprintf(stderr, "answer %d done %s\n", order_number, line.UTF8String);
+          }
+          static void listenTo(const char *path) {
+              dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                  // Open for writing too, so that the pipe never ends. Closing it after each writer lost what the next one had written.
+                  FILE *file = fdopen(open(path, O_RDWR), "r"); if (!file) return; char line[8000];
+                  while (fgets(line, sizeof line, file)) { NSString *order = [@(line) stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet]; dispatch_async(dispatch_get_main_queue(), ^{ obey(order); }); }
+              });
+          }
+          // Processor time in ms, or -1 if there is no such process any more.
+          static double processorTimeOf(pid_t pid) {
+              static mach_timebase_info_data_t base; if (!base.denom) mach_timebase_info(&base);
+              struct proc_taskinfo info; if (proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &info, sizeof info) != (int)sizeof info) return -1;
+              return (double)(info.pti_total_user + info.pti_total_system) * base.numer / base.denom / 1e6;
+          }
+          // ChatGPT's page begins in one process and goes on in another. Says what each process had used when it ended.
+          static void watchProcesses(WKWebView *view) {
+              static NSMutableDictionary<NSNumber *, NSNumber *> *used; if (!used) used = [NSMutableDictionary new];
+              for (NSNumber *pid in @[@([view _webProcessIdentifier]), @([view _provisionalWebProcessIdentifier])]) if (pid.intValue > 0 && !used[pid]) used[pid] = @0;
+              for (NSNumber *pid in used.allKeys) {
+                  double time = processorTimeOf(pid.intValue);
+                  if (time >= 0) used[pid] = @(time);
+                  else { say([NSString stringWithFormat:@"process_ended %@=%.0f", pid, used[pid].doubleValue], now()); [used removeObjectForKey:pid]; }
+              }
+              dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ watchProcesses(view); });
+          }
+          static IMP original;
+          static int views;
+          static id replacement(id self, SEL command, CGRect frame, WKWebViewConfiguration *configuration) {
+              static PageWatch *watch; views++;
+              NSString *wanted = NSProcessInfo.processInfo.environment[@"DRAWING"];
+              for (_WKFeature *feature in [WKPreferences _features]) {
+                  if (![feature.key isEqualToString:@"UseGPUProcessForDOMRenderingEnabled"]) continue;
+                  BOOL before = [configuration.preferences _isEnabledForFeature:feature];
+                  if (wanted) [configuration.preferences _setEnabled:[wanted isEqualToString:@"separate"] forFeature:feature];
+                  if (views == 1) fprintf(stderr, "drawing in a process of its own: %d, by itself %d\n", [configuration.preferences _isEnabledForFeature:feature], before);
+              }
+              if (views == 2) {
+                  say(@"pane_begun", now()); watch = [PageWatch new];
+                  WKContentWorld *world = [WKContentWorld worldWithName:@"trial"];
+                  [configuration.userContentController addScriptMessageHandler:watch contentWorld:world name:@"trial"];
+                  [configuration.userContentController addUserScript:[[WKUserScript alloc] initWithSource:probe injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES inContentWorld:world]];
+              }
+              int number = views;
+              if (getenv("TRIAL_COMMANDS")) [configuration.userContentController addUserScript:[[WKUserScript alloc] initWithSource:counter injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
+              WKWebView *view = ((id (*)(id, SEL, CGRect, id))original)(self, command, frame, configuration);
+              if (getenv("TRIAL_COMMANDS")) { if (!all) all = [NSMutableArray new]; [all addObject:view]; }
+              if (getenv("TRIAL_SCALE")) [view _setOverrideDeviceScaleFactor:atof(getenv("TRIAL_SCALE"))];
+              if (number == 1 && !getenv("TRIAL_QUIET")) dispatch_async(dispatch_get_main_queue(), ^{ watchInterface(view); });
+              if (number == 2) {
+                  if (getenv("TRIAL_PROCESSES")) dispatch_async(dispatch_get_main_queue(), ^{ watchProcesses(view); });
+                  say(@"pane_made", now()); [view addObserver:watch forKeyPath:@"loading" options:0 context:NULL]; __block NSString *last = nil;
+                  [NSNotificationCenter.defaultCenter addObserverForName:NSViewFrameDidChangeNotification object:view queue:nil usingBlock:^(NSNotification *note) {
+                      NSRect place = view.frame, room = view.superview.bounds; NSString *text = [NSString stringWithFormat:@"pane_place x=%.0f y=%.0f w=%.0f h=%.0f in %.0fx%.0f flipped=%d hidden=%d", place.origin.x, place.origin.y, place.size.width, place.size.height, room.size.width, room.size.height, view.superview.flipped, view.hidden];
+                      if (![text isEqualToString:last]) { last = text; say(text, now()); }
+                  }];
+                  say([NSString stringWithFormat:@"pane_first x=%.0f w=%.0f h=%.0f", frame.origin.x, frame.size.width, frame.size.height], now());
+              }
+              return view;
+          }
+          // AppKit asks this when a window comes onto the screen. Answers as on a screen of 1024x768 with the menu bar and the Dock.
+          static NSRect fitIntoSmallScreen(id self, SEL command, NSRect frame, NSScreen *screen) {
+              NSRect room = NSMakeRect(0, 70, 1024, 673), fitted = frame;
+              fitted.size.width = MIN(frame.size.width, room.size.width); fitted.size.height = MIN(frame.size.height, room.size.height);
+              fitted.origin.x = MAX(NSMinX(room), MIN(frame.origin.x, NSMaxX(room) - fitted.size.width)); fitted.origin.y = MAX(NSMinY(room), MIN(frame.origin.y, NSMaxY(room) - fitted.size.height));
+              say([NSString stringWithFormat:@"window_fitted %@ to %@", NSStringFromRect(frame), NSStringFromRect(fitted)], now()); return fitted;
+          }
+          __attribute__((constructor)) static void prepare(void) {
+              for (NSString *name in @[NSApplicationWillHideNotification, NSApplicationDidHideNotification, NSApplicationWillUnhideNotification, NSApplicationDidUnhideNotification, NSApplicationDidBecomeActiveNotification, NSApplicationDidResignActiveNotification,
+                  NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification, NSWindowDidBecomeMainNotification, NSWindowDidResignMainNotification, NSWindowDidMiniaturizeNotification, NSWindowDidDeminiaturizeNotification, @"NSWindowDidOrderOffScreenNotification", @"NSWindowDidOrderOnScreenNotification"])
+                  [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {
+                      if ([note.object isKindOfClass:NSWindow.class] && (!all.count || note.object != all[0].window)) return;
+                      say([NSString stringWithFormat:@"note %@ %@", [[name stringByReplacingOccurrencesOfString:@"Notification" withString:@""] stringByReplacingOccurrencesOfString:@"NS" withString:@""], windowState()], now());
+                  }];
+              launched = atof(getenv("LAUNCHED") ?: "0") * 1000;
+              if (getenv("TRIAL_COMMANDS")) listenTo(getenv("TRIAL_COMMANDS"));
+              if (getenv("TRIAL_SMALL")) method_setImplementation(class_getInstanceMethod(NSWindow.class, @selector(constrainFrameRect:toScreen:)), (IMP)fitIntoSmallScreen);
+              Method method = class_getInstanceMethod(WKWebView.class, @selector(initWithFrame:configuration:));
+              original = method_setImplementation(method, (IMP)replacement);
+          }
+          END_OF_FILE
+          cat >look.sh <<'END_OF_FILE'
+          #!/usr/bin/env bash
+          # look.sh <version> <provider>: closes, hides and covers the window in every way. What does AppKit say about it, what does each page believe,
+          # what do all processes of Prompter cost then, and where is the text cursor afterwards?
+          set -uo pipefail
+          way="$1" provider="$2"; work="$(mktemp -d)"; output="$work/output.txt"; pid=""; sent=0; said=""
+          trap '[[ -n "$pid" ]] && kill "$pid" 2>/dev/null; rm -rf "$work"' EXIT
+          mkfifo "$work/commands"; : >"$output"
+          helpers() { launchctl print "pid/$pid" | awk '$1 == "services" { l = 1; next } $1 == "}" { l = 0 } l && $1 > 0 { print $1 }'; }
+          name_of() { basename "$(ps -o comm= -p "$1")" | sed -e 's/com.apple.WebKit.//' -e 's/com.apple.SafariPlatformSupport.//'; }
+          used() { local p; for p in "$pid" $(helpers); do echo "$p $(name_of "$p") $(ps -o cputime= -p "$p" | awk '{ split($1, t, ":"); print (t[1] * 60 + t[2]) * 1000 }')"; done; }
+          tell() { local end=$((SECONDS + 20)) line; sent=$((sent + 1)); echo "$1" >"$work/commands"; until line="$(grep -m 1 "^[0-9]* answer $sent " "$output")"; do ((SECONDS < end)) || { said="no answer"; echo "!! no answer to order $sent: ${1:0:60}"; return 1; }; sleep 0.1; done; said="$(cut -d' ' -f4- <<<"$line" | cut -c1-600)"; }
+          wait_for() { local end=$((SECONDS + $2)); until grep -qF "$1" "$output"; do ((SECONDS < end)) || { echo "!! '$1' did not come"; return 1; }; sleep 0.2; done; }
+          free() { top -l 2 -s 1 -n 0 | awk '/^CPU usage/ { v = $7 } END { print int(v) }'; }
+          quiet() { local end=$((SECONDS + $1)) f; while f="$(free)"; ((f < 85)); do ((SECONDS < end)) || break; sleep 2; done; echo "$f"; }
+          events() { osascript -e "tell application \"System Events\" to $1" 2>&1; }
+          it() { echo "(first process whose unix id is $pid)"; }
+          cost() { used >"$work/a.txt"; sleep "${1:-12}"; used >"$work/b.txt"; awk -v s="${1:-12}" 'FNR == NR { a[$1] = $3; next } ($1 in a) { d = ($3 - a[$1]) / s / 10; sum += d; if (d >= 0.05) t = t sprintf(" %s:%s=%.2f", $2, $1, d) } END { printf "all=%.2f%s", sum, t }' "$work/a.txt" "$work/b.txt"; }
+          page='js (() => { const e = document.activeElement, s = getSelection(); return JSON.stringify({ focus: document.hasFocus(), hidden: document.hidden, at: e ? e.localName + "#" + e.id : "", caret: e && "selectionStart" in e ? e.selectionStart : (s.rangeCount ? s.anchorOffset + " in " + (s.anchorNode.data || s.anchorNode.nodeName).slice(0, 20) : "none") }); })()'
+          report() { # <what> [seconds to measure]
+            local window interface provider_page; tell "0 screen"; window="$said"; tell "0 $page"; interface="$said"; tell "1 $page"; provider_page="$said"
+            echo "LOOK $way | $1 | $window | in front: $(events 'get name of first process whose frontmost is true') | interface $interface | page $provider_page${2:+ | $(cost "$2")}"
+          }
+          notes() { tail -n +"$lines" "$output" | awk '$2 == "trial" && $4 == "note" { $1 = ""; print }' | sed "s/^/NOTE $way $1 /" | head -24; lines="$(($(wc -l <"$output") + 1))"; }
+          front() { events "set frontmost of $(it) to true" >/dev/null; sleep 1; }
+          leave() { # <way>
+            case "$1" in
+              button) events "click (first button of window 1 of $(it) whose subrole is \"AXCloseButton\")" ;;
+              order) tell "0 close" ;;
+              keys) events 'keystroke "w" using command down' ;;
+              hide) events 'keystroke "h" using command down' ;;
+              apphide) tell "0 apphide" ;;
+              finder) events 'set frontmost of process "Finder" to true' ;;
+              minimize) tell "0 minimize" ;;
+            esac >/dev/null
+          }
+          settings="$work/Library/Application Support/app.prompter.desktop"; mkdir -p "$settings"; echo "{\"provider\":\"$provider\"}" >"$settings/settings.json"
+          sudo -n mdutil -a -i off >/dev/null 2>&1; echo "FREE $(quiet 300) after $SECONDS s"
+          LAUNCHED="$(perl -MTime::HiRes=time -e 'printf "%.3f", time')"; export LAUNCHED
+          # Only if it is set, because the library takes an empty one for "inside".
+          extra=(); [[ -n "${DRAWING-}" ]] && extra=("DRAWING=$DRAWING")
+          env HOME="$work" ${extra[@]+"${extra[@]}"} TRIAL_COMMANDS="$work/commands" DYLD_INSERT_LIBRARIES="$PWD/trial.dylib" "apps/$way/Prompter.app/Contents/MacOS/prompter" > >(perl -MTime::HiRes=time -ne 'BEGIN { $| = 1 } printf "%d %s", (time - $ENV{LAUNCHED}) * 1000, $_' >"$output") 2>&1 &
+          pid=$!; wait_for "event=provider_pane_created" 60; wait_for " page_load" 40; wait_for " editor" 20; sleep 25; lines=1
+          grep -oE "drawing in a process.*" "$output" | head -1
+          write='js (() => { const e = document.activeElement; document.execCommand("insertText", false, "one two three"); if ("selectionStart" in e) e.setSelectionRange(5, 5); else { const w = document.createTreeWalker(e, NodeFilter.SHOW_TEXT), n = w.nextNode(); if (n) getSelection().collapse(n, 5); } return "written"; })()'
+          own='js (() => { const d = document.createElement("div"); d.id = "trial"; d.contentEditable = "true"; d.textContent = "one two three"; d.style.cssText = "position:fixed;left:20px;top:80px;width:300px;height:40px;background:#fff;color:#000;z-index:99999"; document.body.append(d); d.focus(); getSelection().collapse(d.firstChild, 5); return "added"; })()'
+          focus_box="js (() => { const e = [...document.querySelectorAll(\"$([[ "$provider" == gemini ]] && echo ".ql-editor[contenteditable='true']" || echo "#prompt-textarea, textarea")\")].find((x) => x.getClientRects().length); if (!e) return 'no box'; e.focus(); return e.localName + '#' + e.id; })()"
+          front; tell "1 focus"; tell "1 $focus_box"; echo "BOX $way $said"; tell "1 $write"; notes start; report "page, open" 12
+          for how in button order keys hide apphide finder minimize; do
+            leave "$how"; sleep 3; report "page, $how" 12; notes "$how"
+            [[ "$how" == minimize ]] && { tell "0 restore"; sleep 1; }
+            open "apps/$way/Prompter.app"; sleep 3; report "page, back after $how"; notes "back after $how"
+          done
+          # The cursor in Prompter's own text box.
+          front; tell "0 focus"; tell "0 js (() => { document.querySelector('textarea').focus(); return document.activeElement.localName; })()"; tell "0 $write"; report "interface, open" 12
+          for how in button hide finder; do leave "$how"; sleep 3; report "interface, $how" 12; open "apps/$way/Prompter.app"; sleep 3; report "interface, back after $how"; done
+          # Without the keyboard while the window is closed, and given back afterwards.
+          front; tell "1 focus"; tell "1 $focus_box"; tell "1 $write"; report "page again"; tell "0 nokeyboard"; tell "0 close"; sleep 3; report "page, no keyboard, closed" 12
+          open "apps/$way/Prompter.app"; sleep 3; tell "0 givekeyboard"; sleep 1; report "page, keyboard given back"
+          # The same with a rich editor whose text cursor stands in the middle.
+          tell "1 $own"; report "rich editor, open"; leave order; sleep 3; report "rich editor, closed" 12; open "apps/$way/Prompter.app"; sleep 3; report "rich editor, back"
+          tell "0 nokeyboard"; sleep 1; tell "0 givekeyboard"; sleep 1; report "rich editor, keyboard taken and given back"
+          # The window taken off the screen by itself before the app hides.
+          tell "1 $own"; lines="$(($(wc -l <"$output") + 1))"; tell "0 orderout"; sleep 1; report "ordered out"; tell "0 apphide"; sleep 3; report "ordered out, then hidden" 12; notes "ordered out"
+          front; sleep 2; report "ordered out, back by front"; tell "0 orderin"; sleep 2; report "ordered out, ordered in"; notes "ordered in"
+          kill "$pid"; wait "$pid" 2>/dev/null; pid=""
+          exit 0
+          END_OF_FILE
+          clang -dynamiclib -fobjc-arc -framework WebKit -framework AppKit -framework QuartzCore trial.m -o trial.dylib
+          tar -xzf *.tgz && for app in apps/*/Prompter.app; do codesign --force --sign - "$app"; done; ls apps
+          sw_vers -productVersion; sysctl -n machdep.cpu.brand_string hw.physicalcpu
+          DRAWING=separate bash look.sh kept chatgpt; bash look.sh kept chatgpt
