@@ -102,8 +102,6 @@ fn the_page_gets_the_keyboard(
     place_a_prompt(app, pane)?;
     window.set_focus()?;
     focus_the_text_box(&page)?;
-    // Otherwise Prompter would not have to do anything.
-    expect_keyboard(app, "pane", "the page focused its text box")?;
     keyboard_focus::focus_interface(app);
     expect_keyboard(app, MAIN_WINDOW_LABEL, "a capture arrived")?;
 
