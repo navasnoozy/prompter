@@ -90,7 +90,7 @@ processes() {
     done
 }
 
-page=""
+pane=""
 settings=""
 shown=""
 for ((start = 1; start <= STARTS; start++)); do
@@ -98,7 +98,7 @@ for ((start = 1; start <= STARTS; start++)); do
   sleep 2
   start_app
   wait_for "event=provider_pane_shown"
-  page+="$(milliseconds_until "event=provider_pane_created")"$'\n'
+  pane+="$(milliseconds_until "event=provider_pane_created")"$'\n'
   settings+="$(milliseconds_until "event=settings_loaded")"$'\n'
   shown+="$(milliseconds_until "event=provider_pane_shown")"$'\n'
   sleep 2
@@ -113,7 +113,7 @@ sleep "$SECONDS_TO_SETTLE"
 closed="$(processes "Window closed")"
 machine="macOS $(sw_vers -productVersion), $(sysctl -n machdep.cpu.brand_string), $(sysctl -n hw.physicalcpu) cores"
 size="$(du -sk "$APP" | awk '{ printf "%.1f", $1 / 1024 }')"
-page="$(median <<<"$page")"
+pane="$(median <<<"$pane")"
 settings="$(median <<<"$settings")"
 shown="$(median <<<"$shown")"
 
@@ -122,7 +122,7 @@ tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}" <<REPORT
 ### What the app needs
 
 - Disk space: $size MB, at most $LARGEST_SIZE_MB MB
-- Time until the app asks WebKit for the provider page: $page ms
+- Time until the provider pane is set up, with its page loading: $pane ms
 - Time until the interface has its settings: $settings ms
 - Time until the provider page is in its place: $shown ms
 

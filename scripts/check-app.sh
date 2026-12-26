@@ -12,10 +12,11 @@
 # app gets its own home folder, so it does not touch your settings.
 #
 # With --hands-on, it also uses the app as a person would: it closes a message,
-# opens a dialog, switches the provider and captures text from other apps. That
-# takes over the keyboard and replaces what you copied, so use it where nobody
-# is working. The program that runs it needs the Accessibility permission, which
-# GitHub's machines have, and hands it down to the app.
+# opens a dialog, switches the provider, closes the window and comes back, and
+# captures text from other apps. That takes over the keyboard and replaces what
+# you copied, so use it where nobody is working. The program that runs it needs
+# the Accessibility permission, which GitHub's machines have, and hands it down
+# to the app.
 set -euo pipefail
 
 USAGE="Usage: check-app.sh <path to Prompter.app> [--hands-on]"
@@ -92,9 +93,13 @@ start_app() {
   pid=$!
 }
 
+app_logged() {
+  grep -qF "$1" "$output"
+}
+
 expect_entry() {
   local deadline=$((SECONDS + SECONDS_TO_START))
-  until grep -qF "$1" "$output"; do
+  until app_logged "$1"; do
     check_running "before it logged '$1'"
     ((SECONDS < deadline)) || fail "The app did not log '$1' in time."
     sleep 1
@@ -202,7 +207,7 @@ expect_capture() {
   local entry="event=capture_completed request_id=capture-$captures "
   press 'key code 38 using {option down, command down}' ||
     fail "The shortcut could not be pressed: $(cat "$script_error")"
-  wait_until "capture $captures has ended" grep -qF "$entry" "$output"
+  wait_until "capture $captures has ended" app_logged "$entry"
   [[ "$(grep -F "$entry" "$output")" == *"$1"* ]] ||
     fail "Capture $captures should have ended with $1. $(situation)"
   nothing_is_left_behind
@@ -210,7 +215,8 @@ expect_capture() {
 
 # The provider's page is a view of its own above the interface, which leaves room
 # for it. This is how macOS describes both to a screen reader.
-window="window 1 of (first process whose unix id is $pid)"
+prompter="(first process whose unix id is $pid)"
+window="window 1 of $prompter"
 page="group 2 of $window"
 interface="UI element 1 of scroll area 1 of group 1 of group 1 of $window"
 sidebar="group 1 of $interface"
@@ -242,6 +248,34 @@ prompter_is_in_front() {
   [[ "$(tell "System Events" 'get unix id of first process whose frontmost is true')" == "$pid" ]]
 }
 
+# Closing the window hides the whole app. macOS still describes the window then,
+# with everything in it.
+prompter_visibility_is() {
+  [[ "$(tell "System Events" "get visible of $prompter")" == "$1" ]]
+}
+
+# As ⌘Tab does it. A click in the Dock would also tell the app about it.
+bring_prompter_to_front() {
+  tell "System Events" "set frontmost of $prompter to true" >/dev/null
+  prompter_is_in_front && prompter_visibility_is true
+}
+
+# Presses keys until they have worked. AppleScript can fail once, and another
+# app can be in front at that moment.
+press_until() {
+  local keys="$1"
+  shift
+  "$@" && return
+  prompter_is_in_front && press "$keys"
+  sleep 0.5
+  "$@"
+}
+
+close_window() {
+  wait_until "⌘W has closed the window" \
+    press_until 'keystroke "w" using command down' prompter_visibility_is false
+}
+
 # Copying works only if Prompter's text box has the keyboard.
 text_box_holds() {
   prompter_is_in_front || return 1
@@ -270,15 +304,22 @@ echo "The page followed the layout of the interface, from $place to $(place_of "
 press "click button \"Settings\" of $sidebar" ||
   fail "The settings could not be opened: $(cat "$script_error")"
 wait_until "the page has made way for a dialog" no_page_is_shown
-wait_until "Prompter is in front" prompter_is_in_front
-press 'key code 53' # Escape
-wait_until "the page is back after the dialog" page_fills_its_room
+sleep "$SECONDS_TO_SETTLE"
+wait_until "the page stays away from the dialog" no_page_is_shown
+wait_until "Escape has brought the page back" \
+  press_until 'key code 53' page_fills_its_room
 
-press 'keystroke "1" using command down'
-expect_entry "event=provider_pane_shown provider=chatgpt"
+wait_until "⌘1 has opened ChatGPT's page" press_until \
+  'keystroke "1" using command down' \
+  app_logged "event=provider_pane_shown provider=chatgpt"
 wait_until "ChatGPT's page has taken the place of Gemini's" page_fills_its_room
 echo "The page made way for a dialog and for the page of another provider."
 sleep "$SECONDS_TO_SETTLE"
+
+close_window
+wait_until "Prompter is in front again" bring_prompter_to_front
+wait_until "the page has come back with the window" page_fills_its_room
+echo "The page came back with the window."
 
 SELECTED="Selected in another app"
 COPIED="Copied before the capture"
@@ -301,9 +342,7 @@ wait_until "nothing in TextEdit is selected" select_nothing
 expect_capture "code=CopyTimedOut"
 
 # Prompter often waits with its window closed.
-wait_until "Prompter is in front" prompter_is_in_front
-press 'keystroke "w" using command down'
-wait_until "Prompter's window is closed" grep -qF "event=red_close action=hide outcome=success" "$output"
+close_window
 
 # The Finder publishes no selected text, so this one has to be copied.
 open -R "$home/note.txt"

@@ -224,9 +224,9 @@ and `appearance.rs`. Judge the outcome after `run_return`: Tauri drops the statu
 `AppHandle::exit`, so a process that ends through it always counts as a success **(version)**.
 
 `scripts/check-app.sh` tries the packaged app. With `--hands-on`, as CI runs it, it looks where the pane
-is after a new layout, behind a dialog, after a switch of the provider and in a reopened window. And it
-captures from TextEdit, the Finder and Prompter itself, once with nothing selected and once from an app
-that hangs.
+is after a new layout, behind a dialog, after a switch of the provider, and when a closed window comes
+back. And it captures from TextEdit, the Finder and Prompter itself, once with nothing selected and once
+from an app that hangs.
 
 Then tell the owner what still needs trying on a Mac. Name only what the change could affect:
 
