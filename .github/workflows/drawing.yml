@@ -12,29 +12,34 @@ on:
 
 jobs:
   compare:
-    runs-on: macos-latest
-    timeout-minutes: 30
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        machine: [1, 2, 3]
+        include:
+          - { name: normal-1, os: macos-latest, build: app, run: "51913005907" }
+          - { name: normal-2, os: macos-latest, build: app, run: "51913005907" }
+          - { name: normal-3, os: macos-26-intel, build: intel, run: "51915964153" }
+          - { name: normal-4, os: macos-15-intel, build: intel, run: "51915964153" }
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: app-1-before
-          path: builds/app-1-before
-          run-id: 51913005907
+          name: ${{ matrix.build }}-1-before
+          path: builds/${{ matrix.build }}-1-before
+          run-id: ${{ matrix.run }}
           github-token: ${{ github.token }}
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: app-2-now
-          path: builds/app-2-now
-          run-id: 51913005907
+          name: ${{ matrix.build }}-2-now
+          path: builds/${{ matrix.build }}-2-now
+          run-id: ${{ matrix.run }}
           github-token: ${{ github.token }}
       - run: |
           mkdir apps && for file in builds/*/app.tgz; do tar -xzf "$file" -C apps; done; ls apps
           cat >drawing.m <<'END_OF_FILE'
-          // Tells WebKit whether to draw pages in a process of its own, as it does on Macs with four cores or more. For a trial only.
+          // For a trial only. Tells WebKit whether to draw pages in a process of its own, as it does on Macs with four cores or
+          // more, and says when the workspace is on the screen: after the first frame that was asked for once the sidebar existed.
           #import <WebKit/WebKit.h>
           #import <objc/runtime.h>
           @interface _WKFeature : NSObject
@@ -45,16 +50,31 @@ jobs:
           - (BOOL)_isEnabledForFeature:(_WKFeature *)feature;
           - (void)_setEnabled:(BOOL)value forFeature:(_WKFeature *)feature;
           @end
+          @interface WKWebView (Trial)
+          - (void)_doAfterNextPresentationUpdate:(void (^)(void))block;
+          @end
+          static void later(void (^block)(void)) { dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_MSEC), dispatch_get_main_queue(), block); }
+          static void watch(WKWebView *view) {
+              if (!view.URL || view.loading) { later(^{ watch(view); }); return; }
+              [view evaluateJavaScript:@"!!document.querySelector('.sidebar')" completionHandler:^(id there, NSError *error) {
+                  if (![there boolValue]) { later(^{ watch(view); }); return; }
+                  fprintf(stderr, "event=interface_built\n");
+                  [view _doAfterNextPresentationUpdate:^{ fprintf(stderr, "event=interface_on_screen\n"); }];
+              }];
+          }
           static IMP original;
           static id replacement(id self, SEL command, CGRect frame, WKWebViewConfiguration *configuration) {
-              BOOL wanted = [NSProcessInfo.processInfo.environment[@"DRAWING"] isEqualToString:@"separate"];
+              static BOOL first = YES;
+              NSString *wanted = NSProcessInfo.processInfo.environment[@"DRAWING"];
               for (_WKFeature *feature in [WKPreferences _features]) {
                   if (![feature.key isEqualToString:@"UseGPUProcessForDOMRenderingEnabled"]) continue;
                   BOOL before = [configuration.preferences _isEnabledForFeature:feature];
-                  [configuration.preferences _setEnabled:wanted forFeature:feature];
-                  fprintf(stderr, "drawing in a process of its own: %d, before %d\n", [configuration.preferences _isEnabledForFeature:feature], before);
+                  if (wanted) [configuration.preferences _setEnabled:[wanted isEqualToString:@"separate"] forFeature:feature];
+                  if (first) fprintf(stderr, "drawing in a process of its own: %d, by itself %d\n", [configuration.preferences _isEnabledForFeature:feature], before);
               }
-              return ((id (*)(id, SEL, CGRect, id))original)(self, command, frame, configuration);
+              WKWebView *view = ((id (*)(id, SEL, CGRect, id))original)(self, command, frame, configuration);
+              if (first) { first = NO; dispatch_async(dispatch_get_main_queue(), ^{ watch(view); }); }
+              return view;
           }
           __attribute__((constructor)) static void prepare(void) {
               Method method = class_getInstanceMethod(WKWebView.class, @selector(initWithFrame:configuration:));
@@ -65,8 +85,8 @@ jobs:
           clang -dynamiclib -fobjc-arc -framework WebKit -framework Foundation drawing.m -o drawing.dylib
           for app in apps/*/Prompter.app; do codesign --force --sign - "$app"; done
           echo "== Machine"; sw_vers -productVersion; sysctl -n machdep.cpu.brand_string hw.physicalcpu
-          cat >compare3.sh <<'END_OF_FILE'
-          # compare3.sh <rounds> <folder with 1-before and 2-now>: starts both versions in turns, with and without WebKit's separate process for drawing.
+          cat >compare4.sh <<'END_OF_FILE'
+          # compare4.sh <rounds> <folder with 1-before and 2-now>: starts both versions in turns, with and without WebKit's separate process for drawing.
           set -uo pipefail
           rounds="$1"; apps="$2"; work="$(mktemp -d)"; pid=""
           trap '[[ -n "$pid" ]] && kill "$pid" 2>/dev/null; rm -rf "$work"' EXIT
@@ -79,6 +99,7 @@ jobs:
           }
           wait_for() { local end=$((SECONDS + 40)); until grep -qF "$1" "$output"; do ((SECONDS < end)) || { echo "!! '$1' did not come"; return 1; }; sleep 0.1; done; }
           stop_app() { local list p; list="$(helpers)"; kill "$pid"; wait "$pid" 2>/dev/null; pid=""; for _ in 1 2 3 4 5 6 7 8 9 10; do for p in $list; do kill -0 "$p" 2>/dev/null && { sleep 0.3; continue 2; }; done; break; done; sleep 1; }
+          work_done() { local p first=""; for p in "$pid" $(helpers); do printf ' %s' "$(ps -o cputime=,comm= -p "$p" | awk '{ split($1, t, ":"); n = $2; sub(/.*\//, "", n); sub(/com.apple.WebKit./, "", n); printf "%s:%d=%d", n, '"$p"', (t[1] * 60 + t[2]) * 1000 }')"; done; }
           at() { awk -v e="$1" 'index($0, e) { print $1; exit }' "$output"; }
           memory() { local flags=() p; for p in "$pid" $(helpers); do flags+=(-pid "$p"); done
             top -l 1 "${flags[@]}" -stats pid,mem 2>/dev/null | awk '/^PID/ { t = 1; next } t' | sort -n | while read -r p mem _; do printf ' %s=%s' "$(basename "$(ps -o comm= -p "$p")" | sed 's/com.apple.WebKit.//')" "$mem"; done; }
@@ -86,8 +107,8 @@ jobs:
           for ((round = 0; round <= rounds; round++)); do
             for ((i = 0; i < 4; i++)); do
               read -r name version separate <<<"${all[(i + round) % 4]}"
-              start_app "$version" "$separate"; wait_for "event=provider_pane_created"; sleep 1.2
-              echo "START $round $name $(at "event=activation source=startup") $(at event=settings_loaded) $(at event=provider_pane_created)"
+              start_app "$version" "$separate"; wait_for "event=provider_pane_created"; wait_for "event=interface_on_screen"; sleep 1
+              echo "START $round $name $(at "event=activation source=startup") $(at event=settings_loaded) $(at event=provider_pane_created) SCREEN $(at event=interface_built) $(at event=interface_on_screen) CPU$(work_done)"
               stop_app
             done
           done
@@ -98,28 +119,33 @@ jobs:
           done
 
           END_OF_FILE
-          bash compare3.sh 16 apps
+          bash compare4.sh 16 apps
 
   record:
     runs-on: macos-latest
     timeout-minutes: 20
+    strategy:
+      matrix:
+        include:
+          - { build: app, run: "51913005907" }
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: app-1-before
-          path: builds/app-1-before
-          run-id: 51913005907
+          name: ${{ matrix.build }}-1-before
+          path: builds/${{ matrix.build }}-1-before
+          run-id: ${{ matrix.run }}
           github-token: ${{ github.token }}
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: app-2-now
-          path: builds/app-2-now
-          run-id: 51913005907
+          name: ${{ matrix.build }}-2-now
+          path: builds/${{ matrix.build }}-2-now
+          run-id: ${{ matrix.run }}
           github-token: ${{ github.token }}
       - run: |
           mkdir apps && for file in builds/*/app.tgz; do tar -xzf "$file" -C apps; done; ls apps
           cat >drawing.m <<'END_OF_FILE'
-          // Tells WebKit whether to draw pages in a process of its own, as it does on Macs with four cores or more. For a trial only.
+          // For a trial only. Tells WebKit whether to draw pages in a process of its own, as it does on Macs with four cores or
+          // more, and says when the workspace is on the screen: after the first frame that was asked for once the sidebar existed.
           #import <WebKit/WebKit.h>
           #import <objc/runtime.h>
           @interface _WKFeature : NSObject
@@ -130,16 +156,31 @@ jobs:
           - (BOOL)_isEnabledForFeature:(_WKFeature *)feature;
           - (void)_setEnabled:(BOOL)value forFeature:(_WKFeature *)feature;
           @end
+          @interface WKWebView (Trial)
+          - (void)_doAfterNextPresentationUpdate:(void (^)(void))block;
+          @end
+          static void later(void (^block)(void)) { dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_MSEC), dispatch_get_main_queue(), block); }
+          static void watch(WKWebView *view) {
+              if (!view.URL || view.loading) { later(^{ watch(view); }); return; }
+              [view evaluateJavaScript:@"!!document.querySelector('.sidebar')" completionHandler:^(id there, NSError *error) {
+                  if (![there boolValue]) { later(^{ watch(view); }); return; }
+                  fprintf(stderr, "event=interface_built\n");
+                  [view _doAfterNextPresentationUpdate:^{ fprintf(stderr, "event=interface_on_screen\n"); }];
+              }];
+          }
           static IMP original;
           static id replacement(id self, SEL command, CGRect frame, WKWebViewConfiguration *configuration) {
-              BOOL wanted = [NSProcessInfo.processInfo.environment[@"DRAWING"] isEqualToString:@"separate"];
+              static BOOL first = YES;
+              NSString *wanted = NSProcessInfo.processInfo.environment[@"DRAWING"];
               for (_WKFeature *feature in [WKPreferences _features]) {
                   if (![feature.key isEqualToString:@"UseGPUProcessForDOMRenderingEnabled"]) continue;
                   BOOL before = [configuration.preferences _isEnabledForFeature:feature];
-                  [configuration.preferences _setEnabled:wanted forFeature:feature];
-                  fprintf(stderr, "drawing in a process of its own: %d, before %d\n", [configuration.preferences _isEnabledForFeature:feature], before);
+                  if (wanted) [configuration.preferences _setEnabled:[wanted isEqualToString:@"separate"] forFeature:feature];
+                  if (first) fprintf(stderr, "drawing in a process of its own: %d, by itself %d\n", [configuration.preferences _isEnabledForFeature:feature], before);
               }
-              return ((id (*)(id, SEL, CGRect, id))original)(self, command, frame, configuration);
+              WKWebView *view = ((id (*)(id, SEL, CGRect, id))original)(self, command, frame, configuration);
+              if (first) { first = NO; dispatch_async(dispatch_get_main_queue(), ^{ watch(view); }); }
+              return view;
           }
           __attribute__((constructor)) static void prepare(void) {
               Method method = class_getInstanceMethod(WKWebView.class, @selector(initWithFrame:configuration:));
