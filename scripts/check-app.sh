@@ -205,6 +205,11 @@ expect_text "$SELECTED"
 wait_until "nothing in TextEdit is selected" select_nothing
 expect_capture "code=CopyTimedOut"
 
+# Prompter often waits with its window closed.
+wait_until "Prompter is in front" prompter_is_in_front
+press 'keystroke "w" using command down'
+wait_until "Prompter's window is closed" grep -qF "event=red_close action=hide outcome=success" "$output"
+
 # The Finder publishes no selected text, so this one has to be copied.
 open -R "$home/note.txt"
 wait_until "the Finder has selected the file" finder_selects_the_file

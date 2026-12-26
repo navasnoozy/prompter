@@ -348,6 +348,7 @@ pub(crate) fn handle_window_event<R: Runtime>(window: &Window<R>, event: &Window
                 state.visible = false;
                 drop(state);
                 emit_visibility(app, false);
+                // `scripts/check-app.sh` waits for this event.
                 info!(
                     target: "prompter::lifecycle",
                     "event=red_close action=hide outcome=success pid={}",

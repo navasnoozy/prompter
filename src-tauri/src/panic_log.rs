@@ -19,6 +19,7 @@ pub(crate) fn install() {
         );
         // The terminal gets the whole message, also before the log exists.
         eprintln!("Prompter {info}");
+        // `scripts/check-app.sh` looks for this event.
         log::error!(
             target: "prompter::panic",
             "event=unrecoverable_panic location={location} message={}",
