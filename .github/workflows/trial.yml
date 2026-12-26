@@ -1,4 +1,4 @@
-# Temporary: compares two ways to start the provider page earlier, and shows what the memory consists of. Removed again afterwards.
+# Temporary: compares the app with a version that starts the provider page earlier. Removed again afterwards.
 name: Trial
 
 permissions:
@@ -12,7 +12,7 @@ on:
 jobs:
   build:
     runs-on: macos-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
     strategy:
       matrix:
         include:
@@ -31,106 +31,132 @@ jobs:
           toolchain: 1.88.0
           targets: ${{ matrix.target }}
       - run: npm ci
-      - name: Build the trial version
+      - name: Build the versions
         env:
           APPLE_SIGNING_IDENTITY: "-"
+          TARGET: ${{ matrix.target }}
         run: |
+          build() {
+            npm run tauri build -- --target "$TARGET" --bundles app
+            mkdir -p "apps/$1"
+            mv "src-tauri/target/$TARGET/release/bundle/macos/Prompter.app" "apps/$1/"
+          }
           cat >trial.patch <<'END_OF_FILE'
+          diff --git a/contracts/ipc.json b/contracts/ipc.json
+          index 3f2a498..366ae84 100644
+          --- a/contracts/ipc.json
+          +++ b/contracts/ipc.json
+          @@ -126,6 +126,10 @@
+               "captureWarningCode": ["clipboard_restore_failed", "window_unavailable"]
+             },
+           
+          +  "defaults": {
+          +    "provider": "chatgpt"
+          +  },
+          +
+             "limits": {
+               "promptBytes": 1048576,
+               "providerPaneSize": 240,
+          diff --git a/src-tauri/src/app_lifecycle/mod.rs b/src-tauri/src/app_lifecycle/mod.rs
+          index 77efb0d..0f76fca 100644
+          --- a/src-tauri/src/app_lifecycle/mod.rs
+          +++ b/src-tauri/src/app_lifecycle/mod.rs
+          @@ -412,6 +412,15 @@ impl AppLifecycleCommandError {
+               }
+           }
+           
+          +/// Whether the main window was shown and not closed since.
+          +pub(crate) fn is_main_window_shown<R: Runtime>(app: &AppHandle<R>) -> bool {
+          +    app.state::<AppLifecycleCoordinator>()
+          +        .state
+          +        .lock()
+          +        .unwrap_or_else(|poisoned| poisoned.into_inner())
+          +        .visible
+          +}
+          +
+           fn lifecycle_status<R: Runtime>(
+               app: &AppHandle<R>,
+               coordinator: &AppLifecycleCoordinator,
+          diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
+          index 92cfd2b..466d85d 100644
           --- a/src-tauri/src/lib.rs
           +++ b/src-tauri/src/lib.rs
-          @@ -76,6 +76,7 @@
+          @@ -76,6 +76,10 @@ pub fn run() {
                        app_lifecycle::install_tray(app.handle());
                        app_lifecycle::install_quit_guard(app.handle());
                        quick_capture::initialize(app.handle());
-          +            provider::preload(app.handle());
+          +            // After a quiet start at login, nobody may want the page for hours.
+          +            if app_lifecycle::is_main_window_shown(app.handle()) {
+          +                provider::preload(app.handle());
+          +            }
                        Ok(())
                    })
                    .build(tauri::generate_context!())
-          --- a/src-tauri/src/platform/mod.rs
-          +++ b/src-tauri/src/platform/mod.rs
-          @@ -6,7 +6,7 @@
-           
-           pub(crate) use keyboard_focus::{focus_interface, hide_provider_pane};
-           pub(crate) use macos::{configure_main_window_active_space, open_in_default_browser};
-          -pub(crate) use provider_pane::prepare_provider_pane;
-          +pub(crate) use provider_pane::{order_pane, prepare_provider_pane, set_pane_alpha};
-           pub(crate) use system_quit::hold_system_quit_while;
-           pub(crate) use webview_navigation::{
-               control_provider_navigation, detach_provider_navigation_observer, observe_provider_navigation,
-          --- a/src-tauri/src/platform/provider_pane.rs
-          +++ b/src-tauri/src/platform/provider_pane.rs
-          @@ -66,3 +66,21 @@
-               })
-               .map_err(|error| format!("Could not prepare the embedded browser: {error}"))
-           }
-          +
-          +pub(crate) fn set_pane_alpha(webview: &Webview, alpha: f64) -> tauri::Result<()> {
-          +    with_native_webview(webview, move |view| view.setAlphaValue(alpha))
-          +}
-          +
-          +pub(crate) fn order_pane(webview: &Webview, in_front: bool) -> tauri::Result<()> {
-          +    with_native_webview(webview, move |view| {
-          +        let place = if in_front {
-          +            objc2_app_kit::NSWindowOrderingMode::Above
-          +        } else {
-          +            objc2_app_kit::NSWindowOrderingMode::Below
-          +        };
-          +        // SAFETY: The view is alive, and this closure runs on the main thread.
-          +        if let Some(host) = unsafe { view.superview() } {
-          +            host.addSubview_positioned_relativeTo(view, place, None);
-          +        }
-          +    })
-          +}
+          diff --git a/src-tauri/src/provider/commands.rs b/src-tauri/src/provider/commands.rs
+          index b9d4288..0984811 100644
           --- a/src-tauri/src/provider/commands.rs
           +++ b/src-tauri/src/provider/commands.rs
-          @@ -15,7 +15,45 @@
+          @@ -1,28 +1,20 @@
+          -use log::{debug, info, warn};
+          +use log::info;
+           use serde::{Deserialize, Serialize};
+          -use tauri::{
+          -    webview::{NewWindowResponse, WebviewBuilder},
+          -    AppHandle, Manager, State, Url, Webview, WebviewUrl,
+          -};
+          +use tauri::{AppHandle, Manager, State, Webview};
+           
+           use super::{
+          -    bridge::{self, is_valid_request_id},
+          +    bridge::is_valid_request_id,
+               config::Provider,
+          -    error::{ProviderCommandError, ProviderErrorCode},
+          +    error::{operation_failed, ProviderCommandError, ProviderErrorCode},
+               geometry::ProviderBounds,
+          -    navigation,
+               new_chat::{self, NewChatMatcher},
                panes::ProviderPanes,
-               placement,
+          -    placement,
+          +    placement, webview,
            };
           -use crate::{platform, prompt::PromptInput, MAIN_WINDOW_LABEL};
-          +use crate::{platform, prompt::PromptInput, settings, MAIN_WINDOW_LABEL};
-          +
-          +#[derive(Clone, Copy, PartialEq, Eq)]
-          +enum FirstLook {
-          +    Shown,
-          +    Hidden,
-          +    Clear,
-          +    Behind,
-          +}
-          +
-          +static ASKED_FOR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-          +
-          +pub(crate) fn preload(app: &AppHandle) {
-          +    let first_look = match std::env::var("TRIAL_PANE").as_deref() {
-          +        Ok("hidden") => FirstLook::Hidden,
-          +        Ok("clear") => FirstLook::Clear,
-          +        Ok("behind") => FirstLook::Behind,
-          +        _ => return,
-          +    };
-          +    let app = app.clone();
-          +    tauri::async_runtime::spawn(async move {
-          +        let panes = app.state::<ProviderPanes>();
-          +        let _operation = panes.begin_operation().await;
-          +        let provider = match settings::read_string(&app, "provider").as_deref() {
-          +            Some("gemini") => Provider::Gemini,
-          +            _ => Provider::Chatgpt,
-          +        };
-          +        let created = match placement::expect(&app, provider) {
-          +            Ok(rect) => {
-          +                info!(target: "prompter::provider", "event=trial_place expected={}", placement::told(&app, rect));
-          +                create_pane(&app, provider, rect, first_look).await
-          +            }
-          +            Err(error) => Err(error),
-          +        };
-          +        if let Err(error) = created {
-          +            warn!(target: "prompter::provider", "event=preload_failed reason={}", error.message);
-          +        }
-          +    });
-          +}
+          +use crate::{platform, prompt::PromptInput};
            
            const FILL_PROMPT_SOURCE: &str = include_str!("fill_prompt.js");
            
-          @@ -106,13 +144,9 @@
+          -fn operation_failed(message: impl Into<String>) -> ProviderCommandError {
+          -    ProviderCommandError::new(ProviderErrorCode::WebviewOperationFailed, message)
+          -}
+          -
+           #[derive(Serialize)]
+           #[serde(rename_all = "camelCase")]
+           struct FillScriptInput<'a> {
+          @@ -79,24 +71,6 @@ fn open_pane(
+               })
+           }
+           
+          -/// Tears a provider pane down in the order that keeps state consistent: retire
+          -/// it so stale frontend actions cannot target it, remove the KVO observer while
+          -/// the WKWebView is still alive, then close.
+          -async fn close_provider_webview(
+          -    app: &AppHandle,
+          -    provider: Provider,
+          -    webview: &Webview,
+          -    failure_context: &str,
+          -) -> Result<(), ProviderCommandError> {
+          -    navigation::retire(app, provider);
+          -    platform::detach_provider_navigation_observer(app, provider.config().webview_label)
+          -        .await
+          -        .map_err(operation_failed)?;
+          -    webview
+          -        .close()
+          -        .map_err(|error| operation_failed(format!("{failure_context}: {error}")))
+          -}
+          -
+           #[tauri::command]
+           pub(crate) async fn show_provider_webview(
+               app: AppHandle,
+          @@ -106,12 +80,6 @@ pub(crate) async fn show_provider_webview(
            ) -> Result<(), ProviderCommandError> {
                let _operation = panes.begin_operation().await;
                let config = provider.config();
@@ -140,43 +166,479 @@ jobs:
           -            "The Prompter window was not found.",
           -        )
           -    })?;
-          +    ASKED_FOR.store(true, std::sync::atomic::Ordering::SeqCst);
                let rect = placement::adopt(&app, provider, bounds)?;
-          +    info!(target: "prompter::provider", "event=trial_place asked={}", placement::told(&app, rect));
            
                for inactive in Provider::ALL
-                   .into_iter()
-          @@ -131,9 +165,16 @@
-                   if panes.open_generation(provider).is_some() {
+          @@ -127,138 +95,39 @@ pub(crate) async fn show_provider_webview(
+                   }
+               }
+           
+          -    if let Some(webview) = app.get_webview(config.webview_label) {
+          -        if panes.open_generation(provider).is_some() {
+          +    match app.get_webview(config.webview_label) {
+          +        Some(webview) if panes.open_generation(provider).is_some() => {
                        platform::prepare_provider_pane(&webview).map_err(operation_failed)?;
                        placement::apply(&app, provider, &webview, rect)?;
-          +            platform::set_pane_alpha(&webview, 1.0).map_err(|error| {
-          +                operation_failed(format!("Could not show the embedded browser: {error}"))
-          +            })?;
-          +            platform::order_pane(&webview, true).map_err(|error| {
-          +                operation_failed(format!("Could not show the embedded browser: {error}"))
-          +            })?;
                        webview.show().map_err(|error| {
                            operation_failed(format!("Could not show the embedded browser: {error}"))
                        })?;
-          +            info!(target: "prompter::provider", "event=provider_pane_shown");
-                       return Ok(());
+          -            return Ok(());
                    }
-           
-          @@ -148,6 +189,24 @@
-                   .await?;
+          -
+          -        // A webview that is not recorded as open is unobserved: its navigation
+          -        // controls and loading state would be dead. Recreate it.
+          -        close_provider_webview(
+          -            &app,
+          -            provider,
+          -            &webview,
+          -            "Could not close the unobserved provider page",
+          -        )
+          -        .await?;
+          -    }
+          -
+          -    let external_url = config
+          -        .url
+          -        .parse()
+          -        .map_err(|error| operation_failed(format!("Invalid provider URL: {error}")))?;
+          -    let bridge_app = app.clone();
+          -    let popup_app = app.clone();
+          -    let popup_label = config.webview_label.to_string();
+          -
+          -    let builder = WebviewBuilder::new(config.webview_label, WebviewUrl::External(external_url))
+          -        .focused(false)
+          -        .on_navigation(move |url| {
+          -            if url.scheme() == "prompter" {
+          -                bridge::handle_provider_bridge_url(&bridge_app, provider, url);
+          -                return false;
+          -            }
+          -
+          -            // Everything else loads in the pane, exactly as it would in a
+          -            // browser tab.
+          -            //
+          -            // This hook cannot police navigation, and must not try. WebKit
+          -            // consults it for *every* WKNavigationAction, and wry forwards
+          -            // only the URL string (wry 0.55.1 wkwebview/navigation.rs) — it
+          -            // drops `targetFrame.isMainFrame` and `navigationType`. So a page
+          -            // loading its own iframe (Google's app-switcher widget, sign-in
+          -            // frames, embedded viewers) is indistinguishable here from the
+          -            // user clicking a link. Judging one as the other is what sent
+          -            // Gemini's `ogs.google.com` widget to the default browser on
+          -            // every launch.
+          -            //
+          -            // Placement safety does not rest on this hook and never did:
+          -            // `fill_prompt.js` re-verifies protocol/host/port in-page at
+          -            // every step, and placement waits while KVO reports that the main
+          -            // frame is loading. Links that open a new window are handed off
+          -            // below, where the page needs a click first.
+          -            true
+          -        })
+          -        // Unlike `on_navigation`, this hook carries the signal that one
+          -        // lacks. It is backed by `WKUIDelegate` `createWebViewWithConfiguration:`,
+          -        // which fires only for `window.open` and `target="_blank"`, and
+          -        // `prepare_provider_pane` makes WebKit ignore those unless the user has
+          -        // just clicked or pressed a key. So reaching here means the user asked
+          -        // for a new window, which is exactly when handing off is correct.
+          -        .on_new_window(move |url, _| {
+          -            // Sign-in flows open this way. Keep them in the pane so the
+          -            // session lands in the same cookie store the provider page uses.
+          -            if provider.keeps_new_window_in_pane(&url) {
+          -                if let Some(webview) = popup_app.get_webview(&popup_label) {
+          -                    if let Err(error) = webview.navigate(url) {
+          -                        warn!(
+          -                            target: "prompter::provider",
+          -                            "event=popup_navigation_failed reason={error}"
+          -                        );
+          -                    }
+          -                }
+          -            } else {
+          -                open_url_externally(&popup_app, &url);
+          +        existing => {
+          +            // A webview that is not recorded as open is unobserved: its
+          +            // navigation controls and loading state would be dead. Recreate it.
+          +            if let Some(webview) = existing {
+          +                webview::close(
+          +                    &app,
+          +                    provider,
+          +                    &webview,
+          +                    "Could not close the unobserved provider page",
+          +                )
+          +                .await?;
+                       }
+          -            NewWindowResponse::Deny
+          -        });
+          -
+          -    let webview = window
+          -        .add_child(builder, rect.position, rect.size)
+          -        .map_err(|error| {
+          -            operation_failed(format!("Could not embed the provider browser: {error}"))
+          -        })?;
+          -
+          -    if let Err(error) = platform::prepare_provider_pane(&webview) {
+          -        discard_failed_provider_webview(&app, provider, &webview).await;
+          -        return Err(operation_failed(error));
+          -    }
+          -    // `add_child` seeds the pane's frame through a different code path than
+          -    // every later placement takes. Re-applying the same rect here makes
+          -    // `set_bounds` the single authority for where a pane sits, and confirms the
+          -    // platform agreed before the pane is ever shown.
+          -    if let Err(error) = placement::apply(&app, provider, &webview, rect) {
+          -        discard_failed_provider_webview(&app, provider, &webview).await;
+          -        return Err(error);
+          -    }
+          -    if let Err(error) = navigation::open(&app, &webview, provider).await {
+          -        discard_failed_provider_webview(&app, provider, &webview).await;
+          -        return Err(error);
+          +            webview::create(&app, provider, rect).await?;
+          +        }
                }
            
-          +    create_pane(&app, provider, rect, FirstLook::Shown).await?;
-          +    info!(target: "prompter::provider", "event=provider_pane_shown");
-          +    Ok(())
+          -    // `scripts/check-app.sh` waits for this event.
+          +    // `scripts/check-app.sh` and `scripts/measure-app.sh` wait for this event.
+               info!(
+                   target: "prompter::provider",
+          -        "event=provider_pane_created provider={}",
+          +        "event=provider_pane_shown provider={}",
+                   config.id
+               );
+               Ok(())
+           }
+           
+          -/// Removes a pane that failed its own setup. The setup error is what the caller
+          -/// needs to see, so a cleanup failure is logged rather than replacing it.
+          -async fn discard_failed_provider_webview(app: &AppHandle, provider: Provider, webview: &Webview) {
+          -    if let Err(error) = close_provider_webview(
+          -        app,
+          -        provider,
+          -        webview,
+          -        "Could not close the provider after setup failed",
+          -    )
+          -    .await
+          -    {
+          -        warn!(
+          -            target: "prompter::provider",
+          -            "event=provider_setup_cleanup_failed reason={}",
+          -            error.message
+          -        );
+          -    }
+          -}
+          -
+           #[tauri::command]
+           pub(crate) fn resize_provider_webview(
+               app: AppHandle,
+          @@ -437,48 +306,6 @@ fn provider_fill_script(
+               Ok(format!("void ({FILL_PROMPT_SOURCE})({input_json});"))
+           }
+           
+          -/// Hands a user-requested new window to the default browser. Only the scheme
+          -/// and host are ever logged: paths and query strings routinely carry session
+          -/// tokens, so the full URL never reaches the log file.
+          -fn open_url_externally(app: &AppHandle, url: &Url) {
+          -    // Allow http:// and https:// to open in the user's default browser.
+          -    // Block javascript:, data:, file:, and other dangerous schemes that
+          -    // could execute code or access local files outside the sandbox.
+          -    if !matches!(url.scheme(), "https" | "http") {
+          -        debug!(
+          -            target: "prompter::provider",
+          -            "event=external_open_skipped scheme={}",
+          -            url.scheme()
+          -        );
+          -        return;
+          -    }
+          -
+          -    // Handing control to another application is a visible, user-affecting
+          -    // hand-off, so it is recorded at info. Its absence is diagnostic too: a
+          -    // browser window that opens with no line here did not come from Prompter.
+          -    info!(
+          -        target: "prompter::provider",
+          -        "event=external_open host={}",
+          -        url.host_str().unwrap_or("unknown")
+          -    );
+          -
+          -    let target = url.to_string();
+          -    let dispatched = app.run_on_main_thread(move || {
+          -        if let Err(open_error) = platform::open_in_default_browser(&target) {
+          -            warn!(
+          -                target: "prompter::provider",
+          -                "event=external_open_failed reason={open_error}"
+          -            );
+          -        }
+          -    });
+          -    if let Err(dispatch_error) = dispatched {
+          -        warn!(
+          -            target: "prompter::provider",
+          -            "event=external_open_dispatch_failed reason={dispatch_error}"
+          -        );
+          -    }
+          -}
+          -
+           #[cfg(test)]
+           mod tests {
+               use super::{
+          diff --git a/src-tauri/src/provider/config.rs b/src-tauri/src/provider/config.rs
+          index c888735..af7ef65 100644
+          --- a/src-tauri/src/provider/config.rs
+          +++ b/src-tauri/src/provider/config.rs
+          @@ -59,7 +59,7 @@ const GEMINI_FRESH_CHAT_PATHS: &[&str] = &["/app", "/app/new", "/"];
+           /// separate so one provider never inherits another's credential origins.
+           ///
+           /// This does not restrict what a pane may load — see `on_navigation` in
+          -/// `commands.rs` for why no such restriction is possible.
+          +/// `webview.rs` for why no such restriction is possible.
+           const CHATGPT_IN_PANE_WINDOW_HOSTS: &[&str] = &[
+               "chatgpt.com",
+               "auth.openai.com",
+          @@ -70,9 +70,10 @@ const CHATGPT_IN_PANE_WINDOW_HOSTS: &[&str] = &[
+           ];
+           const GEMINI_IN_PANE_WINDOW_HOSTS: &[&str] = &["gemini.google.com", "accounts.google.com"];
+           
+          -#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
+          +#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
+           #[serde(rename_all = "lowercase")]
+           pub(crate) enum Provider {
+          +    #[default]
+               Chatgpt,
+               Gemini,
+           }
+          @@ -80,6 +81,13 @@ pub(crate) enum Provider {
+           impl Provider {
+               pub(crate) const ALL: [Self; 2] = [Self::Chatgpt, Self::Gemini];
+           
+          +    /// The provider that the interface will ask for, given the saved setting.
+          +    pub(crate) fn from_setting(stored: Option<String>) -> Self {
+          +        stored
+          +            .and_then(|provider| provider.parse().ok())
+          +            .unwrap_or_default()
+          +    }
+          +
+               pub(crate) fn config(self) -> ProviderConfig {
+                   match self {
+                       Self::Chatgpt => ProviderConfig {
+          @@ -188,6 +196,16 @@ mod tests {
+                   }
+               }
+           
+          +    #[test]
+          +    fn a_start_opens_the_saved_provider_or_the_agreed_default() {
+          +        let saved = |setting: &str| Provider::from_setting(Some(setting.into()));
+          +
+          +        assert_eq!(saved("gemini"), Provider::Gemini);
+          +        for provider in [Provider::from_setting(None), saved("Gemini"), saved("")] {
+          +            assert_eq!(json!(provider), contract::entry("defaults", "provider"));
+          +        }
+          +    }
+          +
+               #[test]
+               fn provider_deserializes_from_the_frontend_contract() {
+                   assert_eq!(
+          diff --git a/src-tauri/src/provider/error.rs b/src-tauri/src/provider/error.rs
+          index f522927..686bcac 100644
+          --- a/src-tauri/src/provider/error.rs
+          +++ b/src-tauri/src/provider/error.rs
+          @@ -42,6 +42,10 @@ impl ProviderCommandError {
+               }
+           }
+           
+          +pub(super) fn operation_failed(message: impl Into<String>) -> ProviderCommandError {
+          +    ProviderCommandError::new(ProviderErrorCode::WebviewOperationFailed, message)
           +}
           +
-          +async fn create_pane(
+           impl ProviderErrorCode {
+               pub(crate) fn from_bridge_value(value: &str) -> Option<Self> {
+                   match value {
+          diff --git a/src-tauri/src/provider/geometry.rs b/src-tauri/src/provider/geometry.rs
+          index f3c8ec1..714ffdf 100644
+          --- a/src-tauri/src/provider/geometry.rs
+          +++ b/src-tauri/src/provider/geometry.rs
+          @@ -35,6 +35,16 @@ const MAX_PROVIDER_COORDINATE: f64 = 20_000.0;
+           /// to backing pixels, not drift.
+           const PLACEMENT_TOLERANCE: f64 = 1.0;
+           
+          +/// What the interface leaves around a pane, as measured with its style sheets.
+          +/// The interface reports the real place on every start. If this is no longer
+          +/// it, the page that waits for the interface is laid out twice, no more.
+          +const LIKELY_INSETS: PaneInsets = PaneInsets {
+          +    left: 283.0,
+          +    top: 13.0,
+          +    right: 13.0,
+          +    bottom: 164.0,
+          +};
+          +
+           /// Every rejection here means the same thing to the caller: the layout that was
+           /// measured is not one the pane can be placed against yet. It is never fatal —
+           /// the next layout change or window event produces another measurement.
+          @@ -176,6 +186,20 @@ impl HostSurface {
+                   (self.origin_x, self.origin_y)
+               }
+           
+          +    /// Where a pane waits until the interface has a place for it: in the size
+          +    /// it will most likely get, but far left of what the window shows.
+          +    ///
+          +    /// WebKit slows down a view that is hidden or whose window is covered, and
+          +    /// does not ask where in the window the view is. So a page loads and draws
+          +    /// here at full speed, and covers nothing.
+          +    pub(crate) fn out_of_sight(self) -> Result<Rect, ProviderCommandError> {
+          +        let likely = LIKELY_INSETS.resolve(self)?;
+          +        Ok(Rect {
+          +            position: LogicalPosition::new(-MAX_PROVIDER_COORDINATE, 0.0).into(),
+          +            size: likely.size,
+          +        })
+          +    }
+          +
+               fn validate(self) -> Result<(), ProviderCommandError> {
+                   if !self.origin_x.is_finite()
+                       || !self.origin_y.is_finite()
+          @@ -371,6 +395,18 @@ mod tests {
+                   assert!(insets.resolve(collapsed).is_err());
+               }
+           
+          +    #[test]
+          +    fn a_waiting_pane_has_its_likely_size_and_stays_out_of_sight() {
+          +        let rect = SURFACE.out_of_sight().expect("a pane should fit");
+          +
+          +        assert_eq!(logical(rect), (-20_000.0, 0.0, 1084.0, 641.0));
+          +
+          +        // AppKit stretches the pane by as much as the window grows meanwhile.
+          +        let (left, _, width, _) = logical(rect);
+          +        let largest_growth = MAX_PROVIDER_SIZE - SURFACE.width;
+          +        assert!(left + width + largest_growth <= 0.0);
+          +    }
+          +
+               #[test]
+               fn round_tripping_a_measurement_reproduces_the_requested_rect() {
+                   let requested = host(282.0, 10.0, 1088.0, 690.0);
+          diff --git a/src-tauri/src/provider/mod.rs b/src-tauri/src/provider/mod.rs
+          index d0dd025..82c294d 100644
+          --- a/src-tauri/src/provider/mod.rs
+          +++ b/src-tauri/src/provider/mod.rs
+          @@ -11,6 +11,8 @@ mod navigation;
+           mod new_chat;
+           mod panes;
+           pub(crate) mod placement;
+          +mod preload;
+          +mod webview;
+           
+           pub(crate) use commands::{
+               open_provider_new_chat, place_prompt, resize_provider_webview, set_provider_visibility,
+          @@ -19,3 +21,4 @@ pub(crate) use commands::{
+           pub(crate) use navigation::{control_provider_navigation, get_provider_navigation_state};
+           pub(crate) use panes::ProviderPanes;
+           pub(crate) use placement::{schedule_refresh as schedule_placement_refresh, ProviderPlacement};
+          +pub(crate) use preload::preload;
+          diff --git a/src-tauri/src/provider/navigation.rs b/src-tauri/src/provider/navigation.rs
+          index 3047b60..ddb54cb 100644
+          --- a/src-tauri/src/provider/navigation.rs
+          +++ b/src-tauri/src/provider/navigation.rs
+          @@ -6,17 +6,13 @@ use tauri::{AppHandle, Emitter, Manager, State, Webview};
+           
+           use super::{
+               config::Provider,
+          -    error::{ProviderCommandError, ProviderErrorCode},
+          +    error::{operation_failed, ProviderCommandError, ProviderErrorCode},
+               panes::{ProviderNavigationState, ProviderPanes},
+           };
+           use crate::{platform, MAIN_WINDOW_LABEL};
+           
+           pub(super) const PROVIDER_NAVIGATION_EVENT: &str = "prompter://provider-navigation-state";
+           
+          -fn operation_failed(message: impl Into<String>) -> ProviderCommandError {
+          -    ProviderCommandError::new(ProviderErrorCode::WebviewOperationFailed, message)
+          -}
+          -
+           #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+           #[serde(rename_all = "snake_case")]
+           pub(crate) enum ProviderNavigationAction {
+          diff --git a/src-tauri/src/provider/placement.rs b/src-tauri/src/provider/placement.rs
+          index 392cf2f..eb4d147 100644
+          --- a/src-tauri/src/provider/placement.rs
+          +++ b/src-tauri/src/provider/placement.rs
+          @@ -112,6 +112,14 @@ pub(crate) fn adopt<R: Runtime>(
+               Ok(rect)
+           }
+           
+          +/// Where a pane waits until the interface has a place for it.
+          +///
+          +/// This is not remembered. A refresh skips the pane until then, instead of
+          +/// moving it over an interface that is not ready.
+          +pub(super) fn out_of_sight<R: Runtime>(app: &AppHandle<R>) -> Result<Rect, ProviderCommandError> {
+          +    host_surface(app)?.out_of_sight()
+          +}
+          +
+           /// Places a pane and confirms the platform put it there.
+           pub(crate) fn apply<R: Runtime>(
+               app: &AppHandle<R>,
+          diff --git a/src-tauri/src/provider/preload.rs b/src-tauri/src/provider/preload.rs
+          new file mode 100644
+          index 0000000..9e31f67
+          --- /dev/null
+          +++ b/src-tauri/src/provider/preload.rs
+          @@ -0,0 +1,39 @@
+          +//! Loads the provider's page while the interface is still starting. Neither
+          +//! needs the other, so a start does not have to wait for them one by one.
+          +
+          +use log::warn;
+          +use tauri::{AppHandle, Manager};
+          +
+          +use super::{config::Provider, panes::ProviderPanes, placement, webview};
+          +use crate::settings;
+          +
+          +/// Opens the provider that was used last, out of sight until the interface has
+          +/// a place for it.
+          +///
+          +/// Nothing depends on this pane. If it is missing, the interface creates one
+          +/// and reports what goes wrong then.
+          +pub(crate) fn preload(app: &AppHandle) {
+          +    // Reading settings blocks, which a task must not do.
+          +    let provider = Provider::from_setting(settings::read_string(app, settings::PROVIDER_KEY));
+          +    let app = app.clone();
+          +    tauri::async_runtime::spawn(async move {
+          +        let panes = app.state::<ProviderPanes>();
+          +        let _operation = panes.begin_operation().await;
+          +        if app.get_webview(provider.config().webview_label).is_some() {
+          +            return;
+          +        }
+          +
+          +        let created = match placement::out_of_sight(&app) {
+          +            Ok(rect) => webview::create(&app, provider, rect).await,
+          +            Err(error) => Err(error),
+          +        };
+          +        if let Err(error) = created {
+          +            warn!(
+          +                target: "prompter::provider",
+          +                "event=provider_preload_failed provider={} reason={}",
+          +                provider.config().id,
+          +                error.message
+          +            );
+          +        }
+          +    });
+          +}
+          diff --git a/src-tauri/src/provider/webview.rs b/src-tauri/src/provider/webview.rs
+          new file mode 100644
+          index 0000000..303d01b
+          --- /dev/null
+          +++ b/src-tauri/src/provider/webview.rs
+          @@ -0,0 +1,202 @@
+          +//! Creates and closes the web view of a provider pane. Callers hold
+          +//! `ProviderPanes::begin_operation`, so nobody else works on the pane meanwhile.
+          +
+          +use log::{debug, info, warn};
+          +use tauri::{
+          +    webview::{NewWindowResponse, WebviewBuilder},
+          +    AppHandle, Manager, Rect, Url, Webview, WebviewUrl,
+          +};
+          +
+          +use super::{
+          +    bridge,
+          +    config::Provider,
+          +    error::{operation_failed, ProviderCommandError, ProviderErrorCode},
+          +    navigation, placement,
+          +};
+          +use crate::{platform, MAIN_WINDOW_LABEL};
+          +
+          +/// Opens the provider's page in a new pane at `rect`.
+          +pub(super) async fn create(
           +    app: &AppHandle,
           +    provider: Provider,
-          +    rect: tauri::Rect,
-          +    first_look: FirstLook,
+          +    rect: Rect,
           +) -> Result<(), ProviderCommandError> {
           +    let config = provider.config();
           +    let window = app.get_window(MAIN_WINDOW_LABEL).ok_or_else(|| {
@@ -185,137 +647,388 @@ jobs:
           +            "The Prompter window was not found.",
           +        )
           +    })?;
-               let external_url = config
-                   .url
-                   .parse()
-          @@ -208,26 +267,43 @@
-                       NewWindowResponse::Deny
-                   });
-           
-          -    let webview = window
-          -        .add_child(builder, rect.position, rect.size)
-          +    let (sender, receiver) = tokio::sync::oneshot::channel();
-          +    app.run_on_main_thread(move || {
-          +        let created = window
-          +            .add_child(builder, rect.position, rect.size)
-          +            .and_then(|webview| {
-          +                match first_look {
-          +                    FirstLook::Shown => {}
-          +                    FirstLook::Hidden => webview.hide()?,
-          +                    FirstLook::Clear => platform::set_pane_alpha(&webview, 0.0)?,
-          +                    FirstLook::Behind => platform::order_pane(&webview, false)?,
+          +    let external_url = config
+          +        .url
+          +        .parse()
+          +        .map_err(|error| operation_failed(format!("Invalid provider URL: {error}")))?;
+          +    let bridge_app = app.clone();
+          +    let popup_app = app.clone();
+          +    let popup_label = config.webview_label.to_string();
+          +
+          +    let builder = WebviewBuilder::new(config.webview_label, WebviewUrl::External(external_url))
+          +        .focused(false)
+          +        .on_navigation(move |url| {
+          +            if url.scheme() == "prompter" {
+          +                bridge::handle_provider_bridge_url(&bridge_app, provider, url);
+          +                return false;
+          +            }
+          +
+          +            // Everything else loads in the pane, exactly as it would in a
+          +            // browser tab.
+          +            //
+          +            // This hook cannot police navigation, and must not try. WebKit
+          +            // consults it for *every* WKNavigationAction, and wry forwards
+          +            // only the URL string (wry 0.55.1 wkwebview/navigation.rs) — it
+          +            // drops `targetFrame.isMainFrame` and `navigationType`. So a page
+          +            // loading its own iframe (Google's app-switcher widget, sign-in
+          +            // frames, embedded viewers) is indistinguishable here from the
+          +            // user clicking a link. Judging one as the other is what sent
+          +            // Gemini's `ogs.google.com` widget to the default browser on
+          +            // every launch.
+          +            //
+          +            // Placement safety does not rest on this hook and never did:
+          +            // `fill_prompt.js` re-verifies protocol/host/port in-page at
+          +            // every step, and placement waits while KVO reports that the main
+          +            // frame is loading. Links that open a new window are handed off
+          +            // below, where the page needs a click first.
+          +            true
+          +        })
+          +        // Unlike `on_navigation`, this hook carries the signal that one
+          +        // lacks. It is backed by `WKUIDelegate` `createWebViewWithConfiguration:`,
+          +        // which fires only for `window.open` and `target="_blank"`, and
+          +        // `prepare_provider_pane` makes WebKit ignore those unless the user has
+          +        // just clicked or pressed a key. So reaching here means the user asked
+          +        // for a new window, which is exactly when handing off is correct.
+          +        .on_new_window(move |url, _| {
+          +            // Sign-in flows open this way. Keep them in the pane so the
+          +            // session lands in the same cookie store the provider page uses.
+          +            if provider.keeps_new_window_in_pane(&url) {
+          +                if let Some(webview) = popup_app.get_webview(&popup_label) {
+          +                    if let Err(error) = webview.navigate(url) {
+          +                        warn!(
+          +                            target: "prompter::provider",
+          +                            "event=popup_navigation_failed reason={error}"
+          +                        );
+          +                    }
           +                }
-          +                Ok(webview)
-          +            });
-          +        let _ = sender.send(created);
-          +    })
-          +    .map_err(|error| operation_failed(format!("Could not reach the main thread: {error}")))?;
-          +    let webview = receiver
-          +        .await
-          +        .map_err(|error| operation_failed(format!("No answer from the main thread: {error}")))?
-                   .map_err(|error| {
-                       operation_failed(format!("Could not embed the provider browser: {error}"))
-                   })?;
-           
-               if let Err(error) = platform::prepare_provider_pane(&webview) {
-          -        discard_failed_provider_webview(&app, provider, &webview).await;
-          +        discard_failed_provider_webview(app, provider, &webview).await;
-                   return Err(operation_failed(error));
-               }
-               // `add_child` seeds the pane's frame through a different code path than
-               // every later placement takes. Re-applying the same rect here makes
-               // `set_bounds` the single authority for where a pane sits, and confirms the
-               // platform agreed before the pane is ever shown.
-          -    if let Err(error) = placement::apply(&app, provider, &webview, rect) {
-          -        discard_failed_provider_webview(&app, provider, &webview).await;
-          +    if let Err(error) = placement::apply(app, provider, &webview, rect) {
-          +        discard_failed_provider_webview(app, provider, &webview).await;
-                   return Err(error);
-               }
-          -    if let Err(error) = navigation::open(&app, &webview, provider).await {
-          -        discard_failed_provider_webview(&app, provider, &webview).await;
-          +    if let Err(error) = navigation::open(app, &webview, provider).await {
-          +        discard_failed_provider_webview(app, provider, &webview).await;
-                   return Err(error);
-               }
-           
-          @@ -281,6 +357,9 @@
-               visible: bool,
-           ) -> Result<(), ProviderCommandError> {
-               let _operation = panes.begin_operation().await;
-          +    if !visible && !ASKED_FOR.load(std::sync::atomic::Ordering::SeqCst) {
-          +        return Ok(());
-          +    }
-               for candidate in Provider::ALL {
-                   let Some(webview) = app.get_webview(candidate.config().webview_label) else {
-                       continue;
-          --- a/src-tauri/src/provider/geometry.rs
-          +++ b/src-tauri/src/provider/geometry.rs
-          @@ -121,6 +121,15 @@
-           }
-           
-           impl PaneInsets {
-          +    pub(crate) fn of_the_layout() -> Self {
-          +        Self {
-          +            left: 283.0,
-          +            top: 13.0,
-          +            right: 13.0,
-          +            bottom: 164.0,
-          +        }
+          +            } else {
+          +                open_url_externally(&popup_app, &url);
+          +            }
+          +            NewWindowResponse::Deny
+          +        });
+          +
+          +    let webview = window
+          +        .add_child(builder, rect.position, rect.size)
+          +        .map_err(|error| {
+          +            operation_failed(format!("Could not embed the provider browser: {error}"))
+          +        })?;
+          +    if let Err(error) = set_up(app, provider, &webview, rect).await {
+          +        discard(app, provider, &webview).await;
+          +        return Err(error);
           +    }
           +
-               /// Re-derives the native rect for a surface of the current size.
-               pub(crate) fn resolve(self, surface: HostSurface) -> Result<Rect, ProviderCommandError> {
-                   let width = surface.width - self.left - self.right;
-          --- a/src-tauri/src/provider/mod.rs
-          +++ b/src-tauri/src/provider/mod.rs
-          @@ -13,8 +13,8 @@
-           pub(crate) mod placement;
-           
-           pub(crate) use commands::{
-          -    open_provider_new_chat, place_prompt, resize_provider_webview, set_provider_visibility,
-          -    show_provider_webview,
-          +    open_provider_new_chat, place_prompt, preload, resize_provider_webview,
-          +    set_provider_visibility, show_provider_webview,
-           };
-           pub(crate) use navigation::{control_provider_navigation, get_provider_navigation_state};
-           pub(crate) use panes::ProviderPanes;
-          --- a/src-tauri/src/provider/placement.rs
-          +++ b/src-tauri/src/provider/placement.rs
-          @@ -112,6 +112,24 @@
-               Ok(rect)
-           }
-           
-          +/// Where a pane will sit once the interface asks for it.
-          +pub(crate) fn expect<R: Runtime>(
-          +    app: &AppHandle<R>,
+          +    // `scripts/measure-app.sh` waits for this event.
+          +    info!(
+          +        target: "prompter::provider",
+          +        "event=provider_pane_created provider={}",
+          +        config.id
+          +    );
+          +    Ok(())
+          +}
+          +
+          +async fn set_up(
+          +    app: &AppHandle,
           +    provider: Provider,
-          +) -> Result<Rect, ProviderCommandError> {
-          +    let surface = host_surface(app)?;
-          +    let insets = PaneInsets::of_the_layout();
-          +    let rect = insets.resolve(surface)?;
-          +    app.state::<ProviderPlacement>().remember(provider, insets);
-          +    Ok(rect)
+          +    webview: &Webview,
+          +    rect: Rect,
+          +) -> Result<(), ProviderCommandError> {
+          +    platform::prepare_provider_pane(webview).map_err(operation_failed)?;
+          +    // `add_child` seeds the pane's frame through a different code path than
+          +    // every later placement takes. Re-applying the same rect here makes
+          +    // `set_bounds` the single authority for where a pane sits, and confirms the
+          +    // platform agreed before the pane is ever shown.
+          +    placement::apply(app, provider, webview, rect)?;
+          +    navigation::open(app, webview, provider).await
           +}
           +
-          +pub(crate) fn told<R: Runtime>(app: &AppHandle<R>, rect: Rect) -> String {
-          +    app.get_webview(MAIN_WINDOW_LABEL)
-          +        .and_then(|main| geometry::scale_factor(&main))
-          +        .map_or_else(String::new, |scale| geometry::describe(rect, scale))
+          +/// Removes a pane that failed its own setup. The setup error is what the caller
+          +/// needs to see, so a cleanup failure is logged rather than replacing it.
+          +async fn discard(app: &AppHandle, provider: Provider, webview: &Webview) {
+          +    if let Err(error) = close(
+          +        app,
+          +        provider,
+          +        webview,
+          +        "Could not close the provider after setup failed",
+          +    )
+          +    .await
+          +    {
+          +        warn!(
+          +            target: "prompter::provider",
+          +            "event=provider_setup_cleanup_failed reason={}",
+          +            error.message
+          +        );
+          +    }
           +}
           +
-           /// Places a pane and confirms the platform put it there.
-           pub(crate) fn apply<R: Runtime>(
-               app: &AppHandle<R>,
-
+          +/// Tears a provider pane down in the order that keeps state consistent: retire
+          +/// it so stale frontend actions cannot target it, remove the KVO observer while
+          +/// the WKWebView is still alive, then close.
+          +pub(super) async fn close(
+          +    app: &AppHandle,
+          +    provider: Provider,
+          +    webview: &Webview,
+          +    failure_context: &str,
+          +) -> Result<(), ProviderCommandError> {
+          +    navigation::retire(app, provider);
+          +    platform::detach_provider_navigation_observer(app, provider.config().webview_label)
+          +        .await
+          +        .map_err(operation_failed)?;
+          +    webview
+          +        .close()
+          +        .map_err(|error| operation_failed(format!("{failure_context}: {error}")))
+          +}
+          +
+          +/// Hands a user-requested new window to the default browser. Only the scheme
+          +/// and host are ever logged: paths and query strings routinely carry session
+          +/// tokens, so the full URL never reaches the log file.
+          +fn open_url_externally(app: &AppHandle, url: &Url) {
+          +    // Allow http:// and https:// to open in the user's default browser.
+          +    // Block javascript:, data:, file:, and other dangerous schemes that
+          +    // could execute code or access local files outside the sandbox.
+          +    if !matches!(url.scheme(), "https" | "http") {
+          +        debug!(
+          +            target: "prompter::provider",
+          +            "event=external_open_skipped scheme={}",
+          +            url.scheme()
+          +        );
+          +        return;
+          +    }
+          +
+          +    // Handing control to another application is a visible, user-affecting
+          +    // hand-off, so it is recorded at info. Its absence is diagnostic too: a
+          +    // browser window that opens with no line here did not come from Prompter.
+          +    info!(
+          +        target: "prompter::provider",
+          +        "event=external_open host={}",
+          +        url.host_str().unwrap_or("unknown")
+          +    );
+          +
+          +    let target = url.to_string();
+          +    let dispatched = app.run_on_main_thread(move || {
+          +        if let Err(open_error) = platform::open_in_default_browser(&target) {
+          +            warn!(
+          +                target: "prompter::provider",
+          +                "event=external_open_failed reason={open_error}"
+          +            );
+          +        }
+          +    });
+          +    if let Err(dispatch_error) = dispatched {
+          +        warn!(
+          +            target: "prompter::provider",
+          +            "event=external_open_dispatch_failed reason={dispatch_error}"
+          +        );
+          +    }
+          +}
+          diff --git a/src-tauri/src/settings/mod.rs b/src-tauri/src/settings/mod.rs
+          index 401141c..58079d4 100644
+          --- a/src-tauri/src/settings/mod.rs
+          +++ b/src-tauri/src/settings/mod.rs
+          @@ -25,7 +25,7 @@ const ALLOWED_KEYS: [&str; 8] = [
+               "unreadablePresets",
+               "selectedInstructionId",
+               THEME_KEY,
+          -    "provider",
+          +    PROVIDER_KEY,
+               "newChatMode",
+               "newChatOverrides",
+               "unreadableNewChatOverrides",
+          @@ -35,6 +35,10 @@ const ALLOWED_KEYS: [&str; 8] = [
+           /// reads it once, to apply it before the window is shown.
+           pub(crate) const THEME_KEY: &str = "theme";
+           
+          +/// The provider that was used last. The frontend writes it, and the Rust side
+          +/// reads it once, to load that page before the frontend is ready.
+          +pub(crate) const PROVIDER_KEY: &str = "provider";
+          +
+           /// The Quick Capture accelerator, owned by the Rust side.
+           pub(crate) const QUICK_CAPTURE_SHORTCUT_KEY: &str = "quickCaptureShortcut";
+           
+          diff --git a/src/app/bootstrap.test.ts b/src/app/bootstrap.test.ts
+          index 1761ff4..7829244 100644
+          --- a/src/app/bootstrap.test.ts
+          +++ b/src/app/bootstrap.test.ts
+          @@ -1,6 +1,8 @@
+           // @vitest-environment jsdom
+           import { beforeEach, describe, expect, it, vi } from "vitest";
+          +import contract from "../../contracts/ipc.json";
+           import { useInstructionStore } from "../features/instructions/store";
+          +import { useLifecycleStore } from "../features/lifecycle/store";
+           import { useProviderStore } from "../features/providers/store";
+           import { useSettingsStore } from "../features/settings/store";
+           import { bootstrapStores } from "./bootstrap";
+          @@ -18,15 +20,17 @@ const native = vi.hoisted(
+           vi.mock("@tauri-apps/api/core", () => ({
+             invoke: vi.fn(
+               (command: string): Promise<unknown> => {
+          +      if (native.failLoad) return Promise.reject(new Error("load failed"));
+                 if (command === "load_settings") {
+          -        return native.failLoad
+          -          ? Promise.reject(new Error("load failed"))
+          -          : Promise.resolve({
+          -              version: 2,
+          -              sessionId: 11,
+          -              entries: native.entries,
+          -              recovery: native.recovery,
+          -            });
+          +        return Promise.resolve({
+          +          version: 2,
+          +          sessionId: 11,
+          +          entries: native.entries,
+          +          recovery: native.recovery,
+          +        });
+          +      }
+          +      if (command === "get_app_lifecycle_status") {
+          +        return Promise.resolve(contract.replies.appLifecycleStatus);
+                 }
+                 return Promise.reject(new Error(`Unexpected command: ${command}`));
+               },
+          @@ -68,6 +72,15 @@ describe("bootstrap", () => {
+               native.entries = {};
+               native.recovery = null;
+               native.failLoad = false;
+          +    useLifecycleStore.setState({ status: null });
+          +  });
+          +
+          +  it("knows whether the window is shown before the first render", async () => {
+          +    await boot();
+          +
+          +    expect(useLifecycleStore.getState().status).toEqual(
+          +      contract.replies.appLifecycleStatus,
+          +    );
+             });
+           
+             it("falls back to defaults when nothing is persisted", async () => {
+          diff --git a/src/app/bootstrap.ts b/src/app/bootstrap.ts
+          index c739b4c..439bbe7 100644
+          --- a/src/app/bootstrap.ts
+          +++ b/src/app/bootstrap.ts
+          @@ -1,6 +1,7 @@
+           import { decodeStoredInstructions } from "../features/instructions/storage";
+           import { initializeInstructionStore } from "../features/instructions/store";
+          -import { ProviderSchema } from "../features/providers/model";
+          +import { useLifecycleStore } from "../features/lifecycle/store";
+          +import { DEFAULT_PROVIDER, ProviderSchema } from "../features/providers/model";
+           import {
+             decodeStoredNewChatMode,
+             decodeStoredNewChatOverrides,
+          @@ -23,10 +24,12 @@ function describeRecovery({ keptAs, restoredFrom }: SettingsRecovery): string {
+           }
+           
+           /**
+          - * Fills the stores with the saved settings, before the first render. Returns
+          - * what the user should know about settings that could not be read.
+          + * Fills the stores before the first render: with the saved settings, and with
+          + * whether the window is shown, so that the first render can place the provider
+          + * page. Returns what the user should know about settings that could not be read.
+            */
+           export async function bootstrapStores(): Promise<string[]> {
+          +  const windowStatus = useLifecycleStore.getState().refreshStatus();
+             const problems: string[] = [];
+             let entries: SettingsDocument = {};
+             try {
+          @@ -56,10 +59,11 @@ export async function bootstrapStores(): Promise<string[]> {
+             initializeInstructionStore(instructions, entries.selectedInstructionId);
+             initializeSettingsStore(entries.theme);
+             initializeProviderStore(
+          -    ProviderSchema.safeParse(entries.provider).data ?? "chatgpt",
+          +    ProviderSchema.safeParse(entries.provider).data ?? DEFAULT_PROVIDER,
+               decodeStoredNewChatMode(entries.newChatMode),
+               newChat.overrides,
+               newChat.unreadable,
+             );
+          +  await windowStatus;
+             return problems;
+           }
+          diff --git a/src/app/contract.test.ts b/src/app/contract.test.ts
+          index 1e40302..b644e3e 100644
+          --- a/src/app/contract.test.ts
+          +++ b/src/app/contract.test.ts
+          @@ -19,6 +19,7 @@ import {
+             TAURI_EVENTS,
+           } from "../features/providers/gateway";
+           import {
+          +  DEFAULT_PROVIDER,
+             PROVIDER_NAVIGATION_ACTIONS,
+             PROVIDERS,
+             PromptFilledEventSchema,
+          @@ -174,6 +175,10 @@ describe("contracts/ipc.json", () => {
+               ).toEqual(sorted(contract.values));
+             });
+           
+          +  it("holds the provider that opens unless another one was saved", () => {
+          +    expect({ provider: DEFAULT_PROVIDER }).toEqual(contract.defaults);
+          +  });
+          +
+             it("holds the limits and addresses the frontend checks", () => {
+               expect({
+                 promptBytes: MAX_PROMPT_BYTES,
+          diff --git a/src/features/providers/model.ts b/src/features/providers/model.ts
+          index 219e098..f525bef 100644
+          --- a/src/features/providers/model.ts
+          +++ b/src/features/providers/model.ts
+          @@ -7,6 +7,9 @@ export type Provider = z.infer<typeof ProviderSchema>;
+           
+           export const PROVIDER_ORDER = ProviderSchema.options;
+           
+          +/** The native side opens the same one while this page is still loading. */
+          +export const DEFAULT_PROVIDER: Provider = "chatgpt";
+          +
+           type ProviderInfo = {
+             label: string;
+             logo: IconName;
+          diff --git a/src/features/providers/store.ts b/src/features/providers/store.ts
+          index bbf353f..0be13b0 100644
+          --- a/src/features/providers/store.ts
+          +++ b/src/features/providers/store.ts
+          @@ -1,6 +1,7 @@
+           import { create } from "zustand";
+           import { settingsGateway, SETTINGS_KEYS } from "../../shared/settingsGateway";
+           import {
+          +  DEFAULT_PROVIDER,
+             unavailableProviderNavigationState,
+             type Provider,
+             type ProviderNavigationState,
+          @@ -41,7 +42,7 @@ function initialNavigationState(): Record<Provider, ProviderNavigationState> {
+           }
+           
+           export const useProviderStore = create<ProviderState>()((set, get) => ({
+          -  provider: "chatgpt",
+          +  provider: DEFAULT_PROVIDER,
+             isPlacing: false,
+             navigationByProvider: initialNavigationState(),
+             placementBridgeReady: false,
+          diff --git a/src/features/providers/useEmbeddedProvider.test.tsx b/src/features/providers/useEmbeddedProvider.test.tsx
+          index ffef68c..cc7d92e 100644
+          --- a/src/features/providers/useEmbeddedProvider.test.tsx
+          +++ b/src/features/providers/useEmbeddedProvider.test.tsx
+          @@ -114,6 +114,14 @@ describe("useEmbeddedProvider", () => {
+               vi.unstubAllGlobals();
+             });
+           
+          +  it("asks for the pane with the first render when the window is shown", () => {
+          +    const view = render(<Harness />);
+          +
+          +    expect(providerGateway.show).toHaveBeenCalledOnce();
+          +    expect(providerGateway.setVisibility).not.toHaveBeenCalled();
+          +    view.unmount();
+          +  });
+          +
+             it.each<Dialog>([
+               { kind: "settings" },
+               { kind: "instructionEditor", instructionId: null },
           END_OF_FILE
+          build today
           git apply trial.patch
-          npm run tauri build -- --target ${{ matrix.target }} --bundles app
-          tar -czf app.tgz -C src-tauri/target/${{ matrix.target }}/release/bundle/macos Prompter.app
+          build early
+          perl -0pi -e 's/ *\/\/ After a quiet start at login.*?provider::preload\(app\.handle\(\)\);\n *\}\n//s' src-tauri/src/lib.rs
+          if grep -q "provider::preload" src-tauri/src/lib.rs; then exit 1; fi
+          build asks
+          tar -czf apps.tgz apps
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: trial-${{ matrix.arch }}
-          path: app.tgz
+          path: apps.tgz
           retention-days: 3
 
   compare:
@@ -327,15 +1040,15 @@ jobs:
       matrix:
         include:
           - { name: normal-1, os: macos-latest, arch: arm, drawing: separate }
-          - { name: normal-2, os: macos-latest, arch: arm, drawing: inside }
-          - { name: normal-3, os: macos-26-intel, arch: intel, drawing: separate }
+          - { name: normal-2, os: macos-latest, arch: arm, drawing: separate }
+          - { name: normal-3, os: macos-latest, arch: arm, drawing: inside }
+          - { name: normal-4, os: macos-26-intel, arch: intel, drawing: separate }
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: trial-${{ matrix.arch }}
       - env:
           DRAWN: ${{ matrix.drawing }}
-          SCALE: ${{ matrix.scale }}
         run: |
           cat >trial.m <<'END_OF_FILE'
           // For a trial only. Says when the interface and the provider's page have reached what a person waits for, and can tell
@@ -381,13 +1094,17 @@ jobs:
           static NSString *const probe = @"(() => {"
               "if (location.protocol !== 'https:') return;"
               "const at = (time) => performance.timeOrigin + time, say = (name, time) => webkit.messageHandlers.trial.postMessage([name, time]);"
-              "say('page_start', at(0));"
+              "say('page_start', at(0)); say('page_' + document.visibilityState, at(performance.now()));"
               "try { new PerformanceObserver((list) => { for (const e of list.getEntries()) say(e.name.replace('first-contentful-paint', 'page_paint'), at(e.startTime)); }).observe({ type: 'paint', buffered: true }); } catch {}"
               "addEventListener('DOMContentLoaded', () => say('page_dom', at(performance.now())));"
               "addEventListener('load', () => { const n = performance.getEntriesByType('navigation')[0]; say('page_load', at(performance.now()));"
-              "  if (n) { say('page_request', at(n.requestStart)); say('page_answer', at(n.responseStart)); say('page_received', at(n.responseEnd)); } });"
-              "const look = () => { const e = document.querySelector('#prompt-textarea, rich-textarea .ql-editor'); if (!e || !e.isContentEditable || !e.getClientRects().length) return;"
-              "  watch.disconnect(); say('editor', at(performance.now())); };"
+              "  if (n) { say('page_request', at(n.requestStart)); say('page_answer', at(n.responseStart)); say('page_received', at(n.responseEnd)); }"
+              "  setTimeout(() => say('page_is ' + JSON.stringify({ at: location.hostname + location.pathname, title: document.title, elements: document.querySelectorAll('*').length, seen: document.visibilityState,"
+              "    boxes: Object.fromEntries(boxes.map((s) => [s, document.querySelectorAll(s).length])), now: document.activeElement && document.activeElement.localName + '#' + document.activeElement.id }), at(performance.now())), 1500); });"
+              "const boxes = location.hostname === 'gemini.google.com' ? [\"rich-textarea .ql-editor[contenteditable='true']\", \".ql-editor[contenteditable='true']\", \"div[contenteditable='true']\", 'textarea']"
+              "  : ['#prompt-textarea', \"div.ProseMirror[contenteditable='true']\", \"div[contenteditable='true'][data-virtualkeyboard]\", \"main div[contenteditable='true']\", 'textarea'];"
+              "const usable = (e) => e.getClientRects().length && !e.disabled && !e.readOnly && (e.isContentEditable || e.localName === 'textarea');"
+              "const look = () => { for (const s of boxes) for (const e of document.querySelectorAll(s)) if (usable(e)) { watch.disconnect(); say('editor', at(performance.now())); say('editor_is ' + s + ' ' + e.localName, at(performance.now())); return; } };"
               "const watch = new MutationObserver(look); watch.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['contenteditable', 'id'] });"
               "})();";
           static NSString *const counter = @"window.__frames = 0; { const ask = window.requestAnimationFrame.bind(window); window.requestAnimationFrame = (f) => { window.__frames++; return ask(f); }; }";
@@ -448,7 +1165,14 @@ jobs:
               if (getenv("TRIAL_COMMANDS")) { if (!all) all = [NSMutableArray new]; [all addObject:view]; }
               if (getenv("TRIAL_SCALE")) [view _setOverrideDeviceScaleFactor:atof(getenv("TRIAL_SCALE"))];
               if (number == 1 && !getenv("TRIAL_QUIET")) dispatch_async(dispatch_get_main_queue(), ^{ watchInterface(view); });
-              if (number == 2) { say(@"pane_made", now()); [view addObserver:watch forKeyPath:@"loading" options:0 context:NULL]; }
+              if (number == 2) {
+                  say(@"pane_made", now()); [view addObserver:watch forKeyPath:@"loading" options:0 context:NULL]; __block NSString *last = nil;
+                  [NSNotificationCenter.defaultCenter addObserverForName:NSViewFrameDidChangeNotification object:view queue:nil usingBlock:^(NSNotification *note) {
+                      NSRect place = view.frame, room = view.superview.bounds; NSString *text = [NSString stringWithFormat:@"pane_place x=%.0f y=%.0f w=%.0f h=%.0f in %.0fx%.0f flipped=%d hidden=%d", place.origin.x, place.origin.y, place.size.width, place.size.height, room.size.width, room.size.height, view.superview.flipped, view.hidden];
+                      if (![text isEqualToString:last]) { last = text; say(text, now()); }
+                  }];
+                  say([NSString stringWithFormat:@"pane_first x=%.0f w=%.0f h=%.0f", frame.origin.x, frame.size.width, frame.size.height], now());
+              }
               return view;
           }
           __attribute__((constructor)) static void prepare(void) {
@@ -457,7 +1181,6 @@ jobs:
               Method method = class_getInstanceMethod(WKWebView.class, @selector(initWithFrame:configuration:));
               original = method_setImplementation(method, (IMP)replacement);
           }
-
           END_OF_FILE
           cat >floor.m <<'END_OF_FILE'
           // The least that a window with one page costs: nothing but a WKWebView with an empty page, in a window of Prompter's size.
@@ -470,74 +1193,74 @@ jobs:
               [window.contentView addSubview:view]; [view loadHTMLString:@"<!doctype html><title>Empty</title><p>Empty" baseURL:nil];
               [window makeKeyAndOrderFront:nil]; [app activateIgnoringOtherApps:YES]; [app run];
           } }
-
           END_OF_FILE
-          cat >cover.m <<'END_OF_FILE'
-          // Another app's window that covers the whole screen.
-          #import <Cocoa/Cocoa.h>
-          int main(void) { @autoreleasepool {
-              NSApplication *app = NSApplication.sharedApplication; [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
-              NSWindow *window = [[NSWindow alloc] initWithContentRect:NSScreen.mainScreen.frame styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
-              window.backgroundColor = NSColor.blackColor; window.opaque = YES; [window orderFrontRegardless]; [app run];
-          } }
-
-          END_OF_FILE
-          clang -dynamiclib -fobjc-arc -framework WebKit -framework AppKit -framework QuartzCore trial.m -o trial.dylib
-          clang -fobjc-arc -framework WebKit -framework AppKit floor.m -o floor && clang -fobjc-arc -framework AppKit cover.m -o cover
-          tar -xzf app.tgz && codesign --force --sign - Prompter.app
-          echo "== Machine"; sw_vers -productVersion; sysctl -n machdep.cpu.brand_string hw.physicalcpu
-          cat >compare6.sh <<'END_OF_FILE'
+          cat >compare.sh <<'END_OF_FILE'
           #!/usr/bin/env bash
-          # compare6.sh <rounds> <app> <separate or inside> [provider]: starts one app in turns, with its provider page created in the ways that WAYS lists.
+          # compare.sh <rounds> <separate or inside> <provider> <version ...>: starts the versions apps/<version>/Prompter.app in turns.
           set -uo pipefail
-          rounds="$1"; app="$2"; drawing="$3"; provider="${4:-chatgpt}"; work="$(mktemp -d)"; pid=""
+          rounds="$1"; drawing="$2"; provider="$3"; shift 3; ways=("$@"); work="$(mktemp -d)"; pid=""
           trap '[[ -n "$pid" ]] && kill "$pid" 2>/dev/null; rm -rf "$work"' EXIT
           now() { perl -MTime::HiRes=time -e 'printf "%.3f", time'; }
           helpers() { launchctl print "pid/$pid" | awk '$1 == "services" { l = 1; next } $1 == "}" { l = 0 } l && $1 > 0 { print $1 }'; }
-          start_app() { # <way>
+          start_app() { # <version>
             output="$work/output.txt"; : >"$output"; home="$work/home-$1"; settings="$home/Library/Application Support/app.prompter.desktop"
             mkdir -p "$settings"; [[ -f "$settings/settings.json" || "$provider" == chatgpt ]] || echo "{\"provider\":\"$provider\"}" >"$settings/settings.json"
             LAUNCHED="$(now)"; export LAUNCHED
-            HOME="$home" TRIAL_PANE="$1" DRAWING="$drawing" DYLD_INSERT_LIBRARIES="$PWD/trial.dylib" "$app/Contents/MacOS/prompter" > >(perl -MTime::HiRes=time -ne 'BEGIN { $| = 1 } printf "%d %s", (time - $ENV{LAUNCHED}) * 1000, $_' >"$output") 2>&1 &
+            HOME="$home" DRAWING="$drawing" DYLD_INSERT_LIBRARIES="$PWD/trial.dylib" "apps/$1/Prompter.app/Contents/MacOS/prompter" > >(perl -MTime::HiRes=time -ne 'BEGIN { $| = 1 } printf "%d %s", (time - $ENV{LAUNCHED}) * 1000, $_' >"$output") 2>&1 &
             pid=$!
           }
           wait_for() { local end=$((SECONDS + $2)); until grep -qF "$1" "$output"; do ((SECONDS < end)) || { echo "!! '$1' did not come"; return 1; }; sleep 0.1; done; }
           stop_app() { local list p; list="$(helpers)"; kill "$pid"; wait "$pid" 2>/dev/null; pid=""; for _ in 1 2 3 4 5 6 7 8 9 10; do for p in $list; do kill -0 "$p" 2>/dev/null && { sleep 0.3; continue 2; }; done; break; done; sleep 1; }
           work_done() { local p; for p in "$pid" $(helpers); do printf ' %s' "$(ps -o cputime=,comm= -p "$p" | awk '{ split($1, t, ":"); n = $2; sub(/.*\//, "", n); sub(/com.apple.WebKit./, "", n); printf "%s:%d=%d", n, '"$p"', (t[1] * 60 + t[2]) * 1000 }')"; done; }
-          at() { awk -v e="$1" 'index($0, e) { print $1; exit }' "$output"; }
-          said() { awk -v e="$1" '$2 == "trial" && $4 == e { v = $3; if (!last) { print v; found = 1; exit } } END { if (!found) print "-" }' "$output"; }
+          at() { awk -v e="$1" 'index($0, e) { print $1; found = 1; exit } END { if (!found) print "-" }' "$output"; }
+          said() { awk -v e="$1" '$2 == "trial" && $4 == e { print $3; found = 1; exit } END { if (!found) print "-" }' "$output"; }
           said_last() { awk -v e="$1" '$2 == "trial" && $4 == e { v = $3 } END { print (v == "" ? "-" : v) }' "$output"; }
           memory() { local flags=() p; for p in "$pid" $(helpers); do flags+=(-pid "$p"); done
             top -l 1 "${flags[@]}" -stats pid,mem 2>/dev/null | awk '/^PID/ { t = 1; next } t' | sort -n | while read -r p mem _; do printf ' %s=%s' "$(basename "$(ps -o comm= -p "$p")" | sed 's/com.apple.WebKit.//')" "$mem"; done; }
-          read -r -a ways <<<"${WAYS:-today hidden behind}"
-          echo "FIELDS round way window settings built screen begun made created shown start request answer received paint dom load editor loaded"
+          # A comparison means nothing if a version does not do what it is there for.
+          check() { # <version>
+            if grep -qE "event=unrecoverable_panic|panicked|event=provider_preload_failed" "$output"; then echo "!! $1 failed"; grep -E "panic|failed" "$output" | cut -c1-300; exit 1; fi
+            local first; first="$(grep -m 1 -o "pane_first x=[-0-9]*" "$output")"
+            case "$1" in early*) [[ "$first" == "pane_first x=-20000" ]] ;; *) [[ -n "$first" && "$first" != "pane_first x=-20000" ]] ;; esac || { echo "!! $1 is not in effect: $first"; cut -c1-300 "$output"; exit 1; }
+          }
+          echo "FIELDS round way window settings built screen begun made created shown start paint dom load editor loaded"
           for ((round = 0; round <= rounds; round++)); do
             for ((i = 0; i < ${#ways[@]}; i++)); do
               way="${ways[(i + round) % ${#ways[@]}]}"
-              start_app "$way"; wait_for "event=provider_pane_shown" 40; wait_for " editor" 25; wait_for " page_load" 25; wait_for " interface_on_screen" 10; sleep 2
-              echo "START $round $way $(at "event=activation source=startup") $(at event=settings_loaded) $(said interface_built) $(said interface_on_screen) $(said pane_begun) $(said pane_made) $(at event=provider_pane_created) $(at event=provider_pane_shown) $(said_last page_start) $(said page_request) $(said page_answer) $(said page_received) $(said page_paint) $(said_last page_dom) $(said page_load) $(said editor) $(said_last loaded) CPU$(work_done)"
-              ((round == 0)) && { grep "drawing in" "$output"; grep -E "trial|provider|failed" "$output" | cut -c1-200; }
-              grep -o "event=trial_place .*" "$output" | sort -u | tr '\n' ' ' | sed "s/^/PLACE $way /"; echo
+              start_app "$way"; wait_for "event=provider_pane_created" 40; [[ "$way" == today ]] || wait_for "event=provider_pane_shown" 20
+              wait_for " page_load" 25; wait_for " editor" 6; wait_for " interface_on_screen" 10; sleep 2; check "$way"
+              echo "START $round $way $(at "event=activation source=startup") $(at event=settings_loaded) $(said interface_built) $(said interface_on_screen) $(said pane_begun) $(said pane_made) $(at event=provider_pane_created) $(at event=provider_pane_shown) $(said_last page_start) $(said page_paint) $(said_last page_dom) $(said page_load) $(said editor) $(said_last loaded) CPU$(work_done)"
+              if ((round == 0)); then grep "drawing in" "$output"; grep -E "trial|provider|failed" "$output" | cut -c1-900 | sed "s/^/FIRST $way /"; fi
+              if ((round == 1)); then grep -E "pane_place|page_visible|page_hidden|page_is|editor_is" "$output" | cut -c1-900 | sed "s/^/PLACE $way /"; fi
               stop_app
             done
           done
           for way in "${ways[@]}"; do
-            start_app "$way"; wait_for "event=provider_pane_shown" 40; wait_for " editor" 25; sleep 12
+            start_app "$way"; wait_for "event=provider_pane_created" 40; wait_for " page_load" 25; sleep 14
             echo "MEMORY $way$(memory)"; stop_app
           done
-
           END_OF_FILE
-          bash compare6.sh 12 Prompter.app "$DRAWN"
-          bash compare6.sh 3 Prompter.app "$DRAWN" gemini
+          clang -dynamiclib -fobjc-arc -framework WebKit -framework AppKit -framework QuartzCore trial.m -o trial.dylib
+          clang -fobjc-arc -framework WebKit -framework AppKit floor.m -o floor
+          tar -xzf apps.tgz && for app in apps/*/Prompter.app; do codesign --force --sign - "$app"; done
+          echo "== Machine"; sw_vers -productVersion; sysctl -n machdep.cpu.brand_string hw.physicalcpu
+          bash compare.sh 12 "$DRAWN" chatgpt today asks early
+          bash compare.sh 4 "$DRAWN" gemini today asks early
 
-  look:
+  rest:
     needs: build
-    runs-on: macos-latest
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: rest-1, os: macos-latest, arch: arm }
+          - { name: rest-2, os: macos-15-intel, arch: intel }
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: trial-arm
+          name: trial-${{ matrix.arch }}
       - run: |
           cat >trial.m <<'END_OF_FILE'
           // For a trial only. Says when the interface and the provider's page have reached what a person waits for, and can tell
@@ -583,13 +1306,17 @@ jobs:
           static NSString *const probe = @"(() => {"
               "if (location.protocol !== 'https:') return;"
               "const at = (time) => performance.timeOrigin + time, say = (name, time) => webkit.messageHandlers.trial.postMessage([name, time]);"
-              "say('page_start', at(0));"
+              "say('page_start', at(0)); say('page_' + document.visibilityState, at(performance.now()));"
               "try { new PerformanceObserver((list) => { for (const e of list.getEntries()) say(e.name.replace('first-contentful-paint', 'page_paint'), at(e.startTime)); }).observe({ type: 'paint', buffered: true }); } catch {}"
               "addEventListener('DOMContentLoaded', () => say('page_dom', at(performance.now())));"
               "addEventListener('load', () => { const n = performance.getEntriesByType('navigation')[0]; say('page_load', at(performance.now()));"
-              "  if (n) { say('page_request', at(n.requestStart)); say('page_answer', at(n.responseStart)); say('page_received', at(n.responseEnd)); } });"
-              "const look = () => { const e = document.querySelector('#prompt-textarea, rich-textarea .ql-editor'); if (!e || !e.isContentEditable || !e.getClientRects().length) return;"
-              "  watch.disconnect(); say('editor', at(performance.now())); };"
+              "  if (n) { say('page_request', at(n.requestStart)); say('page_answer', at(n.responseStart)); say('page_received', at(n.responseEnd)); }"
+              "  setTimeout(() => say('page_is ' + JSON.stringify({ at: location.hostname + location.pathname, title: document.title, elements: document.querySelectorAll('*').length, seen: document.visibilityState,"
+              "    boxes: Object.fromEntries(boxes.map((s) => [s, document.querySelectorAll(s).length])), now: document.activeElement && document.activeElement.localName + '#' + document.activeElement.id }), at(performance.now())), 1500); });"
+              "const boxes = location.hostname === 'gemini.google.com' ? [\"rich-textarea .ql-editor[contenteditable='true']\", \".ql-editor[contenteditable='true']\", \"div[contenteditable='true']\", 'textarea']"
+              "  : ['#prompt-textarea', \"div.ProseMirror[contenteditable='true']\", \"div[contenteditable='true'][data-virtualkeyboard]\", \"main div[contenteditable='true']\", 'textarea'];"
+              "const usable = (e) => e.getClientRects().length && !e.disabled && !e.readOnly && (e.isContentEditable || e.localName === 'textarea');"
+              "const look = () => { for (const s of boxes) for (const e of document.querySelectorAll(s)) if (usable(e)) { watch.disconnect(); say('editor', at(performance.now())); say('editor_is ' + s + ' ' + e.localName, at(performance.now())); return; } };"
               "const watch = new MutationObserver(look); watch.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['contenteditable', 'id'] });"
               "})();";
           static NSString *const counter = @"window.__frames = 0; { const ask = window.requestAnimationFrame.bind(window); window.requestAnimationFrame = (f) => { window.__frames++; return ask(f); }; }";
@@ -650,7 +1377,14 @@ jobs:
               if (getenv("TRIAL_COMMANDS")) { if (!all) all = [NSMutableArray new]; [all addObject:view]; }
               if (getenv("TRIAL_SCALE")) [view _setOverrideDeviceScaleFactor:atof(getenv("TRIAL_SCALE"))];
               if (number == 1 && !getenv("TRIAL_QUIET")) dispatch_async(dispatch_get_main_queue(), ^{ watchInterface(view); });
-              if (number == 2) { say(@"pane_made", now()); [view addObserver:watch forKeyPath:@"loading" options:0 context:NULL]; }
+              if (number == 2) {
+                  say(@"pane_made", now()); [view addObserver:watch forKeyPath:@"loading" options:0 context:NULL]; __block NSString *last = nil;
+                  [NSNotificationCenter.defaultCenter addObserverForName:NSViewFrameDidChangeNotification object:view queue:nil usingBlock:^(NSNotification *note) {
+                      NSRect place = view.frame, room = view.superview.bounds; NSString *text = [NSString stringWithFormat:@"pane_place x=%.0f y=%.0f w=%.0f h=%.0f in %.0fx%.0f flipped=%d hidden=%d", place.origin.x, place.origin.y, place.size.width, place.size.height, room.size.width, room.size.height, view.superview.flipped, view.hidden];
+                      if (![text isEqualToString:last]) { last = text; say(text, now()); }
+                  }];
+                  say([NSString stringWithFormat:@"pane_first x=%.0f w=%.0f h=%.0f", frame.origin.x, frame.size.width, frame.size.height], now());
+              }
               return view;
           }
           __attribute__((constructor)) static void prepare(void) {
@@ -659,7 +1393,6 @@ jobs:
               Method method = class_getInstanceMethod(WKWebView.class, @selector(initWithFrame:configuration:));
               original = method_setImplementation(method, (IMP)replacement);
           }
-
           END_OF_FILE
           cat >floor.m <<'END_OF_FILE'
           // The least that a window with one page costs: nothing but a WKWebView with an empty page, in a window of Prompter's size.
@@ -672,70 +1405,51 @@ jobs:
               [window.contentView addSubview:view]; [view loadHTMLString:@"<!doctype html><title>Empty</title><p>Empty" baseURL:nil];
               [window makeKeyAndOrderFront:nil]; [app activateIgnoringOtherApps:YES]; [app run];
           } }
-
           END_OF_FILE
-          cat >cover.m <<'END_OF_FILE'
-          // Another app's window that covers the whole screen.
-          #import <Cocoa/Cocoa.h>
-          int main(void) { @autoreleasepool {
-              NSApplication *app = NSApplication.sharedApplication; [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
-              NSWindow *window = [[NSWindow alloc] initWithContentRect:NSScreen.mainScreen.frame styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
-              window.backgroundColor = NSColor.blackColor; window.opaque = YES; [window orderFrontRegardless]; [app run];
-          } }
-
-          END_OF_FILE
-          clang -dynamiclib -fobjc-arc -framework WebKit -framework AppKit -framework QuartzCore trial.m -o trial.dylib
-          clang -fobjc-arc -framework WebKit -framework AppKit floor.m -o floor && clang -fobjc-arc -framework AppKit cover.m -o cover
-          tar -xzf app.tgz && codesign --force --sign - Prompter.app
-          echo "== Machine"; sw_vers -productVersion; sysctl -n machdep.cpu.brand_string hw.physicalcpu
-          cat >roles.sh <<'END_OF_FILE'
+          cat >idle.sh <<'END_OF_FILE'
           #!/usr/bin/env bash
-          # roles.sh <Prompter.app> <separate|inside>: what macOS thinks of each page's process while the app starts: its role, the
-          # limit on its priority, and the priority its main thread really has. Once for every way of creating the provider page.
+          # idle.sh <separate or inside> <scale>: what every process needs while nobody touches the app, in one situation after the other.
           set -uo pipefail
-          APP="$1"; export DRAWING="$2"; home="$(mktemp -d)"; output="$home/output.txt"; pid=""; log_pid=""
-          clean_up() {
-            local p
-            for p in "$pid" "$log_pid"; do [[ -n "$p" ]] && sudo -n kill "$p" 2>/dev/null; done
-            sleep 1; rm -rf "$home"
+          drawing="$1"; scale="$2"; work="$(mktemp -d)"; pid=""
+          trap '[[ -n "$pid" ]] && kill "$pid" 2>/dev/null; rm -rf "$work"' EXIT
+          helpers() { launchctl print "pid/$pid" | awk '$1 == "services" { l = 1; next } $1 == "}" { l = 0 } l && $1 > 0 { print $1 }'; }
+          output="$work/output.txt"; mkfifo "$work/commands"
+          used() { local p; for p in "$pid" $(helpers); do ps -o cputime=,comm= -p "$p" | awk -v p="$p" '{ split($1, t, ":"); n = $2; sub(/.*\//, "", n); sub(/com.apple.WebKit./, "", n); print p, n, (t[1] * 60 + t[2]) * 1000 }'; done; }
+          memory() { local flags=() p; for p in "$pid" $(helpers); do flags+=(-pid "$p"); done
+            top -l 1 "${flags[@]}" -stats pid,mem 2>/dev/null | awk '/^PID/ { t = 1; next } t' | sort -n | while read -r p mem _; do printf ' %s:%s=%s' "$(basename "$(ps -o comm= -p "$p")" | sed 's/com.apple.WebKit.//')" "$p" "$mem"; done; }
+          rest() { # <what> <seconds>: the share of one core that each process takes meanwhile
+            used >"$work/a.txt"; sleep "$2"; used >"$work/b.txt"
+            echo "REST $1:$(awk -v s="$2" 'NR == FNR { a[$1] = $3; next } ($1 in a) { printf " %s:%s=%.2f%%", $2, $1, ($3 - a[$1]) / s / 10 }' "$work/a.txt" "$work/b.txt")"
+            echo "MEMORY $1:$(memory)"
           }
-          trap clean_up EXIT
-          now() { perl -MTime::HiRes=time -e 'printf "%.3f", time'; }
-          start_app() {
-            : >"$output"; LAUNCHED="$(now)"; export LAUNCHED
-            HOME="$home" TRIAL_PANE="$1" DYLD_INSERT_LIBRARIES="$PWD/trial.dylib" "$APP/Contents/MacOS/prompter" >"$output" 2>&1 & pid=$!
+          tell() { local before end; before="$(grep -c "^[0-9]* answer" "$output")"; echo "$1" >"$work/commands"; end=$((SECONDS + 10)); until (($(grep -c "^[0-9]* answer" "$output") > before)) || ((SECONDS > end)); do sleep 0.1; done; grep "^[0-9]* answer" "$output" | tail -1 | cut -c1-1500; }
+          wait_for() { local end=$((SECONDS + $2)); until grep -qF "$1" "$output"; do ((SECONDS < end)) || { echo "!! '$1' did not come"; return 1; }; sleep 0.2; done; }
+          moving='js JSON.stringify({ frames: window.__frames, hidden: document.hidden, focus: document.hasFocus(), at: document.activeElement && document.activeElement.localName + "#" + document.activeElement.id, animations: document.getAnimations().map((a) => [a.playState, a.animationName || a.transitionProperty || "script", a.effect && a.effect.getTiming().iterations, a.effect && a.effect.target && (a.effect.target.id + "." + a.effect.target.className).slice(0, 60)]).slice(0, 12) })'
+          start_app() { # <version>
+            : >"$output"; home="$work/home-$1"; mkdir -p "$home"; LAUNCHED="$(perl -MTime::HiRes=time -e 'printf "%.3f", time')"; export LAUNCHED
+            HOME="$home" TRIAL_COMMANDS="$work/commands" TRIAL_SCALE="$scale" DRAWING="$drawing" DYLD_INSERT_LIBRARIES="$PWD/trial.dylib" "apps/$1/Prompter.app/Contents/MacOS/prompter" > >(perl -MTime::HiRes=time -ne 'BEGIN { $| = 1 } printf "%d %s", (time - $ENV{LAUNCHED}) * 1000, $_' >"$output") 2>&1 &
+            pid=$!; wait_for "event=provider_pane_created" 60; wait_for " page_load" 30; sleep 40
           }
-          stop_app() { kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; pid=""; sleep 3; }
-          echo "== What macOS grants a WebKit process, by the name of the assertion"
-          for file in /System/Library/LifecyclePolicy/DomainAttributes/com.apple.webkit*.plist; do echo "$file"; plutil -p "$file" 2>/dev/null | head -150; done
-          for way in ${WAYS:-hidden behind today}; do
-            start_app "$way"; sleep 9; stop_app # a warm start, as every day
-            log stream --level info --style compact --predicate 'process == "runningboardd" AND eventMessage CONTAINS "WebKit.WebContent"' >"$home/board.txt" 2>/dev/null & log_pid=$!
-            sleep 2; start_app "$way"
-            for _ in $(seq 1 28); do
-              pages="$(pgrep -f 'com.apple.WebKit.WebContent.xpc' | sort -n | tr '\n' ' ')"
-              for page in $pages; do
-                printf 'ROLE %s %5d page=%s ' "$way" "$(perl -MTime::HiRes=time -e 'printf "%d", (time - $ENV{LAUNCHED}) * 1000')" "$page"
-                sudo -n taskinfo "$page" 2>/dev/null | awk '/role|apptype|^[ \t]*eff |importance|boost/ { sub(/^[ \t]+/, ""); gsub(/[ \t]+/, " "); printf "%s; ", $0 }'
-                ps -M -p "$page" 2>/dev/null | awk 'NR == 2 { printf "main thread: state %s priority %s", $5, $6 }'; echo
-              done
-              sleep 0.2
-            done
-            kill "$log_pid" 2>/dev/null; wait "$log_pid" 2>/dev/null; log_pid=""
-            grep -E "trial +[0-9]+ (interface_on_screen|pane_made|page_start|page_paint|page_load|editor|loaded)|provider_pane_(created|shown)" "$output" | cut -c1-150 | sed "s/^/EVENT $way /"
-            perl -MPOSIX=mktime -ne 'next unless /^(\d+)-(\d+)-(\d+) (\d+):(\d+):(\d+)\.(\d+)\s+\S+\s+runningboardd\S*\s+(.*)/;
-              my $since = (mktime($6, $5, $4, $3, $2 - 1, $1 - 1900) + "0.$7" - $ENV{LAUNCHED}) * 1000; my $text = $8;
-              next unless $text =~ /role|Calculated state|assertion|Acquiring/i; printf "BOARD %s %6d %.330s\n", $ENV{WAY}, $since, $text' "$home/board.txt" | WAY="$way" cat | head -60
-            stop_app
-          done
-
+          stop_app() { kill "$pid"; wait "$pid" 2>/dev/null; pid=""; sleep 2; }
+          start_app today; rest "today, window open" 20; stop_app
+          start_app early; grep "drawing in" "$output"; grep -E "page_is|editor_is|page_visible|page_hidden" "$output"
+          rest "early, window open" 20; echo "interface: $(tell "0 $moving")"; echo "page: $(tell "1 $moving")"
+          tell "1 js (document.activeElement.blur(), document.activeElement.tagName)"; sleep 3; rest "page without a text cursor" 20; echo "page: $(tell "1 $moving")"
+          tell "1 js (() => { const e = [...document.querySelectorAll('#prompt-textarea, textarea, [contenteditable=true]')].find((b) => b.getClientRects().length); if (e) e.focus(); return String(e && e.localName); })()"; tell "1 focus"; sleep 3; rest "text cursor in the page" 20; echo "page: $(tell "1 $moving")"
+          tell "1 js (document.activeElement.blur(), document.activeElement.tagName)"
+          tell "0 js (document.querySelector('textarea').focus(), document.activeElement.tagName)"; tell "0 focus"; sleep 3; rest "text cursor in the interface" 20; echo "interface: $(tell "0 $moving")"
+          tell "0 js (document.activeElement.blur(), document.activeElement.tagName)"; tell "1 hide"; sleep 3; rest "page hidden, no text cursor" 20
+          tell "0 hide"; sleep 3; rest "both hidden, window open" 20
+          stop_app; : >"$output"
+          HOME="$work/home-early" TRIAL_QUIET=1 TRIAL_SCALE="$scale" DRAWING="$drawing" DYLD_INSERT_LIBRARIES="$PWD/trial.dylib" ./floor >"$output" 2>&1 & pid=$!
+          sleep 20; rest "an empty page in a window, without Prompter" 20
           END_OF_FILE
           cat >memory.sh <<'END_OF_FILE'
           #!/usr/bin/env bash
-          # memory.sh <app> <separate or inside> <scale>: what the memory of every process consists of, for Prompter and for an app
-          # that has one empty page and nothing else. Also the pictures that each page keeps for its layers.
+          # memory.sh <separate or inside> <scale>: what the memory of every process consists of, for Prompter and for an app that has
+          # one empty page and nothing else. Also the pictures that each page keeps for its layers.
           set -uo pipefail
-          app="$1"; drawing="$2"; scale="$3"; work="$(mktemp -d)"; pid=""
+          drawing="$1"; scale="$2"; work="$(mktemp -d)"; pid=""
           trap '[[ -n "$pid" ]] && kill "$pid" 2>/dev/null; rm -rf "$work"' EXIT
           helpers() { launchctl print "pid/$pid" | awk '$1 == "services" { l = 1; next } $1 == "}" { l = 0 } l && $1 > 0 { print $1 }'; }
           output="$work/output.txt"; mkfifo "$work/commands"; home="$work/home"; mkdir -p "$home"
@@ -747,250 +1461,62 @@ jobs:
           done; }
           run() { : >"$output"; LAUNCHED="$(perl -MTime::HiRes=time -e 'printf "%.3f", time')"; export LAUNCHED
             HOME="$home" TRIAL_COMMANDS="$work/commands" TRIAL_SCALE="$scale" DRAWING="$drawing" DYLD_INSERT_LIBRARIES="$PWD/trial.dylib" "$@" >"$output" 2>&1 & pid=$!; }
-          run "$app/Contents/MacOS/prompter"; wait_for "event=provider_pane_shown" 60; wait_for " editor" 30; sleep 25; grep "drawing in" "$output"
+          run apps/early/Prompter.app/Contents/MacOS/prompter; wait_for "event=provider_pane_shown" 60; wait_for " page_load" 30; sleep 25; grep "drawing in" "$output"
           echo "LAYERS interface: $(tell "0 layers")"; echo "LAYERS page: $(tell "1 layers")"
-          echo "HEAP interface: $(tell "0 js JSON.stringify({ elements: document.querySelectorAll('*').length, scale: devicePixelRatio })")"
+          echo "SIZE interface: $(tell "0 js JSON.stringify({ elements: document.querySelectorAll('*').length, scale: devicePixelRatio, wide: innerWidth, high: innerHeight })")"
           parts Prompter
           kill "$pid"; wait "$pid" 2>/dev/null; pid=""; sleep 3
           export TRIAL_QUIET=1; run ./floor; sleep 15; parts "an empty page"
-
-          END_OF_FILE
-          bash roles.sh Prompter.app separate
-          bash memory.sh Prompter.app separate 2
-
-  rest:
-    needs: build
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: rest-1, os: macos-latest, arch: arm, drawing: separate, scale: 2 }
-          - { name: rest-2, os: macos-15-intel, arch: intel, drawing: separate, scale: 2 }
-    steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: trial-${{ matrix.arch }}
-      - env:
-          DRAWN: ${{ matrix.drawing }}
-          SCALE: ${{ matrix.scale }}
-        run: |
-          cat >trial.m <<'END_OF_FILE'
-          // For a trial only. Says when the interface and the provider's page have reached what a person waits for, and can tell
-          // WebKit whether to draw pages in a process of its own, as it does on Macs with four cores or more.
-          #import <WebKit/WebKit.h>
-          #import <QuartzCore/QuartzCore.h>
-          #import <objc/runtime.h>
-          #import <fcntl.h>
-          @interface _WKFeature : NSObject
-          @property (nonatomic, readonly, copy) NSString *key;
-          @end
-          @interface WKPreferences (Trial)
-          + (NSArray<_WKFeature *> *)_features;
-          - (BOOL)_isEnabledForFeature:(_WKFeature *)feature;
-          - (void)_setEnabled:(BOOL)value forFeature:(_WKFeature *)feature;
-          @end
-          @interface WKWebView (Trial)
-          - (void)_doAfterNextPresentationUpdate:(void (^)(void))block;
-          - (void)_setOverrideDeviceScaleFactor:(CGFloat)scale;
-          @end
-          static double launched;
-          static double now(void) { return [NSDate date].timeIntervalSince1970 * 1000; }
-          static void say(NSString *name, double time) { fprintf(stderr, "trial %.0f %s\n", time - launched, name.UTF8String); }
-          static void later(void (^block)(void)) { dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_MSEC), dispatch_get_main_queue(), block); }
-          static void watchInterface(WKWebView *view) {
-              if (!view.URL || view.loading) { later(^{ watchInterface(view); }); return; }
-              [view evaluateJavaScript:@"!!document.querySelector('.sidebar')" completionHandler:^(id there, NSError *error) {
-                  if (![there boolValue]) { later(^{ watchInterface(view); }); return; }
-                  say(@"interface_built", now());
-                  [view _doAfterNextPresentationUpdate:^{ say(@"interface_on_screen", now()); }];
-              }];
-          }
-          @interface PageWatch : NSObject <WKScriptMessageHandler>
-          @end
-          @implementation PageWatch
-          - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
-              if ([message.body isKindOfClass:NSArray.class] && [message.body count] == 2) say([message.body[0] description], [message.body[1] doubleValue]);
-          }
-          - (void)observeValueForKeyPath:(NSString *)path ofObject:(WKWebView *)view change:(NSDictionary *)change context:(void *)context {
-              say(view.loading ? @"loading" : @"loaded", now());
-          }
-          @end
-          static NSString *const probe = @"(() => {"
-              "if (location.protocol !== 'https:') return;"
-              "const at = (time) => performance.timeOrigin + time, say = (name, time) => webkit.messageHandlers.trial.postMessage([name, time]);"
-              "say('page_start', at(0));"
-              "try { new PerformanceObserver((list) => { for (const e of list.getEntries()) say(e.name.replace('first-contentful-paint', 'page_paint'), at(e.startTime)); }).observe({ type: 'paint', buffered: true }); } catch {}"
-              "addEventListener('DOMContentLoaded', () => say('page_dom', at(performance.now())));"
-              "addEventListener('load', () => { const n = performance.getEntriesByType('navigation')[0]; say('page_load', at(performance.now()));"
-              "  if (n) { say('page_request', at(n.requestStart)); say('page_answer', at(n.responseStart)); say('page_received', at(n.responseEnd)); } });"
-              "const look = () => { const e = document.querySelector('#prompt-textarea, rich-textarea .ql-editor'); if (!e || !e.isContentEditable || !e.getClientRects().length) return;"
-              "  watch.disconnect(); say('editor', at(performance.now())); };"
-              "const watch = new MutationObserver(look); watch.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['contenteditable', 'id'] });"
-              "})();";
-          static NSString *const counter = @"window.__frames = 0; { const ask = window.requestAnimationFrame.bind(window); window.requestAnimationFrame = (f) => { window.__frames++; return ask(f); }; }";
-          static NSMutableArray<WKWebView *> *all;
-          static void listLayers(CALayer *layer, NSMutableArray<NSString *> *rows, double *sum) {
-              if (layer.contents) {
-                  CGSize size = layer.bounds.size; CGFloat scale = layer.contentsScale; double megabytes = size.width * size.height * scale * scale * 4 / 1e6; *sum += megabytes;
-                  [rows addObject:[NSString stringWithFormat:@"%@ %@ %.0fx%.0f@%.0f %@ %.2f MB", NSStringFromClass(layer.class), layer.name ?: @"-", size.width, size.height, scale, NSStringFromClass([layer.contents class]), megabytes]];
-              }
-              for (CALayer *child in layer.sublayers) listLayers(child, rows, sum);
-          }
-          // Obeys what the script writes into the pipe TRIAL_COMMANDS: "<number of the web view> hide | show | minimize | restore | close | js <code>".
-          static void obey(NSString *line) {
-              NSUInteger space = [line rangeOfString:@" "].location; if (space == NSNotFound) return;
-              NSUInteger number = [line substringToIndex:space].integerValue; NSString *order = [line substringFromIndex:space + 1];
-              if (number >= all.count) { fprintf(stderr, "answer no web view %lu\n", (unsigned long)number); return; }
-              WKWebView *view = all[number]; NSWindow *window = all[0].window;
-              if ([order isEqualToString:@"hide"]) view.hidden = YES;
-              else if ([order isEqualToString:@"show"]) view.hidden = NO;
-              else if ([order isEqualToString:@"focus"]) [window makeFirstResponder:view];
-              else if ([order isEqualToString:@"minimize"]) [window miniaturize:nil];
-              else if ([order isEqualToString:@"restore"]) [window deminiaturize:nil];
-              else if ([order isEqualToString:@"close"]) [window performClose:nil];
-              else if ([order isEqualToString:@"layers"]) {
-                  NSMutableArray<NSString *> *rows = [NSMutableArray new]; double sum = 0; listLayers(view.layer, rows, &sum);
-                  fprintf(stderr, "answer %lu %lu layers with a picture, %.1f MB: %s\n", (unsigned long)number, (unsigned long)rows.count, sum, [rows componentsJoinedByString:@" | "].UTF8String); return;
-              }
-              else if ([order hasPrefix:@"js "]) { [view evaluateJavaScript:[order substringFromIndex:3] completionHandler:^(id result, NSError *error) { fprintf(stderr, "answer %lu %s\n", (unsigned long)number, [error ?: result description].UTF8String); }]; return; }
-              fprintf(stderr, "answer done %s\n", line.UTF8String);
-          }
-          static void listenTo(const char *path) {
-              dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-                  // Open for writing too, so that the pipe never ends. Closing it after each writer lost what the next one had written.
-                  FILE *file = fdopen(open(path, O_RDWR), "r"); if (!file) return; char line[8000];
-                  while (fgets(line, sizeof line, file)) { NSString *order = [@(line) stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet]; dispatch_async(dispatch_get_main_queue(), ^{ obey(order); }); }
-              });
-          }
-          static IMP original;
-          static int views;
-          static id replacement(id self, SEL command, CGRect frame, WKWebViewConfiguration *configuration) {
-              static PageWatch *watch; views++;
-              NSString *wanted = NSProcessInfo.processInfo.environment[@"DRAWING"];
-              for (_WKFeature *feature in [WKPreferences _features]) {
-                  if (![feature.key isEqualToString:@"UseGPUProcessForDOMRenderingEnabled"]) continue;
-                  BOOL before = [configuration.preferences _isEnabledForFeature:feature];
-                  if (wanted) [configuration.preferences _setEnabled:[wanted isEqualToString:@"separate"] forFeature:feature];
-                  if (views == 1) fprintf(stderr, "drawing in a process of its own: %d, by itself %d\n", [configuration.preferences _isEnabledForFeature:feature], before);
-              }
-              if (views == 2) {
-                  say(@"pane_begun", now()); watch = [PageWatch new];
-                  WKContentWorld *world = [WKContentWorld worldWithName:@"trial"];
-                  [configuration.userContentController addScriptMessageHandler:watch contentWorld:world name:@"trial"];
-                  [configuration.userContentController addUserScript:[[WKUserScript alloc] initWithSource:probe injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES inContentWorld:world]];
-              }
-              int number = views;
-              if (getenv("TRIAL_COMMANDS")) [configuration.userContentController addUserScript:[[WKUserScript alloc] initWithSource:counter injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
-              WKWebView *view = ((id (*)(id, SEL, CGRect, id))original)(self, command, frame, configuration);
-              if (getenv("TRIAL_COMMANDS")) { if (!all) all = [NSMutableArray new]; [all addObject:view]; }
-              if (getenv("TRIAL_SCALE")) [view _setOverrideDeviceScaleFactor:atof(getenv("TRIAL_SCALE"))];
-              if (number == 1 && !getenv("TRIAL_QUIET")) dispatch_async(dispatch_get_main_queue(), ^{ watchInterface(view); });
-              if (number == 2) { say(@"pane_made", now()); [view addObserver:watch forKeyPath:@"loading" options:0 context:NULL]; }
-              return view;
-          }
-          __attribute__((constructor)) static void prepare(void) {
-              launched = atof(getenv("LAUNCHED") ?: "0") * 1000;
-              if (getenv("TRIAL_COMMANDS")) listenTo(getenv("TRIAL_COMMANDS"));
-              Method method = class_getInstanceMethod(WKWebView.class, @selector(initWithFrame:configuration:));
-              original = method_setImplementation(method, (IMP)replacement);
-          }
-
-          END_OF_FILE
-          cat >floor.m <<'END_OF_FILE'
-          // The least that a window with one page costs: nothing but a WKWebView with an empty page, in a window of Prompter's size.
-          #import <Cocoa/Cocoa.h>
-          #import <WebKit/WebKit.h>
-          int main(void) { @autoreleasepool {
-              NSApplication *app = NSApplication.sharedApplication; [app setActivationPolicy:NSApplicationActivationPolicyRegular];
-              NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(60, 60, 1380, 850) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
-              WKWebView *view = [[WKWebView alloc] initWithFrame:window.contentView.bounds configuration:[WKWebViewConfiguration new]];
-              [window.contentView addSubview:view]; [view loadHTMLString:@"<!doctype html><title>Empty</title><p>Empty" baseURL:nil];
-              [window makeKeyAndOrderFront:nil]; [app activateIgnoringOtherApps:YES]; [app run];
-          } }
-
-          END_OF_FILE
-          cat >cover.m <<'END_OF_FILE'
-          // Another app's window that covers the whole screen.
-          #import <Cocoa/Cocoa.h>
-          int main(void) { @autoreleasepool {
-              NSApplication *app = NSApplication.sharedApplication; [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
-              NSWindow *window = [[NSWindow alloc] initWithContentRect:NSScreen.mainScreen.frame styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
-              window.backgroundColor = NSColor.blackColor; window.opaque = YES; [window orderFrontRegardless]; [app run];
-          } }
-
-          END_OF_FILE
-          clang -dynamiclib -fobjc-arc -framework WebKit -framework AppKit -framework QuartzCore trial.m -o trial.dylib
-          clang -fobjc-arc -framework WebKit -framework AppKit floor.m -o floor && clang -fobjc-arc -framework AppKit cover.m -o cover
-          tar -xzf app.tgz && codesign --force --sign - Prompter.app
-          echo "== Machine"; sw_vers -productVersion; sysctl -n machdep.cpu.brand_string hw.physicalcpu
-          cat >idle6.sh <<'END_OF_FILE'
-          #!/usr/bin/env bash
-          # idle.sh <app> <separate or inside> <scale>: what every process needs while nobody touches the app, in one situation after the other.
-          set -uo pipefail
-          app="$1"; drawing="$2"; scale="$3"; work="$(mktemp -d)"; pid=""; cover=""
-          trap '[[ -n "$pid" ]] && kill "$pid" 2>/dev/null; [[ -n "$cover" ]] && kill "$cover" 2>/dev/null; rm -rf "$work"' EXIT
-          helpers() { launchctl print "pid/$pid" | awk '$1 == "services" { l = 1; next } $1 == "}" { l = 0 } l && $1 > 0 { print $1 }'; }
-          output="$work/output.txt"; : >"$output"; mkfifo "$work/commands"; home="$work/home"; mkdir -p "$home"
-          used() { local p; for p in "$pid" $(helpers); do ps -o cputime=,comm= -p "$p" | awk -v p="$p" '{ split($1, t, ":"); n = $2; sub(/.*\//, "", n); sub(/com.apple.WebKit./, "", n); print p, n, (t[1] * 60 + t[2]) * 1000 }'; done; }
-          memory() { local flags=() p; for p in "$pid" $(helpers); do flags+=(-pid "$p"); done
-            top -l 1 "${flags[@]}" -stats pid,mem 2>/dev/null | awk '/^PID/ { t = 1; next } t' | sort -n | while read -r p mem _; do printf ' %s:%s=%s' "$(basename "$(ps -o comm= -p "$p")" | sed 's/com.apple.WebKit.//')" "$p" "$mem"; done; }
-          rest() { # <what> <seconds>: the share of one core that each process takes meanwhile
-            used >"$work/a.txt"; sleep "$2"; used >"$work/b.txt"
-            echo "REST $1:$(awk -v s="$2" 'NR == FNR { a[$1] = $3; next } ($1 in a) { printf " %s:%s=%.2f%%", $2, $1, ($3 - a[$1]) / s / 10 }' "$work/a.txt" "$work/b.txt")"
-            echo "MEMORY $1:$(memory)"
-          }
-          tell() { local before end; before="$(grep -c "^[0-9]* answer" "$output")"; echo "$1" >"$work/commands"; end=$((SECONDS + 10)); until (($(grep -c "^[0-9]* answer" "$output") > before)) || ((SECONDS > end)); do sleep 0.1; done; grep "^[0-9]* answer" "$output" | tail -1 | cut -c1-1500; }
-          wait_for() { local end=$((SECONDS + $2)); until grep -qF "$1" "$output"; do ((SECONDS < end)) || { echo "!! '$1' did not come"; return 1; }; sleep 0.2; done; }
-          moving='js JSON.stringify({ frames: window.__frames, hidden: document.hidden, focus: document.hasFocus(), animations: document.getAnimations().map((a) => [a.playState, a.animationName || a.transitionProperty || "script", a.effect && a.effect.getTiming().iterations, a.effect && a.effect.target && (a.effect.target.id + "." + a.effect.target.className).slice(0, 60)]).slice(0, 12) })'
-          LAUNCHED="$(perl -MTime::HiRes=time -e 'printf "%.3f", time')"; export LAUNCHED
-          HOME="$home" TRIAL_COMMANDS="$work/commands" TRIAL_SCALE="$scale" DRAWING="$drawing" DYLD_INSERT_LIBRARIES="$PWD/trial.dylib" "$app/Contents/MacOS/prompter" > >(perl -MTime::HiRes=time -ne 'BEGIN { $| = 1 } printf "%d %s", (time - $ENV{LAUNCHED}) * 1000, $_' >"$output") 2>&1 &
-          pid=$!
-          wait_for "event=provider_pane_shown" 60; wait_for " editor" 30; sleep 45; grep "drawing in" "$output"; echo "scale $scale"
-          rest "window open" 30; echo "interface: $(tell "0 $moving")"; echo "page: $(tell "1 $moving")"; sleep 5; echo "page, 5 s later: $(tell "1 $moving")"
-          echo "active element: $(tell "1 js String(document.activeElement && document.activeElement.id)")"
-          tell "1 js (document.activeElement.blur(), document.activeElement.tagName)"; sleep 3; rest "page without a text cursor" 30; echo "page: $(tell "1 $moving")"
-          tell "0 js (document.querySelector('textarea').focus(), document.activeElement.tagName)"; tell "0 focus"; sleep 3; echo "interface: $(tell "0 $moving")"; rest "text cursor in the interface" 30
-          tell "0 js (document.activeElement.blur(), document.activeElement.tagName)"; tell "1 hide"; sleep 3; rest "page hidden, interface only, no cursor" 30
-          tell "0 hide"; sleep 3; rest "both hidden, window open" 20
-          tell "0 show"; tell "1 show"; sleep 3
-          tell "0 js [...document.querySelectorAll('button')].find((b) => /gemini/i.test(b.textContent + b.ariaLabel)).click()"; sleep 45; echo "second page: $(tell "2 $moving")"; rest "Gemini shown, ChatGPT hidden" 30
-          kill "$pid"; wait "$pid" 2>/dev/null; pid=""; sleep 2
-          HOME="$home" TRIAL_QUIET=1 TRIAL_SCALE="$scale" DRAWING="$drawing" DYLD_INSERT_LIBRARIES="$PWD/trial.dylib" ./floor >"$output" 2>&1 & pid=$!
-          sleep 25; rest "an empty page in a window, without Prompter" 20
-          echo "WORK an empty page: $(used | tr '\n' ' ')"
-
           END_OF_FILE
           cat >pictures.sh <<'END_OF_FILE'
           #!/usr/bin/env bash
-          # pictures.sh <app> <separate or inside>: what a person sees while the app starts, as a series of small pictures for each way.
+          # pictures.sh <separate or inside>: what a person sees while the app starts, as a series of small pictures for each version.
           set -uo pipefail
-          app="$1"; drawing="$2"; work="$(mktemp -d)"; pid=""
+          drawing="$1"; work="$(mktemp -d)"; pid=""
           clean_up() { if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null; fi; rm -rf "$work"; }
           trap clean_up EXIT
-          now() { perl -MTime::HiRes=time -e 'printf "%.3f", time'; }
           mkdir "$work/pictures"
-          start_app() { # <way>
-            home="$work/home-$1"; mkdir -p "$home"; LAUNCHED="$(now)"; export LAUNCHED
-            HOME="$home" TRIAL_PANE="$1" DRAWING="$drawing" DYLD_INSERT_LIBRARIES="$PWD/trial.dylib" "$app/Contents/MacOS/prompter" > >(perl -MTime::HiRes=time -ne 'BEGIN { $| = 1 } printf "%d %s", (time - $ENV{LAUNCHED}) * 1000, $_' >"$work/output.txt") 2>&1 & pid=$!
+          start_app() { # <version>
+            home="$work/home-$1"; mkdir -p "$home"; LAUNCHED="$(perl -MTime::HiRes=time -e 'printf "%.3f", time')"; export LAUNCHED
+            HOME="$home" DRAWING="$drawing" DYLD_INSERT_LIBRARIES="$PWD/trial.dylib" "apps/$1/Prompter.app/Contents/MacOS/prompter" > >(perl -MTime::HiRes=time -ne 'BEGIN { $| = 1 } printf "%d %s", (time - $ENV{LAUNCHED}) * 1000, $_' >"$work/output.txt") 2>&1 & pid=$!
           }
           stop_app() { kill "$pid"; wait "$pid" 2>/dev/null; pid=""; sleep 3; }
-          for way in ${WAYS:-today hidden behind}; do
-            start_app "$way"; sleep 14; stop_app
+          for way in today early; do
+            start_app "$way"; sleep 12; stop_app
             start_app "$way"
             for ((shot = 1; shot <= 26; shot++)); do
               at="$(perl -MTime::HiRes=time -e 'printf "%05d", (time - $ENV{LAUNCHED}) * 1000')"
               screencapture -x -t jpg "$work/pictures/$way-$at.jpg" 2>"$work/problem.txt" || { echo "!! no picture: $(head -1 "$work/problem.txt")"; break; }
             done
             echo "PICTURES $way: $(find "$work/pictures" -name "$way-*" | wc -l | tr -d ' ')"
-            grep -E "trial_place|provider_pane|interface_|page_paint|editor|loaded" "$work/output.txt" | cut -c1-170 | sed "s/^/SEEN $way /"
+            grep -E "pane_place|provider_pane|interface_|page_paint|editor|loaded" "$work/output.txt" | cut -c1-170 | sed "s/^/SEEN $way /"
             stop_app
           done
           for picture in "$work"/pictures/*.jpg; do sips -Z 760 -s formatOptions 55 "$picture" >/dev/null 2>&1; done
           tar -czf "$work/pictures.tgz" -C "$work" pictures; echo "BYTES $(wc -c <"$work/pictures.tgz")"
           echo "PACK begins"; base64 -b 4000 -i "$work/pictures.tgz"; echo "PACK ends"
-
           END_OF_FILE
-          bash idle6.sh Prompter.app "$DRAWN" "$SCALE"
-          bash pictures.sh Prompter.app "$DRAWN"
+          cat >quiet.sh <<'END_OF_FILE'
+          #!/usr/bin/env bash
+          # quiet.sh: a quiet start at login loads no provider page; opening the window then does.
+          set -uo pipefail
+          home="$(mktemp -d)"; output="$home/output.txt"; pid=""
+          trap '[[ -n "$pid" ]] && kill "$pid" 2>/dev/null; rm -rf "$home"' EXIT
+          wait_for() { local end=$((SECONDS + $2)); until grep -qF "$1" "$output"; do ((SECONDS < end)) || { echo "!! '$1' did not come"; return 1; }; sleep 0.1; done; }
+          stamp() { perl -MTime::HiRes=time -ne 'BEGIN { $| = 1; $s = time } printf "%d %s", (time - $s) * 1000, $_'; }
+          for way in today early; do
+            HOME="$home" "apps/$way/Prompter.app/Contents/MacOS/prompter" --prompter-background > >(stamp >"$output") 2>&1 & pid=$!
+            wait_for "event=settings_loaded" 40; sleep 8; echo "QUIET $way: panes so far: $(grep -c "provider_pane_created" "$output")"
+            HOME="$home" "apps/$way/Prompter.app/Contents/MacOS/prompter" >/dev/null 2>&1 &
+            wait_for "event=provider_pane_created" 30; sleep 3; grep -E "event=(startup|activation|second_instance|settings_loaded|provider_pane|provider_preload)" "$output" | cut -c1-200 | sed "s/^/QUIET $way /"
+            kill "$pid"; wait "$pid" 2>/dev/null; pid=""; sleep 3
+          done
+          END_OF_FILE
+          clang -dynamiclib -fobjc-arc -framework WebKit -framework AppKit -framework QuartzCore trial.m -o trial.dylib
+          clang -fobjc-arc -framework WebKit -framework AppKit floor.m -o floor
+          tar -xzf apps.tgz && for app in apps/*/Prompter.app; do codesign --force --sign - "$app"; done
+          echo "== Machine"; sw_vers -productVersion; sysctl -n machdep.cpu.brand_string hw.physicalcpu
+          bash quiet.sh
+          bash idle.sh separate 2
+          bash memory.sh separate 2
+          bash pictures.sh separate
