@@ -217,13 +217,11 @@ pub(crate) async fn place_prompt(
         }),
     )?;
 
-    // The last check that can refuse. Only then is the pane shown and given the
-    // keyboard focus.
+    // The last check that can refuse. Only then does the pane get the keyboard.
+    // The interface has shown it before. Showing it here as well could bring it
+    // back over a dialog that has opened since.
     panes.begin_request(provider, &request_id)?;
-    let dispatched = webview
-        .show()
-        .and_then(|()| webview.set_focus())
-        .and_then(|()| webview.eval(script));
+    let dispatched = webview.set_focus().and_then(|()| webview.eval(script));
     if let Err(error) = dispatched {
         panes.end_request(provider, &request_id);
         return Err(operation_failed(format!(

@@ -125,8 +125,8 @@ export function useEmbeddedProvider(): UseEmbeddedProviderResult {
   }, [ensureProvider]);
 
   useLayoutEffect(() => {
-    // Until the state of the window is known, the pane stays as it is: the
-    // native side may have opened it already, and a hidden page loads slowly.
+    // Nothing to do until the state of the window is known. The native side may
+    // have opened the pane already, and a hidden page loads slowly.
     if (mainWindowVisible === undefined) return;
     if (!visible) {
       hidePane();
@@ -138,7 +138,7 @@ export function useEmbeddedProvider(): UseEmbeddedProviderResult {
     let layoutTimer = 0;
 
     // Asks for the pane as soon as there is room for it, and only reports the
-    // layout from then on. If the pane is refused, the next layout asks again.
+    // layout from then on. After a refusal, the next new layout asks again.
     const followLayout = async () => {
       const insets = readInsets();
       if (!insets) return;
