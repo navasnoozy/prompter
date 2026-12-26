@@ -126,7 +126,7 @@ export function useEmbeddedProvider(): UseEmbeddedProviderResult {
         await ensureProvider();
         const activeProvider = currentProviderRef.current;
         await providerGateway.setVisibility(activeProvider, visibleRef.current);
-        if (disposed || activeProvider !== provider) return;
+        if (disposed) return;
 
         useProviderStore.setState({ panelOpen: visibleRef.current });
         if (refusalRef.current !== null) {

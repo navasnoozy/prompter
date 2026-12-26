@@ -74,20 +74,35 @@ function setWindowVisible(mainWindowVisible: boolean) {
   });
 }
 
-/** Makes the pane take its time. Returns what lets it finish. */
+/** Makes the pane take its time. Returns what opens it, or refuses it. */
 function delayPane() {
-  let finish = () => {};
+  let finish: (refusal?: Error) => void = () => {};
   vi.mocked(providerGateway.show).mockReturnValue(
-    new Promise((resolve) => {
-      finish = resolve;
+    new Promise((resolve, reject) => {
+      finish = (refusal) => (refusal ? reject(refusal) : resolve());
     }),
   );
-  return () =>
+  return (refusal?: Error) =>
     act(async () => {
-      finish();
+      finish(refusal);
       await Promise.resolve();
     });
 }
+
+/** What can come between a request for the pane and the next one. */
+const DETOURS: [string, () => void, () => void][] = [
+  ["a dialog", () => openDialog({ kind: "settings" }), closeDialog],
+  [
+    "closing the window",
+    () => setWindowVisible(false),
+    () => setWindowVisible(true),
+  ],
+  [
+    "another provider",
+    () => setProvider("gemini"),
+    () => setProvider("chatgpt"),
+  ],
+];
 
 function paneIsOpen() {
   return useProviderStore.getState().panelOpen;
@@ -118,6 +133,9 @@ describe("useEmbeddedProvider", () => {
     vi.stubGlobal("cancelAnimationFrame", vi.fn());
     setWindowVisible(true);
     closeDialog();
+    useNoticeStore.setState({
+      notice: { id: 0, kind: "info", message: "Ready" },
+    });
     initializeProviderStore("chatgpt", "off", {});
     useProviderStore.setState({ panelOpen: false, placementBridgeReady: true });
   });
@@ -321,19 +339,7 @@ describe("useEmbeddedProvider", () => {
     view.unmount();
   });
 
-  it.each<[string, () => void, () => void]>([
-    ["a dialog", () => openDialog({ kind: "settings" }), closeDialog],
-    [
-      "closing the window",
-      () => setWindowVisible(false),
-      () => setWindowVisible(true),
-    ],
-    [
-      "another provider",
-      () => setProvider("gemini"),
-      () => setProvider("chatgpt"),
-    ],
-  ])("takes its message back once the pane opens after %s", async (_, away, back) => {
+  it.each(DETOURS)("takes its message back once the pane opens after %s", async (_, away, back) => {
     vi.mocked(providerGateway.show).mockRejectedValueOnce(
       new Error("Not ready yet."),
     );
@@ -348,19 +354,33 @@ describe("useEmbeddedProvider", () => {
     view.unmount();
   });
 
-  it("keeps its message when the pane of an earlier provider opens", async () => {
+  it.each(DETOURS)("keeps its message when a request from before %s succeeds", async (_, away, back) => {
     const finishPane = delayPane();
     const view = render(<Harness />);
+    act(away);
     vi.mocked(providerGateway.show).mockRejectedValueOnce(
       new Error("Not ready yet."),
     );
-    act(() => setProvider("gemini"));
+    act(back);
     await waitFor(() => expect(message()).toBe("Not ready yet."));
 
     await finishPane();
 
     expect(message()).toBe("Not ready yet.");
     expect(paneIsOpen()).toBe(false);
+    view.unmount();
+  });
+
+  it("says nothing when a pane that is no longer wanted is refused", async () => {
+    const finishPane = delayPane();
+    const view = render(<Harness />);
+    vi.mocked(providerGateway.show).mockResolvedValue(undefined);
+    act(() => setProvider("gemini"));
+    await waitFor(() => expect(paneIsOpen()).toBe(true));
+
+    await finishPane(new Error("Not ready yet."));
+
+    expect(message()).toBe("Ready");
     view.unmount();
   });
 

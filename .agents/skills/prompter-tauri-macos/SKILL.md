@@ -52,6 +52,9 @@ contract test finds it. Removing a command means undoing the same steps.
 - A command without `async` runs on the main thread, so anything slow freezes the whole app.
   Reading another app through Accessibility, sleeping and polling belong on a worker thread, as in
   `quick_capture/mod.rs`.
+- An `async` command runs in a task of its own, so a later call can overtake it. Where the last word
+  counts, as for the insets of a pane, leave `async` out: calls arrive in the order the page made them
+  (tried on macOS 15.8 and 26.7).
 - Away from the main thread, Tauri calls come in two kinds **(version)**:
   - Readers such as `url()`, `bounds()` and `scale_factor()`, and also `add_child()`, block until
     the main thread answers. Never make one while holding a `std` lock that main-thread code also

@@ -53,9 +53,6 @@ export function normalizeProviderError(error: unknown): ProviderCommandError {
   );
 }
 
-/** Settles when the native side has the last layout that was reported. */
-let lastReport: Promise<unknown> = Promise.resolve();
-
 export const providerGateway = {
   async getNavigationState(
     provider: Provider,
@@ -88,16 +85,8 @@ export const providerGateway = {
     return invoke(TAURI_COMMANDS.showProviderWebview, { provider });
   },
 
-  /**
-   * Reports the room for a pane, one layout at a time: WebKit can let a call
-   * pass an earlier one, and the pane would then keep to the older layout.
-   */
   resize(provider: Provider, insets: PaneInsets): Promise<void> {
-    const report = lastReport.then(() =>
-      invoke<void>(TAURI_COMMANDS.resizeProviderWebview, { provider, insets }),
-    );
-    lastReport = report.catch(() => undefined);
-    return report;
+    return invoke(TAURI_COMMANDS.resizeProviderWebview, { provider, insets });
   },
 
   setVisibility(provider: Provider, visible: boolean): Promise<void> {
