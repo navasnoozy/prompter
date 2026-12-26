@@ -15,7 +15,6 @@ resolver = "3"
 # to make the lib name unique and wouldn't conflict with the bin name.
 # This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
 name = "prompter_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 # The minor that belongs to the pinned `tauri` below.
@@ -25,7 +24,8 @@ tauri-build = { version = "~2.6.0", features = [] }
 # Pinned to a tested minor because the multi-webview `unstable` feature has no
 # stability guarantee across Tauri releases. `npm run check:versions` checks
 # that the packages behind this one stay at the same minor.
-tauri = { version = "~2.11.0", features = ["unstable", "tray-icon"] }
+# The defaults would add ways to change the access rules while the app runs.
+tauri = { version = "~2.11.0", default-features = false, features = ["compression", "tray-icon", "unstable", "wry"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 log = "0.4"
@@ -44,7 +44,15 @@ tauri-plugin-autostart = "2"
 tokio = { version = "1", features = ["sync", "time"] }
 
 [dev-dependencies]
-tauri = { version = "~2.11.0", features = ["test"] }
+tauri = { version = "~2.11.0", default-features = false, features = ["test"] }
+
+# Small before fast: what takes time in this app happens in WebKit. A panic
+# still unwinds, so that a thread that crashes does not end the app.
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true
 
 [lints.rust]
 # Otherwise the body of an `unsafe fn` would escape the Clippy lint below.
