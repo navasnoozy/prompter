@@ -110,16 +110,13 @@ describe("App", () => {
     reply({
       get_app_lifecycle_status: {
         ...contract.replies.appLifecycleStatus,
-        mainWindowVisible: false,
+        mainWindowShown: false,
       },
     });
     await start();
     expect(argumentsOf("show_provider_webview")).toEqual([]);
 
-    await send("prompter://main-window-visibility", {
-      version: 1,
-      visible: true,
-    });
+    await send("prompter://main-window-shown");
 
     expect(argumentsOf("show_provider_webview")).toEqual([
       contract.commands.show_provider_webview,

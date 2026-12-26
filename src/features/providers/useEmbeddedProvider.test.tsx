@@ -68,10 +68,8 @@ function setProvider(provider: Provider) {
   useProviderStore.setState({ provider, panelOpen: false });
 }
 
-function setWindowVisible(mainWindowVisible: boolean) {
-  useLifecycleStore.setState({
-    status: { version: 1, launchAtLogin: "disabled", mainWindowVisible },
-  });
+function setWindowShown(mainWindowShown: boolean) {
+  useLifecycleStore.setState({ mainWindowShown });
 }
 
 /** Makes the pane take its time. Returns what opens it, or refuses it. */
@@ -108,11 +106,6 @@ function delayVisibility() {
 const DETOURS: [string, () => void, () => void][] = [
   ["a dialog", () => openDialog({ kind: "settings" }), closeDialog],
   [
-    "closing the window",
-    () => setWindowVisible(false),
-    () => setWindowVisible(true),
-  ],
-  [
     "another provider",
     () => setProvider("gemini"),
     () => setProvider("chatgpt"),
@@ -146,7 +139,7 @@ describe("useEmbeddedProvider", () => {
       vi.fn(() => 1),
     );
     vi.stubGlobal("cancelAnimationFrame", vi.fn());
-    setWindowVisible(true);
+    setWindowShown(true);
     closeDialog();
     useNoticeStore.setState({
       notice: { id: 0, kind: "info", message: "Ready" },
@@ -162,13 +155,13 @@ describe("useEmbeddedProvider", () => {
     vi.unstubAllGlobals();
   });
 
-  it("leaves the pane alone until it knows whether the window is shown", async () => {
-    useLifecycleStore.setState({ status: null });
+  it("leaves the pane alone until the window has been shown", async () => {
+    setWindowShown(false);
     render(<Harness />);
     expect(providerGateway.show).not.toHaveBeenCalled();
     expect(providerGateway.setVisibility).not.toHaveBeenCalled();
 
-    act(() => setWindowVisible(true));
+    act(() => setWindowShown(true));
     await waitFor(() => expect(paneIsOpen()).toBe(true));
   });
 
@@ -192,21 +185,6 @@ describe("useEmbeddedProvider", () => {
         "chatgpt",
         true,
       ),
-    );
-  });
-
-  it("shows no pane while the window is hidden", async () => {
-    setWindowVisible(false);
-    render(<Harness />);
-    expect(providerGateway.show).not.toHaveBeenCalled();
-
-    act(() => setWindowVisible(true));
-    await waitFor(() => expect(paneIsOpen()).toBe(true));
-
-    act(() => setWindowVisible(false));
-    expect(providerGateway.setVisibility).toHaveBeenLastCalledWith(
-      "chatgpt",
-      false,
     );
   });
 

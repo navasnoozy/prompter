@@ -25,23 +25,20 @@ type UseEmbeddedProviderResult = {
 };
 
 // Shows the provider's pane over the host element and follows the layout. The
-// pane is visible only while the window is presented and no dialog covers it.
-// The first request creates it, unless the native side has loaded the page
-// already while the interface was starting.
+// pane is visible once the window has been shown, except while a dialog is open,
+// which it would cover. The first request creates it, unless the native side has
+// loaded the page already while the interface was starting.
 //
 // Layout is all this hook reports: the distances of the host element from the
 // edges of the page. Where the pane ends up is decided natively, because the
 // backend re-derives the pane's frame from them whenever the window itself moves
 // or resizes. That split matters because the DOM cannot see a window resize that
-// AppKit has already applied, and this hook stops running altogether while the
-// window is hidden to the tray.
+// AppKit has already applied, and hears nothing about its layout while the window
+// is closed.
 export function useEmbeddedProvider(): UseEmbeddedProviderResult {
   const provider = useProviderStore((state) => state.provider);
-  const mainWindowVisible = useLifecycleStore(
-    (state) => state.status?.mainWindowVisible,
-  );
-  const dialogOpen = useDialogStore((state) => state.dialog !== null);
-  const visible = mainWindowVisible === true && !dialogOpen;
+  const windowShown = useLifecycleStore((state) => state.mainWindowShown);
+  const visible = useDialogStore((state) => state.dialog === null);
 
   const hostRef = useRef<HTMLDivElement | null>(null);
   // What the user should see by now, as a new object after every change.
@@ -125,9 +122,9 @@ export function useEmbeddedProvider(): UseEmbeddedProviderResult {
   }, [ensureProvider]);
 
   useLayoutEffect(() => {
-    // Nothing to do until the state of the window is known. The native side may
-    // have opened the pane already, and a hidden page loads slowly.
-    if (mainWindowVisible === undefined) return;
+    // Leaves the pane alone until it hears that the window has been shown. The
+    // native side may have opened it already, and a hidden page loads slowly.
+    if (!windowShown) return;
     if (!visible) {
       hidePane();
       return;
@@ -185,10 +182,10 @@ export function useEmbeddedProvider(): UseEmbeddedProviderResult {
   }, [
     ensureProvider,
     hidePane,
-    mainWindowVisible,
     provider,
     readInsets,
     visible,
+    windowShown,
   ]);
 
   return { hostRef };

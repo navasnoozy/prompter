@@ -1,6 +1,6 @@
 import { NonBlankString, z } from "../../shared/zod";
 
-const ContractVersion = z.literal(1);
+const ContractVersion = z.literal(2);
 
 export const LaunchAtLoginSchema = z.enum([
   "enabled",
@@ -11,14 +11,13 @@ export const LaunchAtLoginSchema = z.enum([
 export const AppLifecycleStatusSchema = z.strictObject({
   version: ContractVersion,
   launchAtLogin: LaunchAtLoginSchema,
-  mainWindowVisible: z.boolean(),
+  mainWindowShown: z.boolean(),
 });
 
 export type AppLifecycleStatus = z.infer<typeof AppLifecycleStatusSchema>;
 
-export const MainWindowVisibilitySchema = z.strictObject({
+export const MainWindowShownSchema = z.strictObject({
   version: ContractVersion,
-  visible: z.boolean(),
 });
 
 export const AppLifecycleErrorSchema = z.strictObject({

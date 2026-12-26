@@ -11,7 +11,7 @@ import {
   AppLifecycleErrorSchema,
   AppLifecycleStatusSchema,
   LaunchAtLoginSchema,
-  MainWindowVisibilitySchema,
+  MainWindowShownSchema,
 } from "../features/lifecycle/model";
 import {
   providerGateway,
@@ -195,8 +195,7 @@ describe("contracts/ipc.json", () => {
     expect(
       parsed(
         {
-          [APP_LIFECYCLE_EVENTS.mainWindowVisibility]:
-            MainWindowVisibilitySchema,
+          [APP_LIFECYCLE_EVENTS.mainWindowShown]: MainWindowShownSchema,
           [APP_SHORTCUT_EVENT]: AppShortcutEventSchema,
           [QUICK_CAPTURE_EVENTS.ready]: CaptureReadyEventSchema,
           [TAURI_EVENTS.promptFilled]: PromptFilledEventSchema,

@@ -11,25 +11,26 @@ vi.mock("./gateway", async (importOriginal) => {
     appLifecycleGateway: {
       getStatus: vi.fn(),
       setLaunchAtLogin: vi.fn(),
-      onMainWindowVisibility: vi.fn(),
+      onMainWindowShown: vi.fn(),
     },
   };
 });
 
 const lifecycleStatus = (
   launchAtLogin: "enabled" | "disabled",
-  mainWindowVisible: boolean,
+  mainWindowShown = true,
 ): AppLifecycleStatus => ({
-  version: 1,
+  version: 2,
   launchAtLogin,
-  mainWindowVisible,
+  mainWindowShown,
 });
 
 describe("application lifecycle store", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     useLifecycleStore.setState({
-      status: lifecycleStatus("disabled", true),
+      status: lifecycleStatus("disabled"),
+      mainWindowShown: false,
       isUpdatingLaunchAtLogin: false,
     });
     useNoticeStore.setState({
@@ -45,73 +46,52 @@ describe("application lifecycle store", () => {
       }),
     );
     vi.mocked(appLifecycleGateway.setLaunchAtLogin).mockResolvedValueOnce(
-      lifecycleStatus("enabled", true),
+      lifecycleStatus("enabled"),
     );
 
     const refresh = useLifecycleStore.getState().refreshStatus();
     await useLifecycleStore.getState().setLaunchAtLogin(true);
-    resolveRefresh(lifecycleStatus("disabled", true));
+    resolveRefresh(lifecycleStatus("disabled"));
     await refresh;
 
     expect(useLifecycleStore.getState().status).toEqual(
-      lifecycleStatus("enabled", true),
+      lifecycleStatus("enabled"),
     );
   });
 
-  it("ignores a refresh that predates a visibility event", async () => {
-    let resolveRefresh: (value: AppLifecycleStatus) => void = () => {};
-    vi.mocked(appLifecycleGateway.getStatus).mockReturnValueOnce(
-      new Promise((resolve) => {
-        resolveRefresh = resolve;
-      }),
-    );
-
-    const refresh = useLifecycleStore.getState().refreshStatus();
-    useLifecycleStore.getState().applyVisibility(false);
-    resolveRefresh(lifecycleStatus("disabled", true));
-    await refresh;
-
-    expect(useLifecycleStore.getState().status).toEqual(
-      lifecycleStatus("disabled", false),
-    );
-  });
-
-  it("asks again when the window opens before the first answer", async () => {
+  it("learns from the first answer that the window has been shown", async () => {
     useLifecycleStore.setState({ status: null });
-    let resolveRefresh: (value: AppLifecycleStatus) => void = () => {};
     vi.mocked(appLifecycleGateway.getStatus)
-      .mockReturnValueOnce(
+      .mockResolvedValueOnce(lifecycleStatus("disabled", false))
+      .mockResolvedValueOnce(lifecycleStatus("disabled", true));
+
+    await useLifecycleStore.getState().refreshStatus();
+    expect(useLifecycleStore.getState().mainWindowShown).toBe(false);
+    await useLifecycleStore.getState().refreshStatus();
+    expect(useLifecycleStore.getState().mainWindowShown).toBe(true);
+  });
+
+  it.each([
+    ["getStatus", () => useLifecycleStore.getState().refreshStatus()],
+    ["setLaunchAtLogin", () => useLifecycleStore.getState().setLaunchAtLogin(true)],
+  ] as const)(
+    "remembers that the window was shown when %s gives an older answer",
+    async (command, ask) => {
+      let answer: (status: AppLifecycleStatus) => void = () => {};
+      vi.mocked(appLifecycleGateway[command]).mockReturnValueOnce(
         new Promise((resolve) => {
-          resolveRefresh = resolve;
+          answer = resolve;
         }),
-      )
-      .mockResolvedValueOnce(lifecycleStatus("enabled", true));
+      );
 
-    const refresh = useLifecycleStore.getState().refreshStatus();
-    useLifecycleStore.getState().applyVisibility(true);
-    resolveRefresh(lifecycleStatus("enabled", false));
-    await refresh;
+      const asking = ask();
+      useLifecycleStore.setState({ mainWindowShown: true });
+      answer(lifecycleStatus("enabled", false));
+      await asking;
 
-    expect(useLifecycleStore.getState().status).toEqual(
-      lifecycleStatus("enabled", true),
-    );
-  });
-
-  it("preserves a newer visibility event when a mutation response arrives", async () => {
-    let resolveUpdate: (value: AppLifecycleStatus) => void = () => {};
-    vi.mocked(appLifecycleGateway.setLaunchAtLogin).mockReturnValueOnce(
-      new Promise((resolve) => {
-        resolveUpdate = resolve;
-      }),
-    );
-
-    const update = useLifecycleStore.getState().setLaunchAtLogin(true);
-    useLifecycleStore.getState().applyVisibility(false);
-    resolveUpdate(lifecycleStatus("enabled", true));
-    await update;
-
-    expect(useLifecycleStore.getState().status).toEqual(
-      lifecycleStatus("enabled", false),
-    );
-  });
+      const { status, mainWindowShown } = useLifecycleStore.getState();
+      expect(status?.launchAtLogin).toBe("enabled");
+      expect(mainWindowShown).toBe(true);
+    },
+  );
 });

@@ -178,6 +178,9 @@ A provider page is a remote website inside the app, so treat everything it sends
 
 - The main window is created once. Closing it hides the app, so code that expects a new window or a
   fresh page load on reopen never runs.
+- A click in the Dock raises `RunEvent::Reopen`, but ⌘Tab brings a closed window back without it. Never
+  keep a state that only a reopen would undo. The pane stays as it is when the window closes, because
+  WebKit treats a page as hidden when its window is.
 - ⌘Q, Quit in the Dock and a logout do not raise `RunEvent::ExitRequested` **(version)**. They send
   `terminate:` to AppKit, and tao has no `applicationShouldTerminate:`, so Tauri only learns of them
   at `RunEvent::Exit`. `platform/system_quit.rs` adds that method. Anything that must delay a quit

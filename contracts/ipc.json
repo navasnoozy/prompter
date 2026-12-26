@@ -201,9 +201,8 @@
       "version": 1,
       "action": "place_prompt"
     },
-    "prompter://main-window-visibility": {
-      "version": 1,
-      "visible": false
+    "prompter://main-window-shown": {
+      "version": 2
     },
     "prompter://prompt-filled": {
       "version": 1,
@@ -246,9 +245,9 @@
       }
     },
     "appLifecycleStatus": {
-      "version": 1,
+      "version": 2,
       "launchAtLogin": "disabled",
-      "mainWindowVisible": true
+      "mainWindowShown": true
     },
     "quickCaptureStatus": {
       "version": 3,
@@ -291,7 +290,7 @@
 
   "errors": {
     "appLifecycle": {
-      "version": 1,
+      "version": 2,
       "code": "launch_at_login_unavailable",
       "message": "A message for the user."
     },

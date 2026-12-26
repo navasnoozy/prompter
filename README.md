@@ -72,7 +72,7 @@ Frontend modules depend in one direction, and ESLint enforces it. `app` may impo
 
 - `src/app` puts the features together: `App.tsx` mounts the binder hooks and lays out the shell, `bootstrap.ts` fills the stores with the saved settings before the first render, and the sidebar and the menu shortcuts live here because they concern several features.
 - `src/features/instructions` owns instruction models, the tolerant payload decoder, collection rules, the instruction store, and instruction UI.
-- `src/features/lifecycle` owns the Zod schemas of the lifecycle messages, the lifecycle store, and window-visibility binding.
+- `src/features/lifecycle` owns the Zod schemas of the lifecycle messages, the lifecycle store, and the hook that keeps it up to date.
 - `src/features/providers` owns provider metadata, the typed Tauri gateway with structured `{version, code, message}` errors, the provider store, the placement request machine (`placement.ts`), and WebView lifecycle.
 - `src/features/quickCapture` owns the Zod schemas of the capture messages, the shortcut recorder, the capture store with durable event draining, and permission actions.
 - `src/features/settings` owns the Settings dialog and the choice of appearance.

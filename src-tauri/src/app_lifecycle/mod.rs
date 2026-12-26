@@ -19,19 +19,18 @@ pub(crate) const BACKGROUND_LAUNCH_ARG: &str = "--prompter-background";
 
 use crate::{platform, provider, MAIN_WINDOW_LABEL};
 
-const CONTRACT_VERSION: u8 = 1;
-const VISIBILITY_EVENT: &str = "prompter://main-window-visibility";
+const CONTRACT_VERSION: u8 = 2;
+const SHOWN_EVENT: &str = "prompter://main-window-shown";
 
 #[derive(Debug, Default)]
 struct LifecycleState {
     ready: bool,
     pending_activation: bool,
-    /// True once the window has been presented through an activation and until
-    /// the red-close button hides the app. System-level hides (⌘H) and
-    /// minimize are intentionally not tracked: native child webviews of a
-    /// hidden window do not render, so the frontend contract only needs the
-    /// presented/red-closed distinction.
-    visible: bool,
+    /// Whether the window has been shown, which a quiet start leaves to the
+    /// user. It stays true when the window closes: WebKit knows by itself that
+    /// a page in a hidden window cannot be seen, and ⌘Tab brings the window
+    /// back without a `Reopen` event.
+    shown: bool,
     autostart_available: bool,
 }
 
@@ -165,15 +164,14 @@ fn present(actions: &mut impl MainWindowActions) -> Result<(), AppLifecycleError
     Ok(())
 }
 
-fn emit_visibility<R: Runtime>(app: &AppHandle<R>, visible: bool) {
-    let payload = MainWindowVisibilityPayload {
+fn emit_shown<R: Runtime>(app: &AppHandle<R>) {
+    let payload = MainWindowShownPayload {
         version: CONTRACT_VERSION,
-        visible,
     };
-    if let Err(error) = app.emit_to(MAIN_WINDOW_LABEL, VISIBILITY_EVENT, payload) {
+    if let Err(error) = app.emit_to(MAIN_WINDOW_LABEL, SHOWN_EVENT, payload) {
         warn!(
             target: "prompter::lifecycle",
-            "event=visibility_notification_failed visible={visible} reason={error}"
+            "event=shown_notification_failed reason={error}"
         );
     }
 }
@@ -299,11 +297,11 @@ pub(crate) fn request_activation<R: Runtime>(
         window: &window,
     };
     present(&mut actions)?;
-    state.visible = true;
+    state.shown = true;
     state.pending_activation = false;
     drop(state);
 
-    emit_visibility(app, true);
+    emit_shown(app);
     info!(
         target: "prompter::lifecycle",
         "event=activation source={} outcome=presented pid={} duration_ms={}",
@@ -338,39 +336,26 @@ pub(crate) fn handle_window_event<R: Runtime>(window: &Window<R>, event: &Window
         // Recorded before the app hides, so a hide that fails cannot also cost
         // the user the frame they left the window at.
         window_geometry::persist(app);
-        let coordinator = app.state::<AppLifecycleCoordinator>();
-        let mut state = coordinator
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
 
         match app.hide() {
-            Ok(()) => {
-                state.visible = false;
-                drop(state);
-                emit_visibility(app, false);
-                // `scripts/check-app.sh` waits for this event.
-                info!(
-                    target: "prompter::lifecycle",
-                    "event=red_close action=hide outcome=success pid={}",
-                    std::process::id()
-                );
-            }
-            Err(error) => {
-                warn!(
-                    target: "prompter::lifecycle",
-                    "event=red_close action=hide outcome=failure reason={error}"
-                );
-            }
+            // `scripts/measure-app.sh` waits for this event.
+            Ok(()) => info!(
+                target: "prompter::lifecycle",
+                "event=red_close action=hide outcome=success pid={}",
+                std::process::id()
+            ),
+            Err(error) => warn!(
+                target: "prompter::lifecycle",
+                "event=red_close action=hide outcome=failure reason={error}"
+            ),
         }
     }
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct MainWindowVisibilityPayload {
+struct MainWindowShownPayload {
     version: u8,
-    visible: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -378,7 +363,7 @@ struct MainWindowVisibilityPayload {
 pub(crate) struct AppLifecycleStatus {
     version: u8,
     launch_at_login: LaunchAtLoginState,
-    main_window_visible: bool,
+    main_window_shown: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -413,25 +398,25 @@ impl AppLifecycleCommandError {
     }
 }
 
-/// Whether the main window was shown and not closed since.
+/// Whether the main window has been shown since the app started.
 pub(crate) fn is_main_window_shown<R: Runtime>(app: &AppHandle<R>) -> bool {
     app.state::<AppLifecycleCoordinator>()
         .state
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .visible
+        .shown
 }
 
 fn lifecycle_status<R: Runtime>(
     app: &AppHandle<R>,
     coordinator: &AppLifecycleCoordinator,
 ) -> AppLifecycleStatus {
-    let (main_window_visible, autostart_available) = {
+    let (main_window_shown, autostart_available) = {
         let state = coordinator
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        (state.visible, state.autostart_available)
+        (state.shown, state.autostart_available)
     };
     let launch_at_login = if !autostart_available {
         LaunchAtLoginState::Unavailable
@@ -452,7 +437,7 @@ fn lifecycle_status<R: Runtime>(
     AppLifecycleStatus {
         version: CONTRACT_VERSION,
         launch_at_login,
-        main_window_visible,
+        main_window_shown,
     }
 }
 
@@ -547,16 +532,15 @@ mod tests {
             json!(AppLifecycleStatus {
                 version: CONTRACT_VERSION,
                 launch_at_login: LaunchAtLoginState::Disabled,
-                main_window_visible: true,
+                main_window_shown: true,
             }),
             contract::entry("replies", "appLifecycleStatus")
         );
         assert_eq!(
-            json!(MainWindowVisibilityPayload {
+            json!(MainWindowShownPayload {
                 version: CONTRACT_VERSION,
-                visible: false,
             }),
-            contract::entry("events", VISIBILITY_EVENT)
+            contract::entry("events", SHOWN_EVENT)
         );
         assert_eq!(
             json!(AppLifecycleCommandError {

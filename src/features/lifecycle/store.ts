@@ -5,29 +5,37 @@ import type { AppLifecycleStatus } from "./model";
 
 type LifecycleState = {
   status: AppLifecycleStatus | null;
+  /** Never goes back to false, so an answer from before cannot undo it. */
+  mainWindowShown: boolean;
   isUpdatingLaunchAtLogin: boolean;
   refreshStatus: () => Promise<void>;
   setLaunchAtLogin: (enabled: boolean) => Promise<void>;
-  applyVisibility: (visible: boolean) => void;
 };
 
 let statusRequestGeneration = 0;
 let launchUpdateGeneration = 0;
-let visibilityGeneration = 0;
 
 function invalidateStatusRequests(): void {
   statusRequestGeneration += 1;
 }
 
+function adopt(status: AppLifecycleStatus) {
+  return (state: LifecycleState) => ({
+    status,
+    mainWindowShown: state.mainWindowShown || status.mainWindowShown,
+  });
+}
+
 export const useLifecycleStore = create<LifecycleState>()((set, get) => ({
   status: null,
+  mainWindowShown: false,
   isUpdatingLaunchAtLogin: false,
 
   refreshStatus: async () => {
     const generation = ++statusRequestGeneration;
     try {
       const status = await appLifecycleGateway.getStatus();
-      if (generation === statusRequestGeneration) set({ status });
+      if (generation === statusRequestGeneration) set(adopt(status));
     } catch {
       // The next window focus retries; the UI treats null as "checking".
     }
@@ -35,7 +43,6 @@ export const useLifecycleStore = create<LifecycleState>()((set, get) => ({
 
   setLaunchAtLogin: async (enabled) => {
     const generation = ++launchUpdateGeneration;
-    const visibilityAtStart = visibilityGeneration;
     invalidateStatusRequests();
     set({ isUpdatingLaunchAtLogin: true });
     try {
@@ -43,15 +50,7 @@ export const useLifecycleStore = create<LifecycleState>()((set, get) => ({
       if (generation !== launchUpdateGeneration) return;
 
       invalidateStatusRequests();
-      set((state) => ({
-        status: {
-          ...status,
-          mainWindowVisible:
-            visibilityGeneration !== visibilityAtStart && state.status
-              ? state.status.mainWindowVisible
-              : status.mainWindowVisible,
-        },
-      }));
+      set(adopt(status));
       publishNotice(
         "success",
         enabled
@@ -67,17 +66,5 @@ export const useLifecycleStore = create<LifecycleState>()((set, get) => ({
         set({ isUpdatingLaunchAtLogin: false });
       }
     }
-  },
-
-  applyVisibility: (visible) => {
-    visibilityGeneration += 1;
-    const { status, refreshStatus } = get();
-    if (!status) {
-      // The first answer is still on its way and may be older than this change.
-      void refreshStatus();
-      return;
-    }
-    invalidateStatusRequests();
-    set({ status: { ...status, mainWindowVisible: visible } });
   },
 }));

@@ -13,9 +13,9 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 
 const validStatus = {
-  version: 1 as const,
+  version: 2 as const,
   launchAtLogin: "disabled" as const,
-  mainWindowVisible: true,
+  mainWindowShown: true,
 };
 
 describe("application lifecycle gateway", () => {
@@ -52,7 +52,7 @@ describe("application lifecycle gateway", () => {
     );
   });
 
-  it("subscribes to valid visibility events only", async () => {
+  it("reports the window as shown for valid events only", async () => {
     let nativeHandler: ((event: { payload: unknown }) => void) | undefined;
     const unlisten = vi.fn();
     vi.mocked(listen).mockImplementationOnce((_event, handler) => {
@@ -61,23 +61,23 @@ describe("application lifecycle gateway", () => {
     });
     const handler = vi.fn();
 
-    await expect(
-      appLifecycleGateway.onMainWindowVisibility(handler),
-    ).resolves.toBe(unlisten);
+    await expect(appLifecycleGateway.onMainWindowShown(handler)).resolves.toBe(
+      unlisten,
+    );
     expect(listen).toHaveBeenCalledWith(
-      APP_LIFECYCLE_EVENTS.mainWindowVisibility,
+      APP_LIFECYCLE_EVENTS.mainWindowShown,
       expect.any(Function),
     );
 
-    nativeHandler?.({ payload: { version: 2, visible: true } });
-    nativeHandler?.({ payload: { version: 1, visible: true } });
+    nativeHandler?.({ payload: { version: 1 } });
+    expect(handler).not.toHaveBeenCalled();
+    nativeHandler?.({ payload: { version: 2 } });
     expect(handler).toHaveBeenCalledOnce();
-    expect(handler).toHaveBeenCalledWith(true);
   });
 
   it("does not expose unknown native error details", () => {
     expect(normalizeAppLifecycleError("private native error")).toEqual({
-      version: 1,
+      version: 2,
       code: "launch_at_login_unavailable",
       message: "Prompter could not update Launch at Login. Please try again.",
     });
