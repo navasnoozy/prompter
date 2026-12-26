@@ -36,7 +36,8 @@ stop_app() {
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
   fi
-  rm -rf "$output" "$script_error" "$home"
+  # WebKit can still be writing to the home folder, which is no reason to fail.
+  rm -rf "$output" "$script_error" "$home" || true
 }
 trap stop_app EXIT
 

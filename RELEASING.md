@@ -51,6 +51,8 @@ scripts/check-app.sh src-tauri/target/universal-apple-darwin/release/bundle/maco
 
 With `--quick-capture` as a second argument, the script then captures text from TextEdit, the Finder and Prompter itself, as CI does. It takes over the keyboard and the clipboard meanwhile. The terminal needs the Accessibility permission, and macOS asks whether it may control System Events and the Finder.
 
+`scripts/measure-app.sh` takes the same path and reports the size of the app, the time to start, and what its processes need. It fails if the app has grown past its limit.
+
 Assess and validate the disk image with the artifact-policy checks intended for a DMG:
 
 ```bash

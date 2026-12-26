@@ -111,4 +111,6 @@ To get something back, quit Prompter first. Then correct the JSON with a text ed
 npm run check
 ```
 
-This single gate verifies application and toolchain version alignment, then runs the frontend tests, ESLint, the TypeScript build, and the Rust checks (`cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`). The GitHub Actions workflow in `.github/workflows/ci.yml` runs these gates for pushes to `main`, every pull request, and manual dispatches; it also builds a universal macOS app and DMG, starts that app and captures text with it, and audits the dependencies, which it repeats every week.
+This single gate verifies application and toolchain version alignment, then runs the frontend tests, ESLint, the TypeScript build, and the Rust checks (`cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`). The GitHub Actions workflow in `.github/workflows/ci.yml` runs these gates for pushes to `main`, every pull request, and manual dispatches; it also builds a universal macOS app and DMG, starts that app, captures text with it and reports what it needs, and audits the dependencies, which it repeats every week.
+
+That report, on the page of each run, holds the size of the app, the time to start, and the memory and processor time of its processes. To get one on your Mac, build the app and run `scripts/measure-app.sh` with its path. Only the size has a limit, because the rest depends on the machine.
