@@ -32,10 +32,6 @@ stop_app() {
 # WebKit can still be writing to the home folder, which is no reason to fail.
 trap 'stop_app; rm -rf "$home" || true' EXIT
 
-tell_system_events() {
-  osascript -e "tell application \"System Events\" to $1" >/dev/null
-}
-
 # Puts before each line that the app logs how many milliseconds have passed.
 start_app() {
   : >"$output"
@@ -93,9 +89,6 @@ processes() {
     done
 }
 
-# This needs the permission too, so a missing one shows before the measuring.
-tell_system_events 'count windows of process "Finder"'
-
 settings=""
 page=""
 for ((start = 1; start <= STARTS; start++)); do
@@ -111,7 +104,7 @@ done
 sleep "$SECONDS_TO_SETTLE"
 open="$(processes "Window open")"
 # The button, because a key press would reach whatever app is in front.
-tell_system_events "click (first button of window 1 of (first process whose unix id is $pid) whose subrole is \"AXCloseButton\")"
+osascript -e "tell application \"System Events\" to click (first button of window 1 of (first process whose unix id is $pid) whose subrole is \"AXCloseButton\")" >/dev/null
 wait_for "event=red_close action=hide outcome=success"
 sleep "$SECONDS_TO_SETTLE"
 closed="$(processes "Window closed")"
