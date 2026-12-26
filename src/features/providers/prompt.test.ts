@@ -35,4 +35,11 @@ describe("prompt byte contract", () => {
       }),
     ).toBe(true);
   });
+
+  it("rejects a short text whose characters take many bytes", () => {
+    const threeBytesEach = "€".repeat(Math.floor(MAX_PROMPT_BYTES / 3));
+    expect(
+      isPromptTooLarge({ beforeText: "", text: threeBytesEach, afterText: "" }),
+    ).toBe(true);
+  });
 });

@@ -28,7 +28,6 @@ export function PromptDock() {
     text: sourceText,
     afterText: instruction.afterText,
   };
-  const promptBytes = promptByteLength(composition);
   const isTooLarge = isPromptTooLarge(composition);
 
   return (
@@ -69,7 +68,7 @@ export function PromptDock() {
           <span>
             {sourceText.length.toLocaleString()} characters
             {isTooLarge &&
-              ` — ${promptBytes.toLocaleString()} / ${MAX_PROMPT_BYTES.toLocaleString()} prompt bytes`}
+              ` — ${promptByteLength(composition).toLocaleString()} / ${MAX_PROMPT_BYTES.toLocaleString()} prompt bytes`}
           </span>
           <span className="dock-text-actions">
             <button
