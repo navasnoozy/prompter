@@ -122,7 +122,7 @@ tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}" <<REPORT
 ### What the app needs
 
 - Disk space: $size MB, at most $LARGEST_SIZE_MB MB
-- Time until the provider page starts to load: $page ms
+- Time until the app asks WebKit for the provider page: $page ms
 - Time until the interface has its settings: $settings ms
 - Time until the provider page is in its place: $shown ms
 
