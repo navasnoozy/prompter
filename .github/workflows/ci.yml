@@ -85,6 +85,9 @@ jobs:
       - name: Start the app and capture from other apps
         run: scripts/check-app.sh src-tauri/target/universal-apple-darwin/release/bundle/macos/Prompter.app --quick-capture
 
+      - name: Measure what the app needs
+        run: scripts/measure-app.sh src-tauri/target/universal-apple-darwin/release/bundle/macos/Prompter.app
+
   # Apart from the tests, because a new report about a dependency says nothing
   # about the change that was pushed.
   audit:
