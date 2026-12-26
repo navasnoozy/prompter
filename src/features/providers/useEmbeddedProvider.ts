@@ -8,7 +8,7 @@ import { useDialogStore } from "../../shared/dialog";
 import { publishNotice, publishNoticeIfCurrent } from "../../shared/notices";
 import { useLifecycleStore } from "../lifecycle/store";
 import { providerGateway } from "./gateway";
-import type { PaneInsets, Provider } from "./model";
+import type { PaneInsets } from "./model";
 import {
   cancelCurrentPlacement,
   placementErrorMessage,
@@ -18,19 +18,11 @@ import { useProviderStore } from "./store";
 
 export const MIN_PROVIDER_SIZE = 240;
 // Collapses the burst of layout notifications a live window drag produces.
-const RESIZE_COALESCE_MS = 16;
+const LAYOUT_COALESCE_MS = 16;
 
 type UseEmbeddedProviderResult = {
   hostRef: RefObject<HTMLDivElement | null>;
 };
-
-function hidePane(provider: Provider): void {
-  cancelCurrentPlacement();
-  useProviderStore.setState({ panelOpen: false });
-  void providerGateway
-    .setVisibility(provider, false)
-    .catch((error) => publishNotice("error", placementErrorMessage(error)));
-}
 
 // Shows the provider's pane over the host element and follows the layout. The
 // pane is visible only while the window is presented and no dialog covers it.
@@ -52,24 +44,43 @@ export function useEmbeddedProvider(): UseEmbeddedProviderResult {
   const visible = mainWindowVisible === true && !dialogOpen;
 
   const hostRef = useRef<HTMLDivElement | null>(null);
-  const currentProviderRef = useRef(provider);
-  const visibleRef = useRef(visible);
-  // Declared before the main layout effect so the refs are current by the
-  // time it (and its async continuations) read them.
+  // What the user should see by now, as a new object after every change.
+  // Declared before the main layout effect so the ref is current by the time it
+  // (and its async continuations) read it.
+  const wantedRef = useRef({ provider, visible });
   useLayoutEffect(() => {
-    currentProviderRef.current = provider;
-    visibleRef.current = visible;
-  });
+    wantedRef.current = { provider, visible };
+  }, [provider, visible]);
+
+  // Natively, one call can overtake another. So this goes on until nothing has
+  // changed during a call, which leaves the last word to the newest one.
+  const applyVisibility = useCallback(async () => {
+    let wanted;
+    do {
+      wanted = wantedRef.current;
+      await providerGateway.setVisibility(wanted.provider, wanted.visible);
+    } while (wanted !== wantedRef.current);
+    return wanted;
+  }, []);
+
+  const hidePane = useCallback(() => {
+    cancelCurrentPlacement();
+    useProviderStore.setState({ panelOpen: false });
+    applyVisibility().catch((error: unknown) =>
+      publishNotice("error", placementErrorMessage(error)),
+    );
+  }, [applyVisibility]);
+
   // The pane is no part of the page, so it stays when the interface breaks, and
   // would cover the message about it.
   useLayoutEffect(
     () => () => {
-      visibleRef.current = false;
-      hidePane(currentProviderRef.current);
+      wantedRef.current = { ...wantedRef.current, visible: false };
+      hidePane();
     },
-    [],
+    [hidePane],
   );
-  // The message that a request was refused, until a later one succeeds.
+  // The last message that a request was refused. A later success takes it back.
   const refusalRef = useRef<number | null>(null);
 
   const readInsets = useCallback((): PaneInsets | null => {
@@ -93,11 +104,20 @@ export function useEmbeddedProvider(): UseEmbeddedProviderResult {
     const insets = readInsets();
     if (!insets) throw new Error("The embedded browser area is not ready yet.");
 
+    // The layout goes first, because the pane opens where the last one says.
     await Promise.all([
       providerGateway.resize(provider, insets),
       providerGateway.show(provider),
     ]);
-  }, [provider, readInsets]);
+    // Meanwhile, a dialog can have opened or the provider changed.
+    const shown = await applyVisibility();
+    if (shown.provider !== provider) return;
+
+    useProviderStore.setState({ panelOpen: shown.visible });
+    if (refusalRef.current !== null) {
+      publishNoticeIfCurrent(refusalRef.current, "info", "Ready");
+    }
+  }, [applyVisibility, provider, readInsets]);
 
   useLayoutEffect(() => {
     registerEnsureProvider(ensureProvider);
@@ -105,36 +125,37 @@ export function useEmbeddedProvider(): UseEmbeddedProviderResult {
   }, [ensureProvider]);
 
   useLayoutEffect(() => {
-    let disposed = false;
-    let resizeTimer = 0;
-
     // Until the state of the window is known, the pane stays as it is: the
     // native side may have opened it already, and a hidden page loads slowly.
     if (mainWindowVisible === undefined) return;
     if (!visible) {
-      hidePane(provider);
+      hidePane();
       return;
     }
 
-    const showRefusal = (error: unknown) => {
-      if (disposed) return;
-      refusalRef.current = publishNotice("error", placementErrorMessage(error));
-    };
+    let disposed = false;
+    let requested = false;
+    let layoutTimer = 0;
 
-    const showProvider = async () => {
+    // Asks for the pane as soon as there is room for it, and only reports the
+    // layout from then on. If the pane is refused, the next layout asks again.
+    const followLayout = async () => {
+      const insets = readInsets();
+      if (!insets) return;
+
+      const request = requested
+        ? providerGateway.resize(provider, insets)
+        : ensureProvider();
+      requested = true;
       try {
-        await ensureProvider();
-        const activeProvider = currentProviderRef.current;
-        await providerGateway.setVisibility(activeProvider, visibleRef.current);
-        if (disposed) return;
-
-        useProviderStore.setState({ panelOpen: visibleRef.current });
-        if (refusalRef.current !== null) {
-          publishNoticeIfCurrent(refusalRef.current, "info", "Ready");
-          refusalRef.current = null;
-        }
+        await request;
       } catch (error) {
-        showRefusal(error);
+        if (disposed) return;
+        requested = false;
+        refusalRef.current = publishNotice(
+          "error",
+          placementErrorMessage(error),
+        );
       }
     };
 
@@ -142,32 +163,33 @@ export function useEmbeddedProvider(): UseEmbeddedProviderResult {
     // stop being delivered while the window is occluded, so a pane whose
     // placement depended on them would be left stale by exactly the transitions
     // most likely to move it.
-    const resizeProvider = () => {
-      window.clearTimeout(resizeTimer);
-      resizeTimer = window.setTimeout(() => {
-        // There was no room for the pane. In the new layout there may be.
-        if (refusalRef.current !== null) {
-          void showProvider();
-          return;
-        }
-        const insets = readInsets();
-        if (!insets) return;
-        void providerGateway.resize(provider, insets).catch(showRefusal);
-      }, RESIZE_COALESCE_MS);
+    const layoutChanged = () => {
+      window.clearTimeout(layoutTimer);
+      layoutTimer = window.setTimeout(
+        () => void followLayout(),
+        LAYOUT_COALESCE_MS,
+      );
     };
 
-    void showProvider();
-    const observer = new ResizeObserver(resizeProvider);
+    void followLayout();
+    const observer = new ResizeObserver(layoutChanged);
     if (hostRef.current) observer.observe(hostRef.current);
-    window.addEventListener("resize", resizeProvider);
+    window.addEventListener("resize", layoutChanged);
 
     return () => {
       disposed = true;
       observer.disconnect();
-      window.removeEventListener("resize", resizeProvider);
-      window.clearTimeout(resizeTimer);
+      window.removeEventListener("resize", layoutChanged);
+      window.clearTimeout(layoutTimer);
     };
-  }, [ensureProvider, mainWindowVisible, provider, readInsets, visible]);
+  }, [
+    ensureProvider,
+    hidePane,
+    mainWindowVisible,
+    provider,
+    readInsets,
+    visible,
+  ]);
 
   return { hostRef };
 }

@@ -137,6 +137,10 @@ pub(crate) fn resize_provider_webview(
     placement::adopt(&app, provider, insets)
 }
 
+// Does not compile any more if that command becomes `async`.
+const _: fn(AppHandle, Provider, PaneInsets) -> Result<(), ProviderCommandError> =
+    resize_provider_webview;
+
 #[tauri::command]
 pub(crate) async fn set_provider_visibility(
     app: AppHandle,

@@ -2,7 +2,7 @@
 import { act, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeDialog, openDialog, type Dialog } from "../../shared/dialog";
-import { useNoticeStore } from "../../shared/notices";
+import { publishNotice, useNoticeStore } from "../../shared/notices";
 import { useLifecycleStore } from "../lifecycle/store";
 import { providerGateway } from "./gateway";
 import type { Provider } from "./model";
@@ -211,6 +211,55 @@ describe("useEmbeddedProvider", () => {
     view.unmount();
   });
 
+  it("does not bring back a provider that was left while its pane was being created", async () => {
+    const finishChatGpt = delayPane();
+    const view = render(<Harness />);
+    const finishGemini = delayPane();
+    act(() => setProvider("gemini"));
+
+    await finishChatGpt();
+
+    expect(providerGateway.setVisibility).not.toHaveBeenCalledWith(
+      "chatgpt",
+      true,
+    );
+    expect(paneIsOpen()).toBe(false);
+    await finishGemini();
+    expect(paneIsOpen()).toBe(true);
+    view.unmount();
+  });
+
+  it("hides the pane again when a dialog opens while it is being shown", async () => {
+    let finishShowing = () => {};
+    vi.mocked(providerGateway.setVisibility).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishShowing = resolve;
+      }),
+    );
+    const view = render(<Harness />);
+    await waitFor(() =>
+      expect(providerGateway.setVisibility).toHaveBeenCalledWith(
+        "chatgpt",
+        true,
+      ),
+    );
+
+    act(() => openDialog({ kind: "settings" }));
+    vi.mocked(providerGateway.setVisibility).mockClear();
+    await act(async () => {
+      finishShowing();
+      await Promise.resolve();
+    });
+
+    // The first call that hides it may have overtaken the one that shows it.
+    expect(providerGateway.setVisibility).toHaveBeenLastCalledWith(
+      "chatgpt",
+      false,
+    );
+    expect(paneIsOpen()).toBe(false);
+    view.unmount();
+  });
+
   it("ends a placement when a dialog hides the pane", async () => {
     const view = render(<Harness />);
     await waitFor(() => expect(paneIsOpen()).toBe(true));
@@ -256,6 +305,9 @@ describe("useEmbeddedProvider", () => {
     const view = render(<Harness />);
     await waitFor(() => expect(paneIsOpen()).toBe(true));
     expect(providerGateway.show).toHaveBeenCalledWith("chatgpt");
+    expect(providerGateway.resize).toHaveBeenCalledBefore(
+      vi.mocked(providerGateway.show),
+    );
     expect(providerGateway.resize).toHaveBeenLastCalledWith("chatgpt", {
       left: 283,
       top: 13,
@@ -313,7 +365,7 @@ describe("useEmbeddedProvider", () => {
     view.unmount();
   });
 
-  it("reports a layout that changes while it asks again", async () => {
+  it("reports a layout that changes while it asks again, and asks only once", async () => {
     vi.mocked(providerGateway.show).mockRejectedValueOnce(
       new Error("Not ready yet."),
     );
@@ -334,8 +386,55 @@ describe("useEmbeddedProvider", () => {
         bottom: 164,
       }),
     );
+    expect(providerGateway.show).toHaveBeenCalledTimes(2);
     await finishPane();
     await waitFor(() => expect(paneIsOpen()).toBe(true));
+    view.unmount();
+  });
+
+  it("does not ask again when a dialog opens right after a layout change", async () => {
+    vi.mocked(providerGateway.show).mockRejectedValueOnce(
+      new Error("Not ready yet."),
+    );
+    const view = render(<Harness />);
+    await waitFor(() => expect(message()).toBe("Not ready yet."));
+    vi.useFakeTimers();
+
+    FakeResizeObserver.changeSizeOf(view.container.firstElementChild);
+    act(() => openDialog({ kind: "settings" }));
+    vi.runAllTimers();
+    vi.useRealTimers();
+
+    expect(providerGateway.show).toHaveBeenCalledTimes(1);
+    view.unmount();
+  });
+
+  it("notices that a prompt has opened the pane after it was refused", async () => {
+    vi.mocked(providerGateway.show).mockRejectedValueOnce(
+      new Error("Not ready yet."),
+    );
+    const view = render(<Harness />);
+    await waitFor(() => expect(message()).toBe("Not ready yet."));
+
+    void placePrompt({ beforeText: "", text: "Text", afterText: "" });
+
+    await waitFor(() => expect(paneIsOpen()).toBe(true));
+    expect(message()).not.toBe("Not ready yet.");
+    view.unmount();
+  });
+
+  it("leaves a newer message alone when the pane opens after a refusal", async () => {
+    vi.mocked(providerGateway.show).mockRejectedValueOnce(
+      new Error("Not ready yet."),
+    );
+    const view = render(<Harness />);
+    await waitFor(() => expect(message()).toBe("Not ready yet."));
+    act(() => void publishNotice("error", "The capture failed."));
+
+    FakeResizeObserver.changeSizeOf(view.container.firstElementChild);
+
+    await waitFor(() => expect(paneIsOpen()).toBe(true));
+    expect(message()).toBe("The capture failed.");
     view.unmount();
   });
 
@@ -354,7 +453,7 @@ describe("useEmbeddedProvider", () => {
     view.unmount();
   });
 
-  it.each(DETOURS)("keeps its message when a request from before %s succeeds", async (_, away, back) => {
+  it.each(DETOURS)("notices when a request from before %s opens the pane after all", async (_, away, back) => {
     const finishPane = delayPane();
     const view = render(<Harness />);
     act(away);
@@ -366,8 +465,8 @@ describe("useEmbeddedProvider", () => {
 
     await finishPane();
 
-    expect(message()).toBe("Not ready yet.");
-    expect(paneIsOpen()).toBe(false);
+    await waitFor(() => expect(paneIsOpen()).toBe(true));
+    expect(message()).toBe("Ready");
     view.unmount();
   });
 
@@ -402,16 +501,23 @@ describe("useEmbeddedProvider", () => {
   it("opens the pane as soon as there is room for it", async () => {
     setRoom(283, 13, 1084, 200);
     const view = render(<Harness />);
-    await waitFor(() =>
-      expect(useNoticeStore.getState().notice.kind).toBe("error"),
-    );
-    expect(providerGateway.show).not.toHaveBeenCalled();
 
     setRoom(283, 13, 1084, 673);
+    expect(providerGateway.show).not.toHaveBeenCalled();
     FakeResizeObserver.changeSizeOf(view.container.firstElementChild);
 
     await waitFor(() => expect(paneIsOpen()).toBe(true));
-    expect(message()).toBe("Ready");
+    view.unmount();
+  });
+
+  it("does not place a prompt while there is no room for the pane", async () => {
+    setRoom(283, 13, 1084, 200);
+    const view = render(<Harness />);
+
+    await placePrompt({ beforeText: "", text: "Text", afterText: "" });
+
+    expect(message()).toBe("The embedded browser area is not ready yet.");
+    expect(providerGateway.placePrompt).not.toHaveBeenCalled();
     view.unmount();
   });
 
