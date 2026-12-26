@@ -82,8 +82,8 @@ jobs:
           test "${#dmgs[@]}" -eq 1
           hdiutil verify "${dmgs[0]}"
 
-      - name: Start the app
-        run: scripts/check-app-starts.sh src-tauri/target/universal-apple-darwin/release/bundle/macos/Prompter.app
+      - name: Start the app and capture from other apps
+        run: scripts/check-app.sh src-tauri/target/universal-apple-darwin/release/bundle/macos/Prompter.app --quick-capture
 
   # Apart from the tests, because a new report about a dependency says nothing
   # about the change that was pushed.

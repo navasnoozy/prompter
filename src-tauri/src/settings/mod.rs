@@ -232,7 +232,7 @@ pub(crate) async fn load_settings(
     app: AppHandle,
 ) -> Result<SettingsLoadResponse, SettingsCommandError> {
     let response = on_worker_thread(app, SettingsState::load).await?;
-    // `scripts/check-app-starts.sh` waits for this event.
+    // `scripts/check-app.sh` waits for this event.
     log::info!(
         target: "prompter::settings",
         "event=settings_loaded session_id={} recovered={}",

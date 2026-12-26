@@ -327,7 +327,7 @@ is safe.
 1. **Objective:** a build that cannot start never reaches `main` unnoticed.
 2. **Solves:** R3.
 3. **Read first:** `.github/workflows/ci.yml`, `RELEASING.md`.
-4. **New files:** `scripts/check-app-starts.sh`.
+4. **New files:** `scripts/check-app.sh`.
 5. **Change or remove:** `ci.yml`, `settings/mod.rs` (one log line), `RELEASING.md`.
 6. **Do:** sign ad hoc in CI, confirm that the hardened runtime is on, start the app with saved settings,
    and wait until its log shows that it used them and created a provider pane. Fail on a panic or after a

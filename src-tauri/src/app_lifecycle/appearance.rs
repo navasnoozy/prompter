@@ -13,7 +13,7 @@ pub(crate) fn apply_chosen<R: Runtime>(app: &AppHandle<R>) {
     let choice = settings::read_string(app, settings::THEME_KEY);
     let theme = choice.as_deref().and_then(chosen_theme);
     app.set_theme(theme);
-    // `scripts/check-app-starts.sh` waits for this event.
+    // `scripts/check-app.sh` waits for this event.
     info!(
         target: "prompter::lifecycle",
         "event=appearance_applied theme={theme:?}"

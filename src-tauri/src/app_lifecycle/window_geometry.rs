@@ -346,7 +346,7 @@ pub(crate) fn restore<R: Runtime>(app: &tauri::AppHandle<R>) {
         return;
     }
 
-    // `scripts/check-app-starts.sh` waits for this event.
+    // `scripts/check-app.sh` waits for this event.
     info!(
         target: "prompter::lifecycle",
         "event=window_frame_restore outcome=success applied={}",

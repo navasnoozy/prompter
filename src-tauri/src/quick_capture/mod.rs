@@ -213,7 +213,7 @@ pub(crate) fn initialize<R: Runtime>(app: &AppHandle<R>) {
         .set_shortcut(configured);
 
     let status = register_shortcut(app);
-    // `scripts/check-app-starts.sh` waits for this event.
+    // `scripts/check-app.sh` waits for this event.
     info!(
         target: "prompter::quick_capture",
         "event=shortcut_registration state={:?} accelerator={} permission={:?} accessibility={:?}",
@@ -437,6 +437,7 @@ fn process_capture<R: Runtime>(app: AppHandle<R>, _lease: CaptureLease) {
     }
 
     let duration_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+    // `scripts/check-app.sh` waits for `event=capture_completed`.
     let outcome = match result {
         Ok(captured) => {
             let mut warnings = Vec::with_capacity(2);

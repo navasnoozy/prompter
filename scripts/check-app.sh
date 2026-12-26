@@ -1,0 +1,214 @@
+#!/usr/bin/env bash
+#
+# Starts the built app and checks that it works: the native side applies the
+# saved settings, the interface loads them through a native command, and a
+# provider pane is created.
+#
+# Nothing else finds a build that cannot start. The tests never load the
+# interface into the app, and only a signed app has the hardened runtime.
+#
+# Quit Prompter before you run it, because only one instance can be open. The
+# app gets its own home folder, so it does not touch your settings.
+#
+# With --quick-capture, it also captures text from other apps, as a person
+# would. That takes over the keyboard and replaces what you copied, so use it
+# where nobody is working. The program that runs it needs the Accessibility
+# permission, which GitHub's machines have, and hands it down to the app.
+set -euo pipefail
+
+APP="${1:?Usage: check-app.sh <path to Prompter.app> [--quick-capture]}"
+PART="${2:-}"
+SECONDS_TO_START=120
+SECONDS_TO_SETTLE=5
+SECONDS_TO_REACT=60
+
+output="$(mktemp)"
+script_error="$(mktemp)"
+home="$(mktemp -d)"
+pid=""
+textedit=""
+
+stop_app() {
+  if [[ -n "$textedit" ]]; then
+    kill -CONT "$textedit" 2>/dev/null || true
+  fi
+  if [[ -n "$pid" ]]; then
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  fi
+  rm -rf "$output" "$script_error" "$home"
+}
+trap stop_app EXIT
+
+fail() {
+  echo "$1" >&2
+  echo "Output of the app:" >&2
+  cat "$output" >&2
+  exit 1
+}
+
+check_running() {
+  kill -0 "$pid" 2>/dev/null || fail "The app ended $1."
+  if grep -q "event=unrecoverable_panic" "$output"; then
+    fail "The app panicked $1."
+  fi
+}
+
+signature="$(codesign --display --verbose "$APP" 2>&1)"
+if ! [[ "$signature" =~ flags=[^[:space:]]*runtime ]]; then
+  fail "The app is not signed with the hardened runtime: $signature"
+fi
+
+settings="$home/Library/Application Support/app.prompter.desktop"
+mkdir -p "$settings"
+cat >"$settings/settings.json" <<'JSON'
+{
+  "theme": "dark",
+  "windowFrame": "1100x800@40,60",
+  "quickCaptureShortcut": "alt+super+KeyJ"
+}
+JSON
+
+HOME="$home" "$APP/Contents/MacOS/prompter" >"$output" 2>&1 &
+pid=$!
+
+for entry in \
+  "event=appearance_applied theme=Some(Dark)" \
+  "event=window_frame_restore outcome=success" \
+  "accelerator=alt+super+KeyJ" \
+  "event=settings_loaded session_id=1 recovered=false" \
+  "event=provider_pane_created"; do
+  until grep -qF "$entry" "$output"; do
+    check_running "before it logged '$entry'"
+    ((SECONDS < SECONDS_TO_START)) || fail "The app did not log '$entry' in time."
+    sleep 1
+  done
+done
+
+sleep "$SECONDS_TO_SETTLE"
+check_running "right after it started"
+
+echo "The app started, used its saved settings and opened a provider pane."
+[[ "$PART" == "--quick-capture" ]] || exit 0
+
+SELECTED="Selected in another app"
+COPIED="Copied before the capture"
+captures=0
+
+# Runs a line of AppleScript. What goes wrong shows up when the check fails.
+tell() {
+  osascript -e "tell application \"$1\" to $2" 2>"$script_error"
+}
+
+press() {
+  tell "System Events" "$1" >/dev/null
+}
+
+wait_until() {
+  local what="$1" deadline=$((SECONDS + SECONDS_TO_REACT))
+  shift
+  until "$@"; do
+    check_running "before this was true: $what"
+    ((SECONDS < deadline)) ||
+      fail "This never became true: $what. AppleScript: $(cat "$script_error") In front: $(in_front). Clipboard: $(pbpaste)"
+    sleep 0.5
+  done
+}
+
+in_front() {
+  tell "System Events" 'get name of first process whose frontmost is true'
+}
+
+bring_to_front() {
+  tell "System Events" "set frontmost of process \"$1\" to true" >/dev/null
+  [[ "$(in_front)" == "$1" ]]
+}
+
+selection_in_textedit() {
+  tell "System Events" 'get value of attribute "AXSelectedText" of text area 1 of scroll area 1 of window 1 of process "TextEdit"' ||
+    echo "unknown"
+}
+
+select_everything() {
+  bring_to_front TextEdit || return 1
+  press 'keystroke "a" using command down'
+  [[ "$(selection_in_textedit)" == "$SELECTED" ]]
+}
+
+select_nothing() {
+  bring_to_front TextEdit || return 1
+  press 'key code 124' # the right arrow
+  [[ -z "$(selection_in_textedit)" ]]
+}
+
+finder_selects_the_file() {
+  bring_to_front Finder || return 1
+  [[ "$(tell Finder 'get name of item 1 of (get selection)')" == "note.txt" ]]
+}
+
+clipboard_is_untouched() {
+  [[ "$(pbpaste)" == "$COPIED" ]] || fail "The capture left this on the clipboard: $(pbpaste)"
+}
+
+# Presses ⌥⌘J, the shortcut in the settings above.
+expect_capture() {
+  captures=$((captures + 1))
+  local entry="event=capture_completed request_id=capture-$captures "
+  press 'key code 38 using {option down, command down}' ||
+    fail "The shortcut could not be pressed: $(cat "$script_error")"
+  wait_until "capture $captures has ended" grep -qF "$entry" "$output"
+  [[ "$(grep -F "$entry" "$output")" == *"$1"* ]] || fail "Capture $captures should have ended with $1."
+  clipboard_is_untouched
+}
+
+prompter_is_in_front() {
+  [[ "$(tell "System Events" 'get unix id of first process whose frontmost is true')" == "$pid" ]]
+}
+
+# Copying works only if Prompter's text box has the keyboard.
+text_box_holds() {
+  prompter_is_in_front || return 1
+  press 'keystroke "a" using command down'
+  press 'keystroke "c" using command down'
+  sleep 0.5
+  [[ "$(pbpaste)" == "$1" ]]
+}
+
+expect_text() {
+  wait_until "Prompter's text box has the keyboard and holds '$1'" text_box_holds "$1"
+  printf '%s' "$COPIED" | pbcopy
+}
+
+[[ "$(grep "event=shortcut_registration" "$output")" == *"state=Registered "*"permission=Granted accessibility=Granted"* ]] ||
+  fail "Quick Capture has no shortcut or no permission."
+
+printf '%s' "$SELECTED" >"$home/note.txt"
+printf '%s' "$COPIED" | pbcopy
+open -a TextEdit "$home/note.txt"
+
+# TextEdit publishes its selected text.
+wait_until "the text in TextEdit is selected" select_everything
+expect_capture "outcome=success"
+expect_text "$SELECTED"
+
+wait_until "nothing in TextEdit is selected" select_nothing
+expect_capture "code=CopyTimedOut"
+
+# An app that hangs would carry out a ⌘C later, when nobody restores the
+# clipboard any more.
+wait_until "the text in TextEdit is selected again" select_everything
+textedit="$(pgrep -x TextEdit)"
+kill -STOP "$textedit"
+expect_capture "code=AppNotResponding"
+kill -CONT "$textedit"
+sleep "$SECONDS_TO_SETTLE"
+clipboard_is_untouched
+
+# The Finder publishes no selected text, so this one has to be copied.
+open -R "$home/note.txt"
+wait_until "the Finder has selected the file" finder_selects_the_file
+expect_capture "outcome=success"
+expect_text "note.txt"
+
+grep -o "event=capture_completed.*" "$output"
+echo "Quick Capture worked with TextEdit and the Finder and left the clipboard alone."
