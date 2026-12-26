@@ -5,9 +5,9 @@ import { defineConfig } from "eslint/config";
 import globals from "globals";
 import tseslint from "typescript-eslint";
 
-const CONFIGURED_ZOD = {
+const SHARED_ZOD = {
   regex: "^zod(/|$)",
-  message: "Import z from shared/zod, which configures it.",
+  message: "Import z from shared/zod, which has the smaller form of it.",
 };
 
 // From disk, so that a new feature stands alone until it is listed below.
@@ -39,7 +39,7 @@ function layer(folder, features) {
         "error",
         {
           patterns: [
-            CONFIGURED_ZOD,
+            SHARED_ZOD,
             {
               regex: `\\.\\./(.*/)?(${forbidden.join("|")})/`,
               message: `src/${folder} must not depend on it. See "Architecture" in README.md.`,
@@ -66,7 +66,7 @@ export default defineConfig(
     plugins: { "react-hooks": reactHooks },
     rules: {
       ...reactHooks.configs.recommended.rules,
-      "no-restricted-imports": ["error", { patterns: [CONFIGURED_ZOD] }],
+      "no-restricted-imports": ["error", { patterns: [SHARED_ZOD] }],
       "no-restricted-syntax": [
         "error",
         {
