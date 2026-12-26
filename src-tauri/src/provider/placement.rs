@@ -13,13 +13,13 @@
 //! kept or handed on, because the window may have another size by the time it
 //! is used.
 //!
-//! Every placement is confirmed. `set_bounds` converts a top-left origin into
-//! AppKit's bottom-left coordinates by subtracting from the host view's height
-//! *at the moment the frame is applied*. When the window is mid-resize — a
-//! restored-maximized launch dispatches its zoom asynchronously, so this is not
-//! a rare case — that height is stale and the pane lands off by the difference,
-//! which is how a pane ends up drawn over the title bar. Reading the frame back
-//! catches exactly that, and re-deriving against the settled surface fixes it.
+//! Most callers are on a worker thread, where measuring the window and placing
+//! a pane in it are separate requests to the main thread. The window can change
+//! between the two: a restored-maximized launch dispatches its zoom
+//! asynchronously, so this is not a rare case. The pane then lands off by the
+//! difference, which is how a pane ends up drawn over the title bar. So a
+//! refresh follows every placement and every change of the window. It runs on
+//! the main thread, where nothing can come between measuring and placing.
 
 use std::{
     collections::HashMap,
@@ -125,33 +125,33 @@ pub(super) fn current<R: Runtime>(
     }
 }
 
-/// Places a pane where it belongs and confirms the platform put it there.
+/// Places a pane where it belongs. The refresh that follows catches up with
+/// whatever changes meanwhile.
 pub(crate) fn apply<R: Runtime>(
     app: &AppHandle<R>,
     provider: Provider,
     webview: &Webview<R>,
 ) -> Result<(), ProviderCommandError> {
-    set_bounds(webview, current(app, provider)?)?;
-    confirm(app, provider, webview);
+    place(app, provider, webview)?;
+    schedule_refresh(app);
     Ok(())
 }
 
-/// Re-derives and re-applies every live pane against the surface as it is now.
-///
-/// Called after the window's geometry changes, where the frontend's own
-/// measurements are either late or unavailable.
-pub(crate) fn refresh<R: Runtime>(app: &AppHandle<R>) {
+/// Places every live pane where it belongs by now, and says so if the platform
+/// put it somewhere else. Runs on the main thread.
+fn refresh<R: Runtime>(app: &AppHandle<R>) {
     for provider in Provider::ALL {
         let Some(webview) = app.get_webview(provider.config().webview_label) else {
             continue;
         };
-        // Mid-transition the window has no measurable surface. The event that
-        // ends the transition brings another refresh.
-        if let Err(error) = apply(app, provider, &webview) {
-            debug!(
+        match place(app, provider, &webview) {
+            Ok(wanted) => warn_if_misplaced(provider, &webview, wanted),
+            // Mid-transition the window has no measurable surface. The event
+            // that ends the transition brings another refresh.
+            Err(error) => debug!(
                 target: "prompter::provider",
                 "event=pane_refresh_skipped reason={}", error.message
-            );
+            ),
         }
     }
 }
@@ -191,43 +191,33 @@ pub(crate) fn schedule_refresh<R: Runtime>(app: &AppHandle<R>) {
     });
 }
 
-/// Compares where the platform put the pane with where it belongs by now, and
-/// moves it once more if the two differ.
-fn confirm<R: Runtime>(app: &AppHandle<R>, provider: Provider, webview: &Webview<R>) {
-    let Some(scale) = geometry::scale_factor(webview) else {
-        return;
-    };
-    let (Ok(actual), Ok(wanted)) = (webview.bounds(), current(app, provider)) else {
-        return;
-    };
-    if geometry::placement_matches(wanted, actual, scale) {
-        return;
-    }
+fn place<R: Runtime>(
+    app: &AppHandle<R>,
+    provider: Provider,
+    webview: &Webview<R>,
+) -> Result<Rect, ProviderCommandError> {
+    let wanted = current(app, provider)?;
+    webview.set_bounds(wanted).map_err(|error| {
+        ProviderCommandError::new(
+            ProviderErrorCode::WebviewOperationFailed,
+            format!("Could not resize the embedded browser: {error}"),
+        )
+    })?;
+    Ok(wanted)
+}
 
-    // Reported at info: a pane that is somewhere else right after it was placed
-    // is never routine, the tolerance above already absorbs pixel snapping, and
-    // this is the line that tells a shipped build whether panes are being placed
-    // straight away or landing somewhere else first.
-    info!(
-        target: "prompter::provider",
-        "event=pane_placement_corrected provider={} actual={} wanted={}",
-        provider.config().webview_label,
-        geometry::describe(actual, scale),
-        geometry::describe(wanted, scale)
-    );
-
-    if set_bounds(webview, wanted).is_err() {
-        return;
-    }
-    let Ok(settled) = webview.bounds() else {
+/// Warns about a pane that is somewhere else right after it was placed. The
+/// tolerance absorbs pixel snapping, so this is never routine.
+fn warn_if_misplaced<R: Runtime>(provider: Provider, webview: &Webview<R>, wanted: Rect) {
+    let (Some(scale), Ok(actual)) = (geometry::scale_factor(webview), webview.bounds()) else {
         return;
     };
-    if !geometry::placement_matches(wanted, settled, scale) {
+    if !geometry::placement_matches(wanted, actual, scale) {
         warn!(
             target: "prompter::provider",
             "event=pane_placement_unconfirmed provider={} actual={} wanted={}",
             provider.config().webview_label,
-            geometry::describe(settled, scale),
+            geometry::describe(actual, scale),
             geometry::describe(wanted, scale)
         );
     }
@@ -244,13 +234,4 @@ fn host_surface<R: Runtime>(app: &AppHandle<R>) -> Result<HostSurface, ProviderC
     let surface = geometry::measure_host_surface(&main)?;
     app.state::<ProviderPlacement>().note_origin(surface);
     Ok(surface)
-}
-
-fn set_bounds<R: Runtime>(webview: &Webview<R>, rect: Rect) -> Result<(), ProviderCommandError> {
-    webview.set_bounds(rect).map_err(|error| {
-        ProviderCommandError::new(
-            ProviderErrorCode::WebviewOperationFailed,
-            format!("Could not resize the embedded browser: {error}"),
-        )
-    })
 }
