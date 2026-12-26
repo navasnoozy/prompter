@@ -33,17 +33,48 @@ jobs:
           github-token: ${{ github.token }}
       - run: |
           mkdir apps && for file in builds/*/app.tgz; do tar -xzf "$file" -C apps; done; ls apps
-          sw_vers -productVersion; sysctl -n machdep.cpu.brand_string hw.physicalcpu
-          cat >compare2.sh <<'END_OF_FILE'
-          # compare2.sh <rounds> <folder with 1-before and 2-now>: starts both versions in turns, with and without WebKit's separate process for drawing.
+          cat >drawing.m <<'END_OF_FILE'
+          // Tells WebKit whether to draw pages in a process of its own, as it does on Macs with four cores or more. For a trial only.
+          #import <WebKit/WebKit.h>
+          #import <objc/runtime.h>
+          @interface _WKFeature : NSObject
+          @property (nonatomic, readonly, copy) NSString *key;
+          @end
+          @interface WKPreferences (Trial)
+          + (NSArray<_WKFeature *> *)_features;
+          - (BOOL)_isEnabledForFeature:(_WKFeature *)feature;
+          - (void)_setEnabled:(BOOL)value forFeature:(_WKFeature *)feature;
+          @end
+          static IMP original;
+          static id replacement(id self, SEL command, CGRect frame, WKWebViewConfiguration *configuration) {
+              BOOL wanted = [NSProcessInfo.processInfo.environment[@"DRAWING"] isEqualToString:@"separate"];
+              for (_WKFeature *feature in [WKPreferences _features]) {
+                  if (![feature.key isEqualToString:@"UseGPUProcessForDOMRenderingEnabled"]) continue;
+                  BOOL before = [configuration.preferences _isEnabledForFeature:feature];
+                  [configuration.preferences _setEnabled:wanted forFeature:feature];
+                  fprintf(stderr, "drawing in a process of its own: %d, before %d\n", [configuration.preferences _isEnabledForFeature:feature], before);
+              }
+              return ((id (*)(id, SEL, CGRect, id))original)(self, command, frame, configuration);
+          }
+          __attribute__((constructor)) static void prepare(void) {
+              Method method = class_getInstanceMethod(WKWebView.class, @selector(initWithFrame:configuration:));
+              original = method_setImplementation(method, (IMP)replacement);
+          }
+
+          END_OF_FILE
+          clang -dynamiclib -fobjc-arc -framework WebKit -framework Foundation drawing.m -o drawing.dylib
+          for app in apps/*/Prompter.app; do codesign --force --sign - "$app"; done
+          echo "== Machine"; sw_vers -productVersion; sysctl -n machdep.cpu.brand_string hw.physicalcpu
+          cat >compare3.sh <<'END_OF_FILE'
+          # compare3.sh <rounds> <folder with 1-before and 2-now>: starts both versions in turns, with and without WebKit's separate process for drawing.
           set -uo pipefail
           rounds="$1"; apps="$2"; work="$(mktemp -d)"; pid=""
           trap '[[ -n "$pid" ]] && kill "$pid" 2>/dev/null; rm -rf "$work"' EXIT
           now() { perl -MTime::HiRes=time -e 'printf "%.3f", time'; }
           helpers() { launchctl print "pid/$pid" | awk '$1 == "services" { l = 1; next } $1 == "}" { l = 0 } l && $1 > 0 { print $1 }'; }
-          start_app() { # <version> <YES or NO>
+          start_app() { # <version> <separate or inside>
             output="$work/output.txt"; : >"$output"; mkdir -p "$work/home-$1-$2"; LAUNCHED="$(now)"; export LAUNCHED
-            HOME="$work/home-$1-$2" "$apps/$1/Prompter.app/Contents/MacOS/prompter" -WebKitDebugUseGPUProcessForDOMRenderingEnabled "$2" > >(perl -MTime::HiRes=time -ne 'BEGIN { $| = 1 } printf "%d %s", (time - $ENV{LAUNCHED}) * 1000, $_' >"$output") 2>&1 &
+            HOME="$work/home-$1-$2" DRAWING="$2" DYLD_INSERT_LIBRARIES="$PWD/drawing.dylib" "$apps/$1/Prompter.app/Contents/MacOS/prompter" > >(perl -MTime::HiRes=time -ne 'BEGIN { $| = 1 } printf "%d %s", (time - $ENV{LAUNCHED}) * 1000, $_' >"$output") 2>&1 &
             pid=$!
           }
           wait_for() { local end=$((SECONDS + 40)); until grep -qF "$1" "$output"; do ((SECONDS < end)) || { echo "!! '$1' did not come"; return 1; }; sleep 0.1; done; }
@@ -51,7 +82,7 @@ jobs:
           at() { awk -v e="$1" 'index($0, e) { print $1; exit }' "$output"; }
           memory() { local flags=() p; for p in "$pid" $(helpers); do flags+=(-pid "$p"); done
             top -l 1 "${flags[@]}" -stats pid,mem 2>/dev/null | awk '/^PID/ { t = 1; next } t' | sort -n | while read -r p mem _; do printf ' %s=%s' "$(basename "$(ps -o comm= -p "$p")" | sed 's/com.apple.WebKit.//')" "$mem"; done; }
-          all=("a-separate-before 1-before YES" "b-separate-now 2-now YES" "c-inside-before 1-before NO" "d-inside-now 2-now NO")
+          all=("a-separate-before 1-before separate" "b-separate-now 2-now separate" "c-inside-before 1-before inside" "d-inside-now 2-now inside")
           for ((round = 0; round <= rounds; round++)); do
             for ((i = 0; i < 4; i++)); do
               read -r name version separate <<<"${all[(i + round) % 4]}"
@@ -62,46 +93,77 @@ jobs:
           done
           for one in "${all[@]}"; do
             read -r name version separate <<<"$one"; start_app "$version" "$separate"; wait_for "event=provider_pane_created"; sleep 9
-            echo "MEMORY $name$(memory)"
+            echo "MEMORY $name$(memory)"; grep "drawing in" "$output"
             stop_app
           done
 
           END_OF_FILE
-          bash compare2.sh 16 apps
+          bash compare3.sh 16 apps
 
   record:
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-latest
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: macos-latest, build: app-2-now, run: 51913005907, app: 2-now, separate: "YES" }
-          - { os: macos-latest, build: app-1-before, run: 51913005907, app: 1-before, separate: "YES" }
-          - { os: macos-15-intel, build: intel-2-now, run: 51915964153, app: 2-now, separate: "" }
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: ${{ matrix.build }}
-          path: builds/${{ matrix.build }}
-          run-id: ${{ matrix.run }}
+          name: app-1-before
+          path: builds/app-1-before
+          run-id: 51913005907
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: app-2-now
+          path: builds/app-2-now
+          run-id: 51913005907
           github-token: ${{ github.token }}
       - run: |
-          mkdir apps && for file in builds/*/app.tgz; do tar -xzf "$file" -C apps; done
-          cat >record.sh <<'END_OF_FILE'
-          # record.sh <Prompter.app> <name> <YES, NO or nothing>: records everything that runs on the machine while the app starts, and WebKit's own log.
+          mkdir apps && for file in builds/*/app.tgz; do tar -xzf "$file" -C apps; done; ls apps
+          cat >drawing.m <<'END_OF_FILE'
+          // Tells WebKit whether to draw pages in a process of its own, as it does on Macs with four cores or more. For a trial only.
+          #import <WebKit/WebKit.h>
+          #import <objc/runtime.h>
+          @interface _WKFeature : NSObject
+          @property (nonatomic, readonly, copy) NSString *key;
+          @end
+          @interface WKPreferences (Trial)
+          + (NSArray<_WKFeature *> *)_features;
+          - (BOOL)_isEnabledForFeature:(_WKFeature *)feature;
+          - (void)_setEnabled:(BOOL)value forFeature:(_WKFeature *)feature;
+          @end
+          static IMP original;
+          static id replacement(id self, SEL command, CGRect frame, WKWebViewConfiguration *configuration) {
+              BOOL wanted = [NSProcessInfo.processInfo.environment[@"DRAWING"] isEqualToString:@"separate"];
+              for (_WKFeature *feature in [WKPreferences _features]) {
+                  if (![feature.key isEqualToString:@"UseGPUProcessForDOMRenderingEnabled"]) continue;
+                  BOOL before = [configuration.preferences _isEnabledForFeature:feature];
+                  [configuration.preferences _setEnabled:wanted forFeature:feature];
+                  fprintf(stderr, "drawing in a process of its own: %d, before %d\n", [configuration.preferences _isEnabledForFeature:feature], before);
+              }
+              return ((id (*)(id, SEL, CGRect, id))original)(self, command, frame, configuration);
+          }
+          __attribute__((constructor)) static void prepare(void) {
+              Method method = class_getInstanceMethod(WKWebView.class, @selector(initWithFrame:configuration:));
+              original = method_setImplementation(method, (IMP)replacement);
+          }
+
+          END_OF_FILE
+          clang -dynamiclib -fobjc-arc -framework WebKit -framework Foundation drawing.m -o drawing.dylib
+          for app in apps/*/Prompter.app; do codesign --force --sign - "$app"; done
+          echo "== Machine"; sw_vers -productVersion; sysctl -n machdep.cpu.brand_string hw.physicalcpu
+          cat >record3.sh <<'END_OF_FILE'
+          # record3.sh <Prompter.app> <name> <separate or inside>: records everything that runs on the machine while the app starts, and WebKit's own log.
           set -uo pipefail
           APP="$1"; name="$2"; separate="${3:-}"; home="$(mktemp -d)"; output="$home/output.txt"; pid=""; log_pid=""
           trap 'for p in "$pid" "$log_pid"; do [[ -n "$p" ]] && sudo -n kill "$p" 2>/dev/null; done; rm -rf "$home"' EXIT
           now() { perl -MTime::HiRes=time -e 'printf "%.3f", time'; }
           pack() { echo "== packed $1 ($(wc -c <"$2" | tr -d ' ') bytes)"; gzip -9c "$2" | base64 | tr -d '\n' | fold -w 4000; echo; echo "== end of $1"; }
           start_app() {
-            local arguments=(-NothingSpecial YES); [[ -n "$separate" ]] && arguments=(-WebKitDebugUseGPUProcessForDOMRenderingEnabled "$separate")
             : >"$output"; LAUNCHED="$(now)"; export LAUNCHED
-            HOME="$home" "$APP/Contents/MacOS/prompter" "${arguments[@]}" > >(perl -MTime::HiRes=time -ne 'BEGIN { $| = 1 } printf "%6d ms  %s", (time - $ENV{LAUNCHED}) * 1000, $_' >"$output") 2>&1 & pid=$!
+            HOME="$home" DRAWING="$separate" DYLD_INSERT_LIBRARIES="$PWD/drawing.dylib" "$APP/Contents/MacOS/prompter" > >(perl -MTime::HiRes=time -ne 'BEGIN { $| = 1 } printf "%6d ms  %s", (time - $ENV{LAUNCHED}) * 1000, $_' >"$output") 2>&1 & pid=$!
           }
           wait_for() { local end=$((SECONDS + 60)); until grep -qF "$1" "$output"; do ((SECONDS < end)) || { echo "!! '$1' did not come"; return 1; }; sleep 0.2; done; }
           for _ in 1 2; do start_app; wait_for "event=provider_pane_created"; sleep 3; kill "$pid"; wait "$pid" 2>/dev/null; pid=""; sleep 2; done # a warm start, as every day
+          until top -l 2 -s 3 -n 0 | awk '/^CPU usage/ { idle = $7 } END { exit !(idle + 0 > 85) }'; do sleep 5; ((SECONDS < 400)) || break; done; echo "quiet after $SECONDS s"
           sudo -n log stream --level debug --style compact --predicate 'subsystem == "com.apple.WebKit"' >"$home/system.txt" 2>&1 & log_pid=$!
           sudo -n spindump -notarget 7 10 -timeline -o "$home/spindump.txt" >"$home/spindump.log" 2>&1 & recorder=$!
           sleep 2; start_app; echo "started at $LAUNCHED"; wait_for "event=provider_pane_created"; wait "$recorder"
@@ -116,5 +178,4 @@ jobs:
           pack "$name-events" "$home/events.txt"
 
           END_OF_FILE
-          echo "== Machine"; sw_vers -productVersion; sysctl -n machdep.cpu.brand_string hw.physicalcpu
-          bash record.sh "apps/${{ matrix.app }}/Prompter.app" "${{ matrix.os }}-${{ matrix.app }}" "${{ matrix.separate }}"
+          for version in 2-now 1-before; do bash record3.sh "apps/$version/Prompter.app" "$version" separate 2>/dev/null; done
