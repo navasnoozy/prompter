@@ -28,26 +28,19 @@ jobs:
           github-token: ${{ github.token }}
       - run: |
           mkdir apps && tar -xzf app.tgz -C apps
-          cat >ask.sh <<'END_OF_FILE'
-          # ask.sh <app>: which requests fail without the Accessibility permission.
+          cat >try2.sh <<'END_OF_FILE'
+          # try2.sh <app>: the measuring script with and without the Accessibility permission.
           set -uo pipefail
-          APP="$1"; home="$(mktemp -d)"; output="$home/out.txt"
-          HOME="$home" "$APP/Contents/MacOS/prompter" >"$output" 2>&1 & pid=$!
-          until grep -q provider_pane_created "$output"; do sleep .2; done
-          ask() { local answer; answer="$(osascript -e "tell application \"System Events\" to $1" 2>&1)"; echo "  $? | $1 | ${answer:0:150}"; }
-          requests() {
-            ask 'get name of first process'; ask 'get windows of first process'
-            ask "get windows of (first process whose unix id is $pid)"
-            ask "count windows of (first process whose unix id is $pid)"
-            ask "get name of window 1 of (first process whose unix id is $pid)"
-            ask "get subrole of buttons of window 1 of (first process whose unix id is $pid)"
-            ask 'get UI elements enabled'
-          }
-          echo "== with the permission"; requests; grep -o "event=shortcut_registration.*" "$output"
-          sudo -n tccutil reset Accessibility; kill "$pid"; wait "$pid" 2>/dev/null
-          HOME="$home" "$APP/Contents/MacOS/prompter" >"$output" 2>&1 & pid=$!
-          until grep -q provider_pane_created "$output"; do sleep .2; done
-          echo "== without the permission"; requests; grep -o "event=shortcut_registration.*" "$output"
-          kill "$pid"; exit 0
+          sed 's/^STARTS=5/STARTS=2/' scripts/measure-app.sh >measure.sh
+          echo hello >"$TMPDIR/note.txt"; open -a TextEdit "$TMPDIR/note.txt"; sleep 5
+          echo "== with the permission"
+          (sleep 25; open -a TextEdit) &
+          time bash measure.sh "$1"; echo "ended with $?"
+          echo "in front: $(osascript -e 'tell application "System Events" to get name of first process whose frontmost is true'), windows of TextEdit: $(osascript -e 'tell application "System Events" to count windows of process "TextEdit"')"
+          echo "== without the permission"
+          sudo -n tccutil reset Accessibility
+          time bash measure.sh "$1"; echo "ended with $?"
+          pgrep -x prompter && echo "!! still running"
+          exit 0
           END_OF_FILE
-          bash ask.sh apps/2-now/Prompter.app
+          bash try2.sh apps/2-now/Prompter.app
