@@ -12,7 +12,10 @@ on:
 
 jobs:
   probe:
-    runs-on: macos-latest
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [macos-15, macos-latest]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -25,33 +28,26 @@ jobs:
           github-token: ${{ github.token }}
       - run: |
           mkdir apps && tar -xzf app.tgz -C apps
-          cat >other.swift <<'END_OF_FILE'
-          // other.swift: another program that shows a web page.
-          import AppKit
-          import WebKit
-          let app = NSApplication.shared
-          app.setActivationPolicy(.accessory)
-          let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 200, height: 100), configuration: WKWebViewConfiguration())
-          let window = NSWindow(contentRect: view.frame, styleMask: [.titled, .closable], backing: .buffered, defer: false)
-          window.contentView = view; window.orderFrontRegardless(); view.loadHTMLString("<p>other</p>", baseURL: nil)
-          app.run()
-
-          END_OF_FILE
-          cat >try.sh <<'END_OF_FILE'
-          # try.sh <app>: the measuring script beside other programs that show web pages, with another app in front, and without the permission.
+          cat >ask.sh <<'END_OF_FILE'
+          # ask.sh <app>: which requests fail without the Accessibility permission.
           set -uo pipefail
-          swiftc -O other.swift -o other || exit 1
-          sed 's/^STARTS=5/STARTS=2/' scripts/measure-app.sh >measure.sh
-          echo hello >"$TMPDIR/note.txt"; open -a TextEdit "$TMPDIR/note.txt"; sleep 5
-          (for _ in 1 2 3 4 5; do ./other & sleep 12; open -a TextEdit; done; wait) & others=$!
-          bash measure.sh "$1"; echo "ended with $?"
-          echo "in front: $(osascript -e 'tell application "System Events" to get name of first process whose frontmost is true'), windows of TextEdit: $(osascript -e 'tell application "System Events" to count windows of process "TextEdit"'), other programs: $(pgrep -x other | wc -l), WebKit processes: $(pgrep -f 'com\.apple\.WebKit\.' | wc -l)"
-          kill "$others"; pkill -x other
-          echo "== without the permission"
-          sudo -n tccutil reset Accessibility
-          time bash measure.sh "$1"; echo "ended with $?"
-          pgrep -x prompter && echo "!! still running"
-          exit 0
-
+          APP="$1"; home="$(mktemp -d)"; output="$home/out.txt"
+          HOME="$home" "$APP/Contents/MacOS/prompter" >"$output" 2>&1 & pid=$!
+          until grep -q provider_pane_created "$output"; do sleep .2; done
+          ask() { local answer; answer="$(osascript -e "tell application \"System Events\" to $1" 2>&1)"; echo "  $? | $1 | ${answer:0:150}"; }
+          requests() {
+            ask 'get name of first process'; ask 'get windows of first process'
+            ask "get windows of (first process whose unix id is $pid)"
+            ask "count windows of (first process whose unix id is $pid)"
+            ask "get name of window 1 of (first process whose unix id is $pid)"
+            ask "get subrole of buttons of window 1 of (first process whose unix id is $pid)"
+            ask 'get UI elements enabled'
+          }
+          echo "== with the permission"; requests; grep -o "event=shortcut_registration.*" "$output"
+          sudo -n tccutil reset Accessibility; kill "$pid"; wait "$pid" 2>/dev/null
+          HOME="$home" "$APP/Contents/MacOS/prompter" >"$output" 2>&1 & pid=$!
+          until grep -q provider_pane_created "$output"; do sleep .2; done
+          echo "== without the permission"; requests; grep -o "event=shortcut_registration.*" "$output"
+          kill "$pid"; exit 0
           END_OF_FILE
-          bash try.sh apps/2-now/Prompter.app
+          bash ask.sh apps/2-now/Prompter.app
