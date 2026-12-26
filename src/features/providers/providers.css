@@ -21,7 +21,7 @@
 }
 .provider-button > * + * { margin-left: 8px; }
 .provider-button.selected { color: var(--selected-text); border-color: var(--selected-border); background: var(--selected-surface); }
-.provider-logo { width: 21px; height: 21px; display: grid; place-items: center; border-radius: 7px; color: #fff; font-size: 12px; font-weight: 700; }
+.provider-logo { width: 21px; height: 21px; display: grid; place-items: center; border-radius: 7px; color: #fff; }
 .provider-logo.chatgpt { background: #292a2d; }
 .provider-logo.gemini { background: linear-gradient(135deg, #5286f4, #9c63db 64%, #ed7799); }
 

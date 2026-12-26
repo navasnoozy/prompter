@@ -96,8 +96,8 @@ html, body { height: 100%; margin: 0; overflow: hidden; }
   font-size: 14px;
   font-weight: 650;
 }
-.boot-screen > * + * { margin-left: 10px; }
-.boot-mark { color: var(--accent-text); font-size: 22px; }
+.boot-screen > * + * { margin-left: 6px; }
+.boot-screen .icon { color: var(--accent-text); }
 
 button, input, textarea { font: inherit; }
 button { color: inherit; }

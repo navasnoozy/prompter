@@ -1,3 +1,4 @@
+import type { IconName } from "../../shared/Icon";
 import { NonBlankString, z } from "../../shared/zod";
 
 export const ProviderSchema = z.enum(["chatgpt", "gemini"]);
@@ -8,7 +9,7 @@ export const PROVIDER_ORDER = ProviderSchema.options;
 
 type ProviderInfo = {
   label: string;
-  logo: string;
+  logo: IconName;
   /**
    * The native side decides where a prompt may go and checks every address
    * again. Settings needs these two to explain a rejected address while the
@@ -21,13 +22,13 @@ type ProviderInfo = {
 export const PROVIDERS: Record<Provider, ProviderInfo> = {
   chatgpt: {
     label: "ChatGPT",
-    logo: "◎",
+    logo: "rings",
     host: "chatgpt.com",
     newChatUrl: "https://chatgpt.com/",
   },
   gemini: {
     label: "Gemini",
-    logo: "✦",
+    logo: "star",
     host: "gemini.google.com",
     newChatUrl: "https://gemini.google.com/app/new",
   },

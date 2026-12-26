@@ -49,7 +49,7 @@ export function PromptDock() {
             type="button"
           >
             <span className={`provider-logo ${option}`}>
-              {PROVIDERS[option].logo}
+              <Icon name={PROVIDERS[option].logo} size={12} />
             </span>
             <span>{PROVIDERS[option].label}</span>
             {provider === option && <Icon name="check" size={14} />}
