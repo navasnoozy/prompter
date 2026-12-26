@@ -131,44 +131,27 @@ pub(crate) fn apply<R: Runtime>(
     provider: Provider,
     webview: &Webview<R>,
 ) -> Result<(), ProviderCommandError> {
-    let requested = current(app, provider)?;
-    set_bounds(webview, requested)?;
-    confirm(app, provider, webview, requested);
+    set_bounds(webview, current(app, provider)?)?;
+    confirm(app, provider, webview);
     Ok(())
 }
 
 /// Re-derives and re-applies every live pane against the surface as it is now.
 ///
 /// Called after the window's geometry changes, where the frontend's own
-/// measurements are either late or unavailable. A pane that waits out of sight
-/// stays there, instead of moving over an interface that is not ready.
+/// measurements are either late or unavailable.
 pub(crate) fn refresh<R: Runtime>(app: &AppHandle<R>) {
-    let surface = match host_surface(app) {
-        Ok(surface) => surface,
+    for provider in Provider::ALL {
+        let Some(webview) = app.get_webview(provider.config().webview_label) else {
+            continue;
+        };
         // Mid-transition the window has no measurable surface. The event that
         // ends the transition brings another refresh.
-        Err(error) => {
+        if let Err(error) = apply(app, provider, &webview) {
             debug!(
                 target: "prompter::provider",
                 "event=pane_refresh_skipped reason={}", error.message
             );
-            return;
-        }
-    };
-
-    let placement = app.state::<ProviderPlacement>();
-    for provider in Provider::ALL {
-        let (Some(insets), Some(webview)) = (
-            placement.recall(provider),
-            app.get_webview(provider.config().webview_label),
-        ) else {
-            continue;
-        };
-        let Ok(rect) = insets.resolve(surface) else {
-            continue;
-        };
-        if set_bounds(&webview, rect).is_ok() {
-            confirm(app, provider, &webview, rect);
         }
     }
 }
@@ -208,52 +191,44 @@ pub(crate) fn schedule_refresh<R: Runtime>(app: &AppHandle<R>) {
     });
 }
 
-fn confirm<R: Runtime>(
-    app: &AppHandle<R>,
-    provider: Provider,
-    webview: &Webview<R>,
-    requested: Rect,
-) {
+/// Compares where the platform put the pane with where it belongs by now, and
+/// moves it once more if the two differ.
+fn confirm<R: Runtime>(app: &AppHandle<R>, provider: Provider, webview: &Webview<R>) {
     let Some(scale) = geometry::scale_factor(webview) else {
         return;
     };
-    let Ok(actual) = webview.bounds() else {
+    let (Ok(actual), Ok(wanted)) = (webview.bounds(), current(app, provider)) else {
         return;
     };
-    if geometry::placement_matches(requested, actual, scale) {
+    if geometry::placement_matches(wanted, actual, scale) {
         return;
     }
 
-    let Ok(corrected) = current(app, provider) else {
-        return;
-    };
-
-    // Reported at info: the platform declining an explicit placement is never
-    // routine, the tolerance above already absorbs pixel snapping, and this is
-    // the line that tells a shipped build whether panes are being placed
+    // Reported at info: a pane that is somewhere else right after it was placed
+    // is never routine, the tolerance above already absorbs pixel snapping, and
+    // this is the line that tells a shipped build whether panes are being placed
     // straight away or landing somewhere else first.
     info!(
         target: "prompter::provider",
-        "event=pane_placement_corrected provider={} requested={} actual={} corrected={}",
+        "event=pane_placement_corrected provider={} actual={} wanted={}",
         provider.config().webview_label,
-        geometry::describe(requested, scale),
         geometry::describe(actual, scale),
-        geometry::describe(corrected, scale)
+        geometry::describe(wanted, scale)
     );
 
-    if set_bounds(webview, corrected).is_err() {
+    if set_bounds(webview, wanted).is_err() {
         return;
     }
     let Ok(settled) = webview.bounds() else {
         return;
     };
-    if !geometry::placement_matches(corrected, settled, scale) {
+    if !geometry::placement_matches(wanted, settled, scale) {
         warn!(
             target: "prompter::provider",
-            "event=pane_placement_unconfirmed provider={} requested={} actual={}",
+            "event=pane_placement_unconfirmed provider={} actual={} wanted={}",
             provider.config().webview_label,
-            geometry::describe(corrected, scale),
-            geometry::describe(settled, scale)
+            geometry::describe(settled, scale),
+            geometry::describe(wanted, scale)
         );
     }
 }
