@@ -51,9 +51,9 @@ enum Content {
     Valid(Document),
 }
 
-/// Reads the settings. A missing or damaged file is replaced by the best that
-/// is left: what the running app knows, then the backup, then an empty
-/// document. Damaged files are moved aside.
+/// Reads the settings. In place of a missing or damaged file, it returns the
+/// best that is left: what the running app knows, then the backup, then an
+/// empty document.
 pub(super) fn read(
     path: &Path,
     known: Option<&Document>,
@@ -63,14 +63,9 @@ pub(super) fn read(
         content => content,
     };
     if let Some(document) = known {
-        // Nothing is lost, so there is nothing to tell the user.
-        if primary == Content::Damaged {
-            move_aside(path)?;
-            log::warn!(
-                target: "prompter::settings",
-                "event=settings_recovered restored_from=Memory damaged_files=1"
-            );
-        }
+        // Nothing is lost, so there is nothing to tell the user. A damaged file
+        // stays until the next save replaces it. If the app crashes first, the
+        // next start still finds the damage and reports it.
         return Ok((document.clone(), None));
     }
 
@@ -158,7 +153,8 @@ fn move_aside(path: &Path) -> Result<String, SettingsCommandError> {
 }
 
 /// Replaces the settings in one step, after copying the current ones to the
-/// backup. A crash or a power cut leaves either the old or the new document.
+/// backup, or moving them aside if they are damaged. A crash or a power cut
+/// leaves either the old or the new document.
 pub(super) fn write(path: &Path, document: &Document) -> Result<(), SettingsCommandError> {
     let bytes = serde_json::to_vec(document).map_err(|error| {
         log::warn!(
@@ -207,15 +203,25 @@ pub(super) fn write(path: &Path, document: &Document) -> Result<(), SettingsComm
             .map_err(|error| io_failure("settings_file_sync_failed", error))?;
         drop(file);
 
-        // Only a document that can be read may replace the last good backup.
-        if let Content::Valid(_) = read_content(path)? {
-            fs::copy(path, &backup_temporary_path)
-                .map_err(|error| io_failure("settings_backup_copy_failed", error))?;
-            File::open(&backup_temporary_path)
-                .and_then(|backup_file| backup_file.sync_all())
-                .map_err(|error| io_failure("settings_backup_sync_failed", error))?;
-            fs::rename(&backup_temporary_path, backup_path(path))
-                .map_err(|error| io_failure("settings_backup_replace_failed", error))?;
+        match read_content(path)? {
+            Content::Missing => {}
+            Content::Valid(_) => {
+                fs::copy(path, &backup_temporary_path)
+                    .map_err(|error| io_failure("settings_backup_copy_failed", error))?;
+                File::open(&backup_temporary_path)
+                    .and_then(|backup_file| backup_file.sync_all())
+                    .map_err(|error| io_failure("settings_backup_sync_failed", error))?;
+                fs::rename(&backup_temporary_path, backup_path(path))
+                    .map_err(|error| io_failure("settings_backup_replace_failed", error))?;
+            }
+            // Damaged while the app ran. It must not replace the good backup.
+            Content::Damaged => {
+                move_aside(path)?;
+                log::warn!(
+                    target: "prompter::settings",
+                    "event=settings_recovered restored_from=Memory damaged_files=1"
+                );
+            }
         }
 
         fs::rename(&temporary_path, path)
@@ -496,7 +502,7 @@ mod tests {
     }
 
     #[test]
-    fn a_damaged_file_never_becomes_the_backup() {
+    fn a_damaged_file_never_becomes_the_backup_and_is_kept() {
         let folder = TestFolder::new();
         let path = folder.settings();
         fs::write(backup_path(&path), OLDER).unwrap();
@@ -507,6 +513,10 @@ mod tests {
         assert_eq!(
             folder.files(),
             [
+                (
+                    "settings.damaged-1.json".into(),
+                    "damaged after it was read".into()
+                ),
                 ("settings.json".into(), GOOD.into()),
                 ("settings.json.bak".into(), OLDER.into())
             ]

@@ -534,6 +534,32 @@ mod tests {
     }
 
     #[test]
+    fn a_crash_before_the_next_save_does_not_hide_the_damage() {
+        let folder = TestFolder::new();
+        let path = folder.settings();
+        let (mut state, session_id) = open_page(&folder);
+        for (presets, revision) in [("older", 1), ("newest", 2)] {
+            let update = entries(json!({"presets": presets}));
+            state.save(&path, update, session_id, revision).unwrap();
+        }
+
+        fs::write(&path, "damaged").unwrap();
+        let reloaded = state.load(&path).unwrap();
+        let after_the_crash = SettingsState::default().load(&path).unwrap();
+
+        assert_eq!(reloaded.entries, entries(json!({"presets": "newest"})));
+        assert_eq!(reloaded.recovery, None);
+        assert_eq!(
+            after_the_crash.entries,
+            entries(json!({"presets": "older"}))
+        );
+        assert_eq!(
+            json!(after_the_crash.recovery),
+            json!({"keptAs": ["settings.damaged-1.json"], "restoredFrom": "backup"})
+        );
+    }
+
+    #[test]
     fn quitting_waits_for_every_save_that_asked_first() {
         let coordinator = SettingsCoordinator::default();
         let running = coordinator.lock();
