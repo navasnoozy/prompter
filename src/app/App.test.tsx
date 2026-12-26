@@ -145,6 +145,23 @@ describe("App", () => {
     expect(statusBar()).toContain("Prompt ready in ChatGPT");
   });
 
+  it("follows the provider page with its browser buttons", async () => {
+    await start();
+    expect(screen.queryByRole("button", { name: "Reload page" })).not.toBeNull();
+
+    const navigation = contract.events["prompter://provider-navigation-state"];
+    await send("prompter://provider-navigation-state", {
+      ...navigation,
+      revision: navigation.revision + 1,
+      isLoading: true,
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Stop loading page" }));
+    expect(argumentsOf("control_provider_navigation")).toEqual([
+      { ...contract.commands.control_provider_navigation, action: "stop" },
+    ]);
+  });
+
   it("shows problems of the start until they are closed", async () => {
     await start(["Your settings file was damaged."]);
 

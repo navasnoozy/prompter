@@ -182,6 +182,7 @@ describe("Quick Capture store", () => {
       vi.mocked(quickCaptureGateway.acknowledgeOutcomes).mockResolvedValue();
       // As React would show the text.
       promptInput.value = "Selected text";
+      promptInput.setSelectionRange(0, 0);
       document.body.append(promptInput, otherInput);
       registerPromptInput(promptInput);
       otherInput.focus();

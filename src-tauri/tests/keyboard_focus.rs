@@ -109,7 +109,14 @@ fn the_page_gets_the_keyboard(
     keyboard_focus::hide_provider_pane(other_pane)?;
     expect_keyboard(app, "pane", "the other pane was hidden")?;
     keyboard_focus::hide_provider_pane(pane)?;
-    expect_keyboard(app, MAIN_WINDOW_LABEL, "the pane was hidden")
+    expect_keyboard(app, MAIN_WINDOW_LABEL, "the pane was hidden")?;
+
+    for pane in [pane, other_pane] {
+        if !is_hidden(pane)? {
+            return Err(format!("{} still covers Prompter's page", pane.label()).into());
+        }
+    }
+    Ok(())
 }
 
 /// Gives the pane the keyboard. The window may still be opening, which can take
@@ -133,6 +140,14 @@ fn expect_keyboard(app: &AppHandle, wanted: &str, after: &str) -> Outcome<()> {
         return Err(format!("after {after}, {owner} has the keyboard instead of {wanted}").into());
     }
     Ok(())
+}
+
+fn is_hidden(pane: &Webview) -> Outcome<bool> {
+    let (sender, answer) = mpsc::channel();
+    provider_pane::with_native_webview(pane, move |view| {
+        let _ = sender.send(view.isHidden());
+    })?;
+    Ok(answer.recv_timeout(TIME_LIMIT)?)
 }
 
 /// Tries until the page has opened and answers.

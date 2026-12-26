@@ -203,7 +203,8 @@ mod tests {
         text_result: Result<String, BackendFailure>,
         restore_result: Result<RestoreDisposition, BackendFailure>,
         selected_text_result: Result<Option<String>, BackendFailure>,
-        target_result: Result<(), BackendFailure>,
+        /// For the check before the copy and the one after it.
+        target_results: [Result<(), BackendFailure>; 2],
         validated_change_counts: RefCell<Vec<isize>>,
         calls: RefCell<VecDeque<&'static str>>,
     }
@@ -222,7 +223,7 @@ mod tests {
                 text_result: Ok(text.into()),
                 restore_result: Ok(RestoreDisposition::Restored),
                 selected_text_result: Ok(None),
-                target_result: Ok(()),
+                target_results: [Ok(()), Ok(())],
                 validated_change_counts: RefCell::new(Vec::new()),
                 calls: RefCell::new(VecDeque::new()),
             }
@@ -262,10 +263,9 @@ mod tests {
             expected_change_count: isize,
         ) -> Result<(), BackendFailure> {
             self.calls.borrow_mut().push_back("target");
-            self.validated_change_counts
-                .borrow_mut()
-                .push(expected_change_count);
-            self.target_result
+            let mut change_counts = self.validated_change_counts.borrow_mut();
+            change_counts.push(expected_change_count);
+            self.target_results[change_counts.len() - 1]
         }
 
         fn copy_current_selection(&self) -> Result<(), BackendFailure> {
@@ -356,6 +356,46 @@ mod tests {
                 "wait",
                 "target",
                 "read",
+                "restore"
+            ]
+        );
+    }
+
+    #[test]
+    fn nothing_is_copied_once_the_target_has_changed() {
+        let mut backend = FakeBackend::success("text");
+        backend.target_results[0] = Err(BackendFailure::ClipboardChanged);
+
+        assert_eq!(
+            capture_selection(&backend),
+            Err(CaptureErrorCode::ClipboardChanged)
+        );
+        assert_eq!(
+            backend.calls(),
+            vec!["permission", "release", "selected", "snapshot", "target"]
+        );
+    }
+
+    #[test]
+    fn a_copy_is_undone_unread_if_the_target_cannot_be_checked_again() {
+        let mut backend = FakeBackend::success("text");
+        backend.target_results[1] = Err(BackendFailure::AppNotResponding);
+
+        assert_eq!(
+            capture_selection(&backend),
+            Err(CaptureErrorCode::AppNotResponding)
+        );
+        assert_eq!(
+            backend.calls(),
+            vec![
+                "permission",
+                "release",
+                "selected",
+                "snapshot",
+                "target",
+                "copy",
+                "wait",
+                "target",
                 "restore"
             ]
         );
