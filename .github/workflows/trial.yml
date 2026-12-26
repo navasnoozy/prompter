@@ -236,10 +236,10 @@ jobs:
            pub(crate) use provider_pane::prepare_provider_pane;
           diff --git a/src-tauri/tests/hidden_app.rs b/src-tauri/tests/hidden_app.rs
           new file mode 100644
-          index 0000000..0c912ec
+          index 0000000..9195e67
           --- /dev/null
           +++ b/src-tauri/tests/hidden_app.rs
-          @@ -0,0 +1,172 @@
+          @@ -0,0 +1,218 @@
           +//! Hides a real Tauri application and shows it again.
           +//!
           +//! WebKit blinks the text cursor of a page as long as the page's window is the
@@ -314,6 +314,7 @@ jobs:
           +                LogicalSize::new(400.0, 300.0),
           +            )?;
           +            hidden_app::rest_while_hidden(&window)?;
+          +            trace();
           +
           +            let app = app.handle().clone();
           +            thread::spawn(move || {
@@ -363,6 +364,42 @@ jobs:
           +    Ok(())
           +}
           +
+          +fn trace() {
+          +    use objc2_app_kit::*;
+          +    let started = Instant::now();
+          +    let center = objc2_foundation::NSNotificationCenter::defaultCenter();
+          +    for name in unsafe {
+          +        [
+          +            NSApplicationDidFinishLaunchingNotification,
+          +            NSApplicationWillHideNotification,
+          +            NSApplicationDidHideNotification,
+          +            NSApplicationWillUnhideNotification,
+          +            NSApplicationDidUnhideNotification,
+          +            NSApplicationDidBecomeActiveNotification,
+          +            NSApplicationDidResignActiveNotification,
+          +            NSWindowDidBecomeKeyNotification,
+          +            NSWindowDidResignKeyNotification,
+          +        ]
+          +    } {
+          +        let block = block2::RcBlock::new(
+          +            move |note: std::ptr::NonNull<objc2_foundation::NSNotification>| {
+          +                let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+          +                eprintln!(
+          +                    "TRACE {:>6} {} key={} active={} hidden={}",
+          +                    started.elapsed().as_millis(),
+          +                    unsafe { note.as_ref() }.name(),
+          +                    app.keyWindow().is_some(),
+          +                    app.isActive(),
+          +                    app.isHidden()
+          +                );
+          +            },
+          +        );
+          +        unsafe {
+          +            center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block)
+          +        };
+          +    }
+          +}
+          +
           +/// Hides the application. WebKit looks for the key window as soon as the main
           +/// thread is free again, so there must be none by then.
           +fn hide(app: &AppHandle) -> Outcome<()> {
@@ -372,6 +409,12 @@ jobs:
           +        let hidden = handle.hide();
           +        let main_thread = MainThreadMarker::new().expect("Tauri runs this on the main thread");
           +        let app = NSApplication::sharedApplication(main_thread);
+          +        eprintln!(
+          +            "TRACE after hide: hidden={} key={} active={}",
+          +            app.isHidden(),
+          +            app.keyWindow().is_some(),
+          +            app.isActive()
+          +        );
           +        let _ = sender.send(hidden.map(|()| (app.isHidden(), app.keyWindow().is_some())));
           +    })?;
           +    match answer.recv_timeout(TIME_LIMIT)?? {
@@ -393,7 +436,10 @@ jobs:
           +    while Instant::now() < deadline {
           +        before_each_try()?;
           +        thread::sleep(POLL_INTERVAL);
-          +        current = state(page)?;
+          +        let previous = std::mem::replace(&mut current, state(page)?);
+          +        if previous != current {
+          +            eprintln!("TRACE after {after}: {current}");
+          +        }
           +        if current == wanted {
           +            thread::sleep(SETTLE_TIME);
           +            current = state(page)?;
@@ -418,7 +464,7 @@ jobs:
           try() { # <name> <rounds>
             for ((i = 1; i <= $2; i++)); do
               start=$SECONDS; cargo test --locked --manifest-path src-tauri/Cargo.toml --test hidden_app >out.txt 2>&1; echo "TEST $1 $i: exit code $? after $((SECONDS - start)) s: $(grep -vE "^ *(Compiling|Finished|Running|Blocking)|^warning|^$|^error: test failed|^Caused by|process didn't exit" out.txt | grep -E "hidden app:|Error:|error|panicked" | head -3 | tr '\n' ' ' | cut -c1-300)"
-              [[ $1 == fixed ]] && ! grep -q "hidden app: " out.txt && grep -v Compiling out.txt | tail -20 | cut -c1-300
+              [[ $1 == fixed ]] && { ((i == 1)) || ! grep -q "hidden app: " out.txt; } && grep -vE "Compiling|NSSpellServer" out.txt | tail -45 | cut -c1-200
             done
           }
           sw_vers -productVersion; sysctl -n machdep.cpu.brand_string
