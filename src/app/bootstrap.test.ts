@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import contract from "../../contracts/ipc.json";
 import { useInstructionStore } from "../features/instructions/store";
+import { useLifecycleStore } from "../features/lifecycle/store";
 import { useProviderStore } from "../features/providers/store";
 import { useSettingsStore } from "../features/settings/store";
 import { bootstrapStores } from "./bootstrap";
@@ -27,6 +29,9 @@ vi.mock("@tauri-apps/api/core", () => ({
               entries: native.entries,
               recovery: native.recovery,
             });
+      }
+      if (command === "get_app_lifecycle_status") {
+        return Promise.resolve(contract.replies.appLifecycleStatus);
       }
       return Promise.reject(new Error(`Unexpected command: ${command}`));
     },
@@ -78,6 +83,9 @@ describe("bootstrap", () => {
     expect(provider).toBe("chatgpt");
     expect(theme).toBe("system");
     expect(problems).toEqual([]);
+    expect(useLifecycleStore.getState().status).toEqual(
+      contract.replies.appLifecycleStatus,
+    );
   });
 
   it("loads durable settings when present", async () => {
