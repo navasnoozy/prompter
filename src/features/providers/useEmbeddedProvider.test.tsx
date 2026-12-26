@@ -260,6 +260,19 @@ describe("useEmbeddedProvider", () => {
     view.unmount();
   });
 
+  it("says when the pane could not be hidden", async () => {
+    const view = render(<Harness />);
+    await waitFor(() => expect(paneIsOpen()).toBe(true));
+    vi.mocked(providerGateway.setVisibility).mockRejectedValueOnce(
+      new Error("Could not hide the browser."),
+    );
+
+    act(() => openDialog({ kind: "settings" }));
+
+    await waitFor(() => expect(message()).toBe("Could not hide the browser."));
+    view.unmount();
+  });
+
   it("ends a placement when a dialog hides the pane", async () => {
     const view = render(<Harness />);
     await waitFor(() => expect(paneIsOpen()).toBe(true));

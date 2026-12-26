@@ -54,8 +54,8 @@ contract test finds it. Removing a command means undoing the same steps.
   `quick_capture/mod.rs`.
 - An `async` command runs in a task of its own, so a later call can overtake it. Where the last word
   counts, as for the insets of a pane, leave `async` out: calls arrive in the order the page made them
-  (tried on macOS 15.8 and 26.7). A command that has to wait must be `async`. Then the
-  caller makes sure of the last word, as `useEmbeddedProvider.ts` does for the visibility of a pane.
+  (tried on macOS 15.8 and 26.7). A command that has to wait must be `async`. Then the caller makes
+  sure of the last word, as `useEmbeddedProvider.ts` does for the visibility of a pane.
 - Away from the main thread, Tauri calls come in two kinds **(version)**:
   - Readers such as `url()`, `bounds()` and `scale_factor()`, and also `add_child()`, block until
     the main thread answers. Never make one while holding a `std` lock that main-thread code also
