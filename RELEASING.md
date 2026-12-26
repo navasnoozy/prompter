@@ -33,6 +33,7 @@ Configure Tauri with `APPLE_SIGNING_IDENTITY` and either App Store Connect crede
 The app contains no function names, which keeps it small. The build writes them beside it, once for each processor type, and they fit this build only. Keep both with every release, because nobody can read a crash report without them:
 
 ```bash
+rm -rf src-tauri/target/universal-apple-darwin/release/bundle/crash-names
 mkdir src-tauri/target/universal-apple-darwin/release/bundle/crash-names
 cp -RL src-tauri/target/aarch64-apple-darwin/release/prompter.dSYM src-tauri/target/universal-apple-darwin/release/bundle/crash-names/arm64.dSYM
 cp -RL src-tauri/target/x86_64-apple-darwin/release/prompter.dSYM src-tauri/target/universal-apple-darwin/release/bundle/crash-names/x86_64.dSYM
