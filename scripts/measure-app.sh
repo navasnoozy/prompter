@@ -3,12 +3,12 @@
 # Reports what the built app needs: disk space, the time to start, and the
 # memory and processor time of its processes with the window open and closed.
 #
-# Only the size can fail, because it is the same on every Mac. Compare times
+# Only the size has a limit, because it is the same on every Mac. Compare times
 # and memory only with numbers from the same machine.
 #
-# Quit Prompter before you run it, and leave the keyboard alone, because it
-# presses Command-W to close the window. The app gets its own home folder, so it
-# does not touch your settings.
+# Quit Prompter before you run it. The app gets its own home folder, so it does
+# not touch your settings. The program that runs the script needs the
+# Accessibility permission to close the window. GitHub's machines have it.
 set -euo pipefail
 
 APP="${1:?Usage: measure-app.sh <path to Prompter.app>}"
@@ -32,16 +32,13 @@ stop_app() {
 # WebKit can still be writing to the home folder, which is no reason to fail.
 trap 'stop_app; rm -rf "$home" || true' EXIT
 
-# WebKit runs each page, the network and the drawing in processes that belong to
-# the system, so Prompter's are the ones that were not there before.
-web_processes() {
-  pgrep -f 'com\.apple\.WebKit\.(WebContent|GPU|Networking)' | sort || true
+tell_system_events() {
+  osascript -e "tell application \"System Events\" to $1" >/dev/null
 }
 
 # Puts before each line that the app logs how many milliseconds have passed.
 start_app() {
   : >"$output"
-  others="$(web_processes)"
   started="$(perl -MTime::HiRes=time -e 'print time')"
   HOME="$home" "$APP/Contents/MacOS/prompter" > >(
     perl -MTime::HiRes=time -pe \
@@ -70,10 +67,20 @@ median() {
   sort -n | awk 'NF { values[++count] = $1 } END { print values[int((count + 1) / 2)] }'
 }
 
+# WebKit runs each page and the network in processes of their own. macOS starts
+# them for the app and lists them with it, those that do not run with a 0.
+helpers() {
+  launchctl print "pid/$pid" | awk '
+    $1 == "services" { listed = 1; next }
+    $1 == "}" { listed = 0 }
+    listed && $1 > 0 { print $1 }
+  '
+}
+
 # Memory as Activity Monitor shows it, and the share of one processor core.
 processes() {
   local flags=(-pid "$pid") id memory processor
-  for id in $(comm -13 <(echo "$others") <(web_processes)); do
+  for id in $(helpers); do
     flags+=(-pid "$id")
   done
   echo "| $1 | Memory | Processor |"
@@ -84,6 +91,12 @@ processes() {
     while read -r id memory processor; do
       echo "| $(basename "$(ps -o comm= -p "$id")") | $memory | $processor % |"
     done
+}
+
+# Asks for something that needs the permission, before the measuring takes time.
+tell_system_events 'get windows of first process' || {
+  echo "Allow this program to control the computer: System Settings, Privacy & Security, Accessibility." >&2
+  exit 1
 }
 
 settings=""
@@ -100,7 +113,8 @@ done
 
 sleep "$SECONDS_TO_SETTLE"
 open="$(processes "Window open")"
-osascript -e 'tell application "System Events" to keystroke "w" using command down'
+# The button, because a key press would reach whatever app is in front.
+tell_system_events "click (first button of window 1 of (first process whose unix id is $pid) whose subrole is \"AXCloseButton\")"
 wait_for "event=red_close action=hide outcome=success"
 sleep "$SECONDS_TO_SETTLE"
 closed="$(processes "Window closed")"
