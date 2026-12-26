@@ -1,4 +1,4 @@
-# Temporary: compares what the app needs while nobody touches it, before and now. Removed again afterwards.
+# Temporary: opens the window after a quiet start as on a small screen, before and now. Removed again afterwards.
 name: Trial
 
 permissions:
@@ -11,21 +11,18 @@ on:
     paths: [.github/workflows/trial.yml]
 
 jobs:
-  rest:
-    name: rest ${{ matrix.os }}
+  small:
+    name: small ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: macos-15-intel, apps: moments-intel }
-          - { os: macos-26-intel, apps: moments-intel }
-          - { os: macos-latest, apps: moments-arm }
+        os: [macos-15-intel, macos-26-intel]
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: ${{ matrix.apps }}
+          name: moments-intel
           run-id: 51948473431
           github-token: ${{ github.token }}
       - run: |
@@ -159,53 +156,48 @@ jobs:
               }
               return view;
           }
+          // AppKit asks this when a window comes onto the screen. Answers as on a screen of 1024x768 with the menu bar and the Dock.
+          static NSRect fitIntoSmallScreen(id self, SEL command, NSRect frame, NSScreen *screen) {
+              NSRect room = NSMakeRect(0, 70, 1024, 673), fitted = frame;
+              fitted.size.width = MIN(frame.size.width, room.size.width); fitted.size.height = MIN(frame.size.height, room.size.height);
+              fitted.origin.x = MAX(NSMinX(room), MIN(frame.origin.x, NSMaxX(room) - fitted.size.width)); fitted.origin.y = MAX(NSMinY(room), MIN(frame.origin.y, NSMaxY(room) - fitted.size.height));
+              say([NSString stringWithFormat:@"window_fitted %@ to %@", NSStringFromRect(frame), NSStringFromRect(fitted)], now()); return fitted;
+          }
           __attribute__((constructor)) static void prepare(void) {
               launched = atof(getenv("LAUNCHED") ?: "0") * 1000;
               if (getenv("TRIAL_COMMANDS")) listenTo(getenv("TRIAL_COMMANDS"));
+              if (getenv("TRIAL_SMALL")) method_setImplementation(class_getInstanceMethod(NSWindow.class, @selector(constrainFrameRect:toScreen:)), (IMP)fitIntoSmallScreen);
               Method method = class_getInstanceMethod(WKWebView.class, @selector(initWithFrame:configuration:));
               original = method_setImplementation(method, (IMP)replacement);
           }
           END_OF_FILE
-          cat >rest20.sh <<'END_OF_FILE'
+          cat >quiet21.sh <<'END_OF_FILE'
           #!/usr/bin/env bash
-          # rest20.sh <rounds> <version ...>: what the processor does for Prompter while nobody touches it: with the text cursor in the provider's page,
-          # without a cursor, and with the window closed. The versions take turns. "wakes" is how often per second each process woke an idle processor.
+          # quiet21.sh <rounds> <version ...>: starts each version quietly, as at login, opens the window later, and tells whether the provider's page then comes and what the interface says. The window finds a small screen.
           set -uo pipefail
-          rounds="$1"; shift; work="$(mktemp -d)"; output="$work/output.txt"; pid=""; sent=0; said=""
+          rounds="$1"; shift; work="$(mktemp -d)"; output="$work/output.txt"; pid=""
           trap '[[ -n "$pid" ]] && kill "$pid" 2>/dev/null; rm -rf "$work"' EXIT
-          mkfifo "$work/commands"
-          helpers() { launchctl print "pid/$pid" | awk '$1 == "services" { l = 1; next } $1 == "}" { l = 0 } l && $1 > 0 { print $1 }'; }
-          name_of() { basename "$(ps -o comm= -p "$1")" | sed -e 's/com.apple.WebKit.//' -e 's/com.apple.SafariPlatformSupport.//'; }
-          used() { local p; for p in "$pid" $(helpers); do echo "$p $(name_of "$p") $(ps -o cputime= -p "$p" | awk '{ split($1, t, ":"); print (t[1] * 60 + t[2]) * 1000 }')"; done; }
-          tell() { local end=$((SECONDS + 20)) line; sent=$((sent + 1)); echo "$1" >"$work/commands"; until line="$(grep -m 1 "^[0-9]* answer $sent " "$output")"; do ((SECONDS < end)) || { said="no answer"; echo "!! no answer to order $sent: ${1:0:60}"; return 1; }; sleep 0.1; done; said="$(cut -d' ' -f4- <<<"$line" | cut -c1-400)"; }
-          wait_for() { local end=$((SECONDS + $2)); until grep -qF "$1" "$output"; do ((SECONDS < end)) || { echo "!! '$1' did not come"; return 1; }; sleep 0.2; done; }
-          free() { top -l 2 -s 1 -n 0 | awk '/^CPU usage/ { v = $7 } END { print int(v) }'; }
-          quiet() { local end=$((SECONDS + $1)) f; while f="$(free)"; ((f < 85)); do ((SECONDS < end)) || break; sleep 2; done; echo "$f"; }
-          rest() { # <round> <version> <situation> <seconds>
-            local flags=() p; for p in "$pid" $(helpers); do flags+=(-pid "$p"); done
-            used >"$work/a.txt"; top -c d -l 2 -s "$4" "${flags[@]}" -stats pid,idlew >"$work/top.txt" 2>&1; used >"$work/b.txt"
-            if (($1 == 1)) && [[ "$3" == cursor ]]; then tail -12 "$work/top.txt" | sed "s/^/TOP $2 /"; fi
-            echo "REST $1 $2 $3$(awk -v s="$4" 'FILENAME ~ /a.txt/ { a[$1] = $3; next } FILENAME ~ /top.txt/ { if (/^PID/) t++; else if (t == 2 && $1 + 0 > 0) w[$1 + 0] = $2 + 0; next } ($1 in a) { printf " %s:%s=%.2f,%.1f", $2, $1, ($3 - a[$1]) / s / 10, w[$1] / s }' "$work/a.txt" "$work/top.txt" "$work/b.txt")"
-          }
-          state="js JSON.stringify({ focus: document.hasFocus(), at: document.activeElement.localName + '#' + document.activeElement.id, hidden: document.hidden, moving: document.getAnimations().filter((a) => a.playState === 'running').length })"
-          sudo -n mdutil -a -i off >/dev/null 2>&1; echo "FREE $(quiet 300) after $SECONDS s"
-          for ((round = 0; round <= rounds; round++)); do
-            ways=("$@"); ((round % 2)) && ways=("$2" "$1")
-            for way in "${ways[@]}"; do
-              : >"$output"; sent=0; home="$work/home-$way"; mkdir -p "$home"; LAUNCHED="$(perl -MTime::HiRes=time -e 'printf "%.3f", time')"; export LAUNCHED
-              # With "env" only the app gets the library, not the program that stamps the time.
-              env HOME="$home" TRIAL_COMMANDS="$work/commands" DRAWING=separate DYLD_INSERT_LIBRARIES="$PWD/trial.dylib" "apps/$way/Prompter.app/Contents/MacOS/prompter" > >(perl -MTime::HiRes=time -ne 'BEGIN { $| = 1 } printf "%d %s", (time - $ENV{LAUNCHED}) * 1000, $_' >"$output") 2>&1 &
-              pid=$!
-              wait_for "event=provider_pane_shown" 60 || wait_for "event=provider_pane_created" 5; wait_for " page_load" 30; sleep 25
-              tell "1 $state"; ((round > 1)) || echo "STATE $round $way as it opens: $said"; ((round)) && rest "$round" "$way" cursor 30
-              tell "1 js (document.activeElement.blur(), document.activeElement.localName)"; sleep 2; tell "1 $state"; ((round > 1)) || echo "STATE $round $way without a cursor: $said"; ((round)) && rest "$round" "$way" none 20
-              tell "0 close"; sleep 4; tell "1 $state"; ((round > 1)) || echo "STATE $round $way window closed: $said"; sleep 4; ((round)) && rest "$round" "$way" closed 30
-              kill "$pid"; wait "$pid" 2>/dev/null; pid=""; sleep 2
-            done
-          done
+          stamp() { perl -MTime::HiRes=time -ne 'BEGIN { $| = 1 } printf "%d %s", (time - $ENV{LAUNCHED}) * 1000, $_'; }
+          now() { perl -MTime::HiRes=time -e 'printf "%d", (time - $ENV{LAUNCHED}) * 1000'; }
+          wait_for() { local end=$((SECONDS + $2)); until grep -qF "$1" "$output"; do ((SECONDS < end)) || return 1; sleep 0.1; done; }
+          tell() { local end=$((SECONDS + 15)) line; sent=$((sent + 1)); echo "$1" >"$work/commands"; until line="$(grep -m 1 "^[0-9]* answer $sent " "$output")"; do ((SECONDS < end)) || { said="no answer"; return 1; }; sleep 0.1; done; said="$(cut -d' ' -f1,4- <<<"$line" | cut -c1-600)"; }
+          state='js JSON.stringify({ window: innerWidth + "x" + innerHeight, hidden: document.hidden, place: [...document.querySelectorAll(".provider-webview-host")].map((e) => e.getBoundingClientRect()).map((r) => [r.left, r.top, r.width, r.height].join(" ")), says: [...document.querySelectorAll(".status-dot")].map((e) => e.parentElement.textContent) })'
+          for ((round = 1; round <= rounds; round++)); do for way in "$@"; do
+            home="$work/home-$round-$way"; mkdir -p "$home"; rm -f "$work/commands"; mkfifo "$work/commands"; : >"$output"; sent=0
+            LAUNCHED="$(perl -MTime::HiRes=time -e 'printf "%.3f", time')"; export LAUNCHED
+            # With "env" only the app gets the library, see typing19.sh.
+            env TRIAL_SMALL=1 HOME="$home" TRIAL_QUIET=1 TRIAL_COMMANDS="$work/commands" DYLD_INSERT_LIBRARIES="$PWD/trial.dylib" "apps/$way/Prompter.app/Contents/MacOS/prompter" --prompter-background > >(stamp >"$output") 2>&1 & pid=$!
+            wait_for "event=settings_loaded" 40 || echo "!! $way $round: no settings"; sleep 8
+            tell "0 $state"; echo "QUIET $way $round before: pages $(grep -c "provider_pane_created" "$output"); $said"; tell "0 screen"; echo "QUIET $way $round before: $said"
+            asked="$(now)"; open "apps/$way/Prompter.app"
+            if wait_for "event=provider_pane_created" 20; then echo "QUIET $way $round: the page's pane came after $(($(awk '/event=provider_pane_created/ { print $1; exit }' "$output") - asked)) ms"; else echo "QUIET $way $round: NO PAGE within 20 s"; fi
+            sleep 3; tell "0 $state"; echo "QUIET $way $round after: $said"; tell "0 screen"; echo "QUIET $way $round after: $said"
+            grep -E "event=(activation|provider_|pane_surface)|pane_(first|place)|window_fitted" "$output" | cut -c1-170 | sed "s/^/  asked=$asked /"
+            kill "$pid"; wait "$pid" 2>/dev/null; pid=""; sleep 2
+          done; done
           END_OF_FILE
 
           clang -dynamiclib -fobjc-arc -framework WebKit -framework AppKit -framework QuartzCore trial.m -o trial.dylib
           tar -xzf moments.tgz && for app in apps/*/Prompter.app; do codesign --force --sign - "$app"; done; ls apps
           echo "== Machine"; sw_vers -productVersion; sysctl -n machdep.cpu.brand_string hw.physicalcpu
-          bash rest20.sh 4 today early
+          bash quiet21.sh 4 today early
