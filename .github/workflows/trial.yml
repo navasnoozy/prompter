@@ -262,10 +262,10 @@ jobs:
            pub(crate) use provider_pane::prepare_provider_pane;
           diff --git a/src-tauri/tests/hidden_app.rs b/src-tauri/tests/hidden_app.rs
           new file mode 100644
-          index 0000000..995119c
+          index 0000000..08ab187
           --- /dev/null
           +++ b/src-tauri/tests/hidden_app.rs
-          @@ -0,0 +1,220 @@
+          @@ -0,0 +1,213 @@
           +//! Hides a real Tauri application and shows it again.
           +//!
           +//! WebKit blinks the text cursor of a page as long as the page's window is the
@@ -292,8 +292,9 @@ jobs:
           +use objc2::MainThreadMarker;
           +use objc2_app_kit::{
           +    NSApplication, NSApplicationDidHideNotification, NSApplicationDidUnhideNotification,
+          +    NSApplicationWillResignActiveNotification,
           +};
-          +use objc2_foundation::{NSNotification, NSNotificationCenter, NSOperationQueue};
+          +use objc2_foundation::{NSNotification, NSNotificationCenter, NSNotificationName};
           +use tauri::{
           +    test::{mock_context, noop_assets},
           +    AppHandle, LogicalPosition, LogicalSize, Webview, WebviewBuilder, WebviewUrl, Window,
@@ -345,12 +346,19 @@ jobs:
           +                LogicalSize::new(400.0, 300.0),
           +            )?;
           +            hidden_app::rest_while_hidden(&window)?;
-          +            let changes = watch_the_application();
+          +            // SAFETY: These are constants of AppKit.
+          +            let announcements = unsafe {
+          +                Announcements {
+          +                    hidden: watch(NSApplicationDidHideNotification),
+          +                    shown: watch(NSApplicationDidUnhideNotification),
+          +                    leaving: watch(NSApplicationWillResignActiveNotification),
+          +                }
+          +            };
           +
           +            let app = app.handle().clone();
           +            thread::spawn(move || {
           +                sender
-          +                    .send(the_page_rests(&app, &window, &page, &changes))
+          +                    .send(the_page_rests(&app, &window, &page, &announcements))
           +                    .expect("`main` waits for the outcome");
           +                app.exit(0);
           +            });
@@ -370,10 +378,12 @@ jobs:
           +    app: &AppHandle,
           +    window: &Window,
           +    page: &Webview,
-          +    changes: &Receiver<bool>,
+          +    announcements: &Announcements,
           +) -> Outcome<()> {
-          +    hide(app, changes)?;
-          +    show(app, changes)?;
+          +    app.hide()?;
+          +    announcements.hidden.recv_timeout(TIME_LIMIT)?;
+          +    app.show()?;
+          +    announcements.shown.recv_timeout(TIME_LIMIT)?;
           +    thread::sleep(SETTLE_TIME);
           +    if window.is_visible()? {
           +        return Err("a window that nobody has opened came with the application".into());
@@ -389,9 +399,13 @@ jobs:
           +
           +    // Twice, because the second time has to find everything as it was.
           +    for _ in 0..2 {
-          +        hide(app, changes)?;
+          +        announcements.leaving.try_iter().for_each(drop);
+          +        app.hide()?;
+          +        if announcements.leaving.recv_timeout(TIME_LIMIT)? {
+          +            return Err("the hidden application still has a key window".into());
+          +        }
           +        wait_for(page, AT_REST, "macOS hid the application", || Ok(()))?;
-          +        show(app, changes)?;
+          +        app.show()?;
           +        // macOS need not make an application active that shows itself, so this
           +        // asks for it like Prompter. Tauri does that only for a window that is
           +        // on the screen, so the window has to come back by itself.
@@ -400,55 +414,34 @@ jobs:
           +    Ok(())
           +}
           +
-          +/// Tells whether AppKit names a key window when macOS has just hidden the
-          +/// application or shown it again. WebKit asks at that time, and a little later
-          +/// AppKit names none in any case.
-          +fn watch_the_application() -> Receiver<bool> {
-          +    let (sender, changes) = mpsc::channel();
-          +    let ask = RcBlock::new(move || {
-          +        let main_thread = MainThreadMarker::new().expect("the main queue runs on the main thread");
+          +/// What AppKit announces, and whether it names a key window at that time.
+          +struct Announcements {
+          +    hidden: Receiver<bool>,
+          +    shown: Receiver<bool>,
+          +    /// The application is about to be inactive. If it was hidden, that comes
+          +    /// right after `hidden`. Until then AppKit can name a hidden window, and
+          +    /// WebKit can ask.
+          +    leaving: Receiver<bool>,
+          +}
+          +
+          +fn watch(announcement: &NSNotificationName) -> Receiver<bool> {
+          +    let (sender, receiver) = mpsc::channel();
+          +    let look = RcBlock::new(move |_: NonNull<NSNotification>| {
+          +        let main_thread = MainThreadMarker::new().expect("AppKit posts this on the main thread");
           +        let app = NSApplication::sharedApplication(main_thread);
           +        let _ = sender.send(app.keyWindow().is_some());
           +    });
-          +    // Not at once but next on the main thread, because Apple does not say in
-          +    // which order the observers are called.
-          +    let follow = RcBlock::new(move |_: NonNull<NSNotification>| {
-          +        // SAFETY: The block may run on any thread, because it holds nothing but
-          +        // the sender.
-          +        unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&ask) };
-          +    });
-          +
-          +    let center = NSNotificationCenter::defaultCenter();
-          +    // SAFETY: Both names are constants of AppKit, which posts them on the main
-          +    // thread. Without a queue, the block runs right there.
+          +    // SAFETY: The block may run on any thread, because it holds nothing but the
+          +    // sender.
           +    unsafe {
-          +        for name in [
-          +            NSApplicationDidHideNotification,
-          +            NSApplicationDidUnhideNotification,
-          +        ] {
-          +            center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &follow);
-          +        }
+          +        NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+          +            Some(announcement),
+          +            None,
+          +            None,
+          +            &look,
+          +        );
           +    }
-          +    changes
-          +}
-          +
-          +fn hide(app: &AppHandle, changes: &Receiver<bool>) -> Outcome<()> {
-          +    app.hide()?;
-          +    let has_key_window = changes
-          +        .recv_timeout(TIME_LIMIT)
-          +        .map_err(|_| "macOS did not hide the application")?;
-          +    if has_key_window {
-          +        return Err("the hidden application still has a key window".into());
-          +    }
-          +    Ok(())
-          +}
-          +
-          +fn show(app: &AppHandle, changes: &Receiver<bool>) -> Outcome<()> {
-          +    app.show()?;
-          +    changes
-          +        .recv_timeout(TIME_LIMIT)
-          +        .map_err(|_| "macOS did not show the application")?;
-          +    Ok(())
+          +    receiver
           +}
           +
           +/// Waits until the page is in a state and stays in it.
@@ -497,9 +490,399 @@ jobs:
           }
           sw_vers -productVersion; sysctl -n machdep.cpu.brand_string
           try fixed 6
-          perl -0pi -e 's/if app\.keyWindow\(\)\.as_ref\(\) == Some\(&window\)/if false/' src-tauri/src/platform/hidden_app.rs; try nothing 8; cp fixed.rs src-tauri/src/platform/hidden_app.rs
-          perl -0pi -e 's/app\.keyWindow\(\)\.as_ref\(\) == Some\(&window\)/window.isKeyWindow()/' src-tauri/src/platform/hidden_app.rs; try wrong-moment 8; cp fixed.rs src-tauri/src/platform/hidden_app.rs
+          perl -0pi -e 's/if app\.keyWindow\(\)\.as_ref\(\) == Some\(&window\)/if false/' src-tauri/src/platform/hidden_app.rs; try nothing 6; cp fixed.rs src-tauri/src/platform/hidden_app.rs
+          perl -0pi -e 's/app\.keyWindow\(\)\.as_ref\(\) == Some\(&window\)/window.isKeyWindow()/' src-tauri/src/platform/hidden_app.rs; try wrong-moment 6; cp fixed.rs src-tauri/src/platform/hidden_app.rs
           perl -0pi -e 's/ else if taken\.take\(\) \{\n\s+window\.makeKeyAndOrderFront\(None\);\n\s+\}//' src-tauri/src/platform/hidden_app.rs; try never-back 1; cp fixed.rs src-tauri/src/platform/hidden_app.rs
           perl -0pi -e 's/else if taken\.take\(\)/else if { taken.take(); true }/' src-tauri/src/platform/hidden_app.rs; try always-back 1; cp fixed.rs src-tauri/src/platform/hidden_app.rs
           exit 0
+
+
+  look:
+    name: look ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15-intel, kept: pair, run: 52001089917, fix: fix-x86_64-apple-darwin }
+          - { os: macos-26-intel, kept: pair, run: 52001089917, fix: fix-x86_64-apple-darwin }
+          - { os: macos-latest, kept: arm, run: 52006872617, fix: fix-aarch64-apple-darwin }
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ matrix.kept }}
+          run-id: ${{ matrix.run }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ matrix.fix }}
+          run-id: 52010661285
+          github-token: ${{ github.token }}
+      - run: |
+          set +e
+          cat >trial.m <<'END_OF_FILE'
+          // For a trial only. Says when the interface and the provider's page have reached what a person waits for, and can tell
+          // WebKit whether to draw pages in a process of its own, as it does on Macs with four cores or more.
+          #import <WebKit/WebKit.h>
+          #import <QuartzCore/QuartzCore.h>
+          #import <objc/runtime.h>
+          #import <fcntl.h>
+          #import <libproc.h>
+          #import <mach/mach_time.h>
+          @interface _WKFeature : NSObject
+          @property (nonatomic, readonly, copy) NSString *key;
+          @end
+          @interface WKPreferences (Trial)
+          + (NSArray<_WKFeature *> *)_features;
+          - (BOOL)_isEnabledForFeature:(_WKFeature *)feature;
+          - (void)_setEnabled:(BOOL)value forFeature:(_WKFeature *)feature;
+          @end
+          @interface WKWebView (Trial)
+          - (void)_doAfterNextPresentationUpdate:(void (^)(void))block;
+          - (void)_setOverrideDeviceScaleFactor:(CGFloat)scale;
+          - (pid_t)_webProcessIdentifier;
+          - (pid_t)_provisionalWebProcessIdentifier;
+          @end
+          static double launched;
+          static double now(void) { return [NSDate date].timeIntervalSince1970 * 1000; }
+          static void say(NSString *name, double time) { fprintf(stderr, "trial %.0f %s\n", time - launched, name.UTF8String); }
+          static void later(void (^block)(void)) { dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_MSEC), dispatch_get_main_queue(), block); }
+          static void watchInterface(WKWebView *view) {
+              if (!view.URL || view.loading) { later(^{ watchInterface(view); }); return; }
+              [view evaluateJavaScript:@"!!document.querySelector('.sidebar')" completionHandler:^(id there, NSError *error) {
+                  if (![there boolValue]) { later(^{ watchInterface(view); }); return; }
+                  say(@"interface_built", now());
+                  [view _doAfterNextPresentationUpdate:^{ say(@"interface_on_screen", now()); }];
+              }];
+          }
+          @interface PageWatch : NSObject <WKScriptMessageHandler>
+          @end
+          @implementation PageWatch
+          - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
+              if ([message.body isKindOfClass:NSArray.class] && [message.body count] == 2) say([message.body[0] description], [message.body[1] doubleValue]);
+          }
+          - (void)observeValueForKeyPath:(NSString *)path ofObject:(WKWebView *)view change:(NSDictionary *)change context:(void *)context {
+              say(view.loading ? @"loading" : @"loaded", now());
+          }
+          @end
+          static NSString *const probe = @"(() => {"
+              "if (location.protocol !== 'https:') return;"
+              "const at = (time) => performance.timeOrigin + time, say = (name, time) => webkit.messageHandlers.trial.postMessage([name, time]);"
+              "say('page_start', at(0)); say('page_' + document.visibilityState, at(performance.now()));"
+              "try { new PerformanceObserver((list) => { for (const e of list.getEntries()) say(e.name.replace('first-contentful-paint', 'page_paint'), at(e.startTime)); }).observe({ type: 'paint', buffered: true }); } catch {}"
+              "document.addEventListener('visibilitychange', () => { say('page_now_' + document.visibilityState, at(performance.now()));"
+              "  if (!document.hidden) requestAnimationFrame(() => requestAnimationFrame(() => say('page_drawn', at(performance.now())))); });"
+              "addEventListener('DOMContentLoaded', () => say('page_dom', at(performance.now())));"
+              "addEventListener('load', () => { const n = performance.getEntriesByType('navigation')[0]; say('page_load', at(performance.now()));"
+              "  if (n) { say('page_request', at(n.requestStart)); say('page_answer', at(n.responseStart)); say('page_received', at(n.responseEnd)); }"
+              "  setTimeout(() => say('page_is ' + JSON.stringify({ at: location.hostname + location.pathname, title: document.title, elements: document.querySelectorAll('*').length, seen: document.visibilityState,"
+              "    boxes: Object.fromEntries(boxes.map((s) => [s, document.querySelectorAll(s).length])), now: document.activeElement && document.activeElement.localName + '#' + document.activeElement.id }), at(performance.now())), 1500); });"
+              "const boxes = location.hostname === 'gemini.google.com' ? [\"rich-textarea .ql-editor[contenteditable='true']\", \".ql-editor[contenteditable='true']\", \"div[contenteditable='true']\", 'textarea']"
+              "  : ['#prompt-textarea', \"div.ProseMirror[contenteditable='true']\", \"div[contenteditable='true'][data-virtualkeyboard]\", \"main div[contenteditable='true']\", 'textarea'];"
+              "const usable = (e) => e.getClientRects().length && !e.disabled && !e.readOnly && (e.isContentEditable || e.localName === 'textarea');"
+              "const look = () => { for (const s of boxes) for (const e of document.querySelectorAll(s)) if (usable(e)) { watch.disconnect(); say('editor', at(performance.now())); say('editor_is ' + s + ' ' + e.localName, at(performance.now())); return; } };"
+              "const watch = new MutationObserver(look); watch.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['contenteditable', 'id'] });"
+              "})();";
+          static NSString *const counter = @"window.__frames = 0; { const ask = window.requestAnimationFrame.bind(window); window.requestAnimationFrame = (f) => { window.__frames++; return ask(f); }; }";
+          static NSMutableArray<WKWebView *> *all;
+          static NSResponder *kept_responder;
+          static NSMutableDictionary<NSString *, NSString *> *plans; // What to do at which moment, for example "did-hide" -> "out in".
+          static void follow(NSString *orders) {
+              NSWindow *window = all.count ? all[0].window : nil;
+              for (NSString *order in [orders componentsSeparatedByString:@" "]) {
+                  if ([order isEqualToString:@"out"]) [window orderOut:nil];
+                  else if ([order isEqualToString:@"in"]) [window orderFront:nil];
+                  else if ([order isEqualToString:@"front"]) [window makeKeyAndOrderFront:nil];
+                  else if ([order isEqualToString:@"nokeyboard"]) { kept_responder = window.firstResponder; [window makeFirstResponder:nil]; }
+                  else if ([order isEqualToString:@"givekeyboard"]) [window makeFirstResponder:kept_responder];
+                  else if ([order isEqualToString:@"deactivate"]) [NSApp deactivate];
+                  else if ([order isEqualToString:@"tell"]) [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidResignKeyNotification object:window];
+              }
+          }
+          static NSString *windowState(void) {
+              NSWindow *window = all.count ? all[0].window : nil; if (!window) return @"no window";
+              NSString *keyboard = window.firstResponder == window ? @"window" : NSStringFromClass(window.firstResponder.class);
+              for (NSUInteger i = 0; i < all.count; i++) if ([window.firstResponder isKindOfClass:NSView.class] && [(NSView *)window.firstResponder isDescendantOf:all[i]]) keyboard = [NSString stringWithFormat:@"view%lu", (unsigned long)i];
+              NSWindow *sheet = window.attachedSheet, *key = NSApp.keyWindow;
+              return [NSString stringWithFormat:@"sheet=%d sheet.visible=%d modal=%d named=%@ key=%d main=%d app.key=%d active=%d hidden=%d visible=%d seen=%d mini=%d keyboard=%@", sheet != nil, sheet.visible, NSApp.modalWindow != nil, key ? NSStringFromClass(key.class) : @"none", window.keyWindow, window.mainWindow, NSApp.keyWindow == window, NSApp.active, NSApp.hidden, window.visible, (window.occlusionState & NSWindowOcclusionStateVisible) != 0, window.miniaturized, keyboard];
+          }
+          static void listLayers(CALayer *layer, NSMutableArray<NSString *> *rows, double *sum) {
+              if (layer.contents) {
+                  CGSize size = layer.bounds.size; CGFloat scale = layer.contentsScale; double megabytes = size.width * size.height * scale * scale * 4 / 1e6; *sum += megabytes;
+                  [rows addObject:[NSString stringWithFormat:@"%@ %@ %.0fx%.0f@%.0f %@ %.2f MB", NSStringFromClass(layer.class), layer.name ?: @"-", size.width, size.height, scale, NSStringFromClass([layer.contents class]), megabytes]];
+              }
+              for (CALayer *child in layer.sublayers) listLayers(child, rows, sum);
+          }
+          // Obeys what the script writes into the pipe TRIAL_COMMANDS: "<number of the web view> hide | show | minimize | restore | close | js <code>".
+          static void obey(NSString *line) {
+              static int orders; int order_number = ++orders;
+              NSUInteger space = [line rangeOfString:@" "].location; if (space == NSNotFound) return;
+              NSUInteger number = [line substringToIndex:space].integerValue; NSString *order = [line substringFromIndex:space + 1];
+              if (number >= all.count) { fprintf(stderr, "answer %d no web view %lu\n", order_number, (unsigned long)number); return; }
+              WKWebView *view = all[number]; NSWindow *window = all[0].window;
+              if ([order isEqualToString:@"hide"]) view.hidden = YES;
+              else if ([order isEqualToString:@"show"]) view.hidden = NO;
+              else if ([order hasPrefix:@"corners "]) { CGFloat radius = [order substringFromIndex:8].doubleValue; view.layer.cornerRadius = radius; view.layer.masksToBounds = radius > 0; }
+              else if ([order isEqualToString:@"focus"]) [window makeFirstResponder:view];
+              else if ([order isEqualToString:@"minimize"]) [window miniaturize:nil];
+              else if ([order isEqualToString:@"restore"]) [window deminiaturize:nil];
+              else if ([order isEqualToString:@"close"]) [window performClose:nil];
+              else if ([order isEqualToString:@"apphide"]) [NSApp hide:nil];
+              else if ([order isEqualToString:@"sheet"]) {
+                  NSAlert *alert = [NSAlert new]; alert.messageText = @"A question"; [alert addButtonWithTitle:@"OK"]; [alert addButtonWithTitle:@"Cancel"];
+                  [alert beginSheetModalForWindow:window completionHandler:^(NSModalResponse answer) { fprintf(stderr, "sheet answered %ld\n", (long)answer); }];
+              }
+              // From a timer, because the main queue stands still while one of its own blocks shows a dialog.
+              else if ([order isEqualToString:@"dialog"]) [NSTimer scheduledTimerWithTimeInterval:0.1 repeats:NO block:^(NSTimer *timer) { fprintf(stderr, "dialog answered %ld\n", (long)[NSOpenPanel.openPanel runModal]); }];
+              else if ([order hasPrefix:@"send "]) {
+                  NSArray<NSString *> *words = [order componentsSeparatedByString:@" "]; SEL call = NSSelectorFromString(words[2]);
+                  id target = @{ @"window": window, @"app": NSApp, @"me": NSRunningApplication.currentApplication, @"view": view }[words[1]];
+                  if (![target respondsToSelector:call]) { fprintf(stderr, "answer %d cannot do that\n", order_number); return; }
+                  ((void (*)(id, SEL, id))[target methodForSelector:call])(target, call, nil);
+              }
+              else if ([order isEqualToString:@"canhide no"]) window.canHide = NO;
+              else if ([order isEqualToString:@"canhide yes"]) window.canHide = YES;
+              else if ([order isEqualToString:@"no plans"]) [plans removeAllObjects];
+              else if ([order hasPrefix:@"when "]) { NSArray<NSString *> *words = [order componentsSeparatedByString:@" "]; if (!plans) plans = [NSMutableDictionary new]; plans[words[1]] = [[words subarrayWithRange:NSMakeRange(2, words.count - 2)] componentsJoinedByString:@" "]; }
+              else if ([order isEqualToString:@"orderout"]) [window orderOut:nil];
+              else if ([order isEqualToString:@"orderin"]) [window makeKeyAndOrderFront:nil];
+              else if ([order isEqualToString:@"nokeyboard"]) { kept_responder = window.firstResponder; [window makeFirstResponder:nil]; }
+              else if ([order isEqualToString:@"givekeyboard"]) [window makeFirstResponder:kept_responder];
+              else if ([order isEqualToString:@"screen"]) { fprintf(stderr, "answer %d %s\n", order_number, windowState().UTF8String); return; }
+              else if ([order isEqualToString:@"layers"]) {
+                  NSMutableArray<NSString *> *rows = [NSMutableArray new]; double sum = 0; listLayers(view.layer, rows, &sum);
+                  fprintf(stderr, "answer %d %lu %lu layers with a picture, %.1f MB: %s\n", order_number, (unsigned long)number, (unsigned long)rows.count, sum, [rows componentsJoinedByString:@" | "].UTF8String); return;
+              }
+              else if ([order hasPrefix:@"js "]) { [view evaluateJavaScript:[order substringFromIndex:3] completionHandler:^(id result, NSError *error) { fprintf(stderr, "answer %d %lu %s\n", order_number, (unsigned long)number, [error ?: result description].UTF8String); }]; return; }
+              fprintf(stderr, "answer %d done %s\n", order_number, line.UTF8String);
+          }
+          static void listenTo(const char *path) {
+              dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                  // Open for writing too, so that the pipe never ends. Closing it after each writer lost what the next one had written.
+                  FILE *file = fdopen(open(path, O_RDWR), "r"); if (!file) return; char line[8000];
+                  while (fgets(line, sizeof line, file)) { NSString *order = [@(line) stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet]; dispatch_async(dispatch_get_main_queue(), ^{ obey(order); }); }
+              });
+          }
+          // Processor time in ms, or -1 if there is no such process any more.
+          static double processorTimeOf(pid_t pid) {
+              static mach_timebase_info_data_t base; if (!base.denom) mach_timebase_info(&base);
+              struct proc_taskinfo info; if (proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &info, sizeof info) != (int)sizeof info) return -1;
+              return (double)(info.pti_total_user + info.pti_total_system) * base.numer / base.denom / 1e6;
+          }
+          // ChatGPT's page begins in one process and goes on in another. Says what each process had used when it ended.
+          static void watchProcesses(WKWebView *view) {
+              static NSMutableDictionary<NSNumber *, NSNumber *> *used; if (!used) used = [NSMutableDictionary new];
+              for (NSNumber *pid in @[@([view _webProcessIdentifier]), @([view _provisionalWebProcessIdentifier])]) if (pid.intValue > 0 && !used[pid]) used[pid] = @0;
+              for (NSNumber *pid in used.allKeys) {
+                  double time = processorTimeOf(pid.intValue);
+                  if (time >= 0) used[pid] = @(time);
+                  else { say([NSString stringWithFormat:@"process_ended %@=%.0f", pid, used[pid].doubleValue], now()); [used removeObjectForKey:pid]; }
+              }
+              dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ watchProcesses(view); });
+          }
+          static IMP original;
+          static int views;
+          static id replacement(id self, SEL command, CGRect frame, WKWebViewConfiguration *configuration) {
+              static PageWatch *watch; views++;
+              NSString *wanted = NSProcessInfo.processInfo.environment[@"DRAWING"];
+              for (_WKFeature *feature in [WKPreferences _features]) {
+                  if (![feature.key isEqualToString:@"UseGPUProcessForDOMRenderingEnabled"]) continue;
+                  BOOL before = [configuration.preferences _isEnabledForFeature:feature];
+                  if (wanted) [configuration.preferences _setEnabled:[wanted isEqualToString:@"separate"] forFeature:feature];
+                  if (views == 1) fprintf(stderr, "drawing in a process of its own: %d, by itself %d\n", [configuration.preferences _isEnabledForFeature:feature], before);
+              }
+              if (views == 2) {
+                  say(@"pane_begun", now()); watch = [PageWatch new];
+                  WKContentWorld *world = [WKContentWorld worldWithName:@"trial"];
+                  [configuration.userContentController addScriptMessageHandler:watch contentWorld:world name:@"trial"];
+                  [configuration.userContentController addUserScript:[[WKUserScript alloc] initWithSource:probe injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES inContentWorld:world]];
+              }
+              int number = views;
+              if (getenv("TRIAL_COMMANDS")) [configuration.userContentController addUserScript:[[WKUserScript alloc] initWithSource:counter injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
+              WKWebView *view = ((id (*)(id, SEL, CGRect, id))original)(self, command, frame, configuration);
+              if (getenv("TRIAL_COMMANDS")) { if (!all) all = [NSMutableArray new]; [all addObject:view]; }
+              if (getenv("TRIAL_SCALE")) [view _setOverrideDeviceScaleFactor:atof(getenv("TRIAL_SCALE"))];
+              if (number == 1 && !getenv("TRIAL_QUIET")) dispatch_async(dispatch_get_main_queue(), ^{ watchInterface(view); });
+              if (number == 2) {
+                  if (getenv("TRIAL_PROCESSES")) dispatch_async(dispatch_get_main_queue(), ^{ watchProcesses(view); });
+                  say(@"pane_made", now()); [view addObserver:watch forKeyPath:@"loading" options:0 context:NULL]; __block NSString *last = nil;
+                  [NSNotificationCenter.defaultCenter addObserverForName:NSViewFrameDidChangeNotification object:view queue:nil usingBlock:^(NSNotification *note) {
+                      NSRect place = view.frame, room = view.superview.bounds; NSString *text = [NSString stringWithFormat:@"pane_place x=%.0f y=%.0f w=%.0f h=%.0f in %.0fx%.0f flipped=%d hidden=%d", place.origin.x, place.origin.y, place.size.width, place.size.height, room.size.width, room.size.height, view.superview.flipped, view.hidden];
+                      if (![text isEqualToString:last]) { last = text; say(text, now()); }
+                  }];
+                  say([NSString stringWithFormat:@"pane_first x=%.0f w=%.0f h=%.0f", frame.origin.x, frame.size.width, frame.size.height], now());
+              }
+              return view;
+          }
+          // AppKit asks this when a window comes onto the screen. Answers as on a screen of 1024x768 with the menu bar and the Dock.
+          static NSRect fitIntoSmallScreen(id self, SEL command, NSRect frame, NSScreen *screen) {
+              NSRect room = NSMakeRect(0, 70, 1024, 673), fitted = frame;
+              fitted.size.width = MIN(frame.size.width, room.size.width); fitted.size.height = MIN(frame.size.height, room.size.height);
+              fitted.origin.x = MAX(NSMinX(room), MIN(frame.origin.x, NSMaxX(room) - fitted.size.width)); fitted.origin.y = MAX(NSMinY(room), MIN(frame.origin.y, NSMaxY(room) - fitted.size.height));
+              say([NSString stringWithFormat:@"window_fitted %@ to %@", NSStringFromRect(frame), NSStringFromRect(fitted)], now()); return fitted;
+          }
+          __attribute__((constructor)) static void prepare(void) {
+              for (NSString *name in @[NSApplicationWillHideNotification, NSApplicationDidHideNotification, NSApplicationWillUnhideNotification, NSApplicationDidUnhideNotification, NSApplicationDidBecomeActiveNotification, NSApplicationDidResignActiveNotification,
+                  NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification, NSWindowDidBecomeMainNotification, NSWindowDidResignMainNotification, NSWindowDidMiniaturizeNotification, NSWindowDidDeminiaturizeNotification, @"NSWindowDidOrderOffScreenNotification", @"NSWindowDidOrderOnScreenNotification"])
+                  [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {
+                      if ([note.object isKindOfClass:NSWindow.class] && (!all.count || note.object != all[0].window)) return;
+                      say([NSString stringWithFormat:@"note %@ %@", [[name stringByReplacingOccurrencesOfString:@"Notification" withString:@""] stringByReplacingOccurrencesOfString:@"NS" withString:@""], windowState()], now());
+                      NSDictionary<NSString *, NSString *> *moments = @{ NSApplicationWillHideNotification: @"will-hide", NSApplicationDidHideNotification: @"did-hide", NSApplicationDidUnhideNotification: @"did-unhide", NSApplicationDidResignActiveNotification: @"did-resign" };
+                      NSString *plan = moments[note.name] ? plans[moments[note.name]] : nil;
+                      if (plan) { follow(plan); say([NSString stringWithFormat:@"note followed %@ %@", plan, windowState()], now()); }
+                  }];
+              launched = atof(getenv("LAUNCHED") ?: "0") * 1000;
+              if (getenv("TRIAL_COMMANDS")) listenTo(getenv("TRIAL_COMMANDS"));
+              if (getenv("TRIAL_SMALL")) method_setImplementation(class_getInstanceMethod(NSWindow.class, @selector(constrainFrameRect:toScreen:)), (IMP)fitIntoSmallScreen);
+              Method method = class_getInstanceMethod(WKWebView.class, @selector(initWithFrame:configuration:));
+              original = method_setImplementation(method, (IMP)replacement);
+          }
+          END_OF_FILE
+          cat >watch.m <<'END_OF_FILE'
+          // watch <pid> <seconds>: when is the app's window on the screen, and does it grow or fade in? Asks the window server every two milliseconds, and looks at
+          // every new picture of the screen at the window's centre and close to its four edges. Times are milliseconds since 1970.
+          #import <AppKit/AppKit.h>
+          #import <CoreMedia/CoreMedia.h>
+          #import <ScreenCaptureKit/ScreenCaptureKit.h>
+          #import <mach/mach_time.h>
+          static double now(void) { struct timespec t; clock_gettime(CLOCK_REALTIME, &t); return t.tv_sec * 1000.0 + t.tv_nsec / 1e6; }
+          static double at(uint64_t host) { // a time of the display as milliseconds since 1970
+            mach_timebase_info_data_t base; mach_timebase_info(&base); int64_t late = (int64_t)(mach_absolute_time() - host);
+            return now() - (double)late * base.numer / base.denom / 1e6;
+          }
+          static NSDictionary *window_of(int pid, CGRect *frame) { // the app's window, seen or not: its largest one, because it has a hidden helper as well
+            NSArray *all = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionAll | kCGWindowListExcludeDesktopElements, kCGNullWindowID)); NSDictionary *found = nil;
+            for (NSDictionary *w in all) {
+              CGRect r; if ([w[(id)kCGWindowOwnerPID] intValue] != pid || [w[(id)kCGWindowLayer] intValue] != 0) continue;
+              CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(id)kCGWindowBounds], &r);
+              if (!found || r.size.width * r.size.height > frame->size.width * frame->size.height) { found = w; *frame = r; }
+            }
+            return found;
+          }
+          @interface Watch : NSObject <SCStreamOutput, SCStreamDelegate>
+          @end
+          @implementation Watch {
+            NSString *_last; BOOL _ready;
+          }
+          - (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)buffer ofType:(SCStreamOutputType)type {
+            CFArrayRef list = CMSampleBufferGetSampleAttachmentsArray(buffer, false); if (!list || CFArrayGetCount(list) == 0) return;
+            NSDictionary *about = (__bridge NSDictionary *)CFArrayGetValueAtIndex(list, 0); CVImageBufferRef image = CMSampleBufferGetImageBuffer(buffer);
+            if ([about[SCStreamFrameInfoStatus] integerValue] != SCFrameStatusComplete || !image) return;
+            double shown = at([about[SCStreamFrameInfoDisplayTime] unsignedLongLongValue]);
+            CVPixelBufferLockBaseAddress(image, kCVPixelBufferLock_ReadOnly);
+            const uint8_t *pixels = CVPixelBufferGetBaseAddress(image); size_t row = CVPixelBufferGetBytesPerRow(image), w = CVPixelBufferGetWidth(image), h = CVPixelBufferGetHeight(image);
+            struct { const char *name; size_t x, y; } points[] = {{"left", 3, h * 2 / 5}, {"right", w - 4, h * 2 / 5}, {"top", w / 2, 3}, {"bottom", w / 2, h - 4}, {"centre", w * 3 / 5, h * 2 / 3}};
+            NSMutableString *line = [NSMutableString string];
+            for (size_t i = 0; i < 5; i++) { const uint8_t *p = pixels + points[i].y * row + points[i].x * 4; [line appendFormat:@" %s=%d,%d,%d", points[i].name, p[2], p[1], p[0]]; }
+            CVPixelBufferUnlockBaseAddress(image, kCVPixelBufferLock_ReadOnly);
+            @synchronized(self) {
+              if (!_ready) { _ready = YES; printf("READY %.1f\n", now()); }
+              if (![line isEqualToString:_last]) { _last = line; printf("PICTURE %.1f%s\n", shown, line.UTF8String); }
+              fflush(stdout);
+            }
+          }
+          - (void)stream:(SCStream *)stream didStopWithError:(NSError *)error { printf("STOPPED %s\n", error.description.UTF8String); fflush(stdout); }
+          @end
+          int main(int argc, char **argv) {
+            @autoreleasepool {
+              int pid = atoi(argv[1]); double end = now() + atof(argv[2]) * 1000; __block CGRect frame = CGRectZero; NSDictionary *window = window_of(pid, &frame);
+              if (!window) { printf("NO WINDOW\nREADY %.1f\n", now()); return 1; }
+              // GitHub's Apple machine has a screen that is smaller than the window.
+              CGRect seen = CGRectIntersection(frame, CGDisplayBounds(CGMainDisplayID())); BOOL whole = CGRectEqualToRect(seen, frame);
+              CGWindowID number = [window[(id)kCGWindowNumber] unsignedIntValue]; Watch *watch = [Watch new]; __block SCStream *stream = nil;
+              printf("WATCHING window %u at %.0f,%.0f %.0fx%.0f, %s\n", number, frame.origin.x, frame.origin.y, frame.size.width, frame.size.height, whole ? "all of it" : "cut off by the screen"); fflush(stdout);
+              [SCShareableContent getShareableContentWithCompletionHandler:^(SCShareableContent *content, NSError *error) {
+                if (!content.displays.count) { printf("NO PICTURES %s\nREADY %.1f\n", error.description.UTF8String, now()); fflush(stdout); return; }
+                SCStreamConfiguration *settings = [SCStreamConfiguration new]; settings.sourceRect = seen; settings.width = seen.size.width; settings.height = seen.size.height;
+                settings.minimumFrameInterval = CMTimeMake(1, 120); settings.queueDepth = 8; settings.pixelFormat = kCVPixelFormatType_32BGRA; settings.showsCursor = NO;
+                stream = [[SCStream alloc] initWithFilter:[[SCContentFilter alloc] initWithDisplay:content.displays[0] excludingWindows:@[]] configuration:settings delegate:watch];
+                NSError *wrong = nil; [stream addStreamOutput:watch type:SCStreamOutputTypeScreen sampleHandlerQueue:dispatch_queue_create("pictures", DISPATCH_QUEUE_SERIAL) error:&wrong];
+                [stream startCaptureWithCompletionHandler:^(NSError *failed) { if (failed || wrong) { printf("NO PICTURES %s\nREADY %.1f\n", (failed ?: wrong).description.UTF8String, now()); fflush(stdout); } }];
+              }];
+              dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+                NSString *last = nil;
+                while (now() < end) {
+                  @autoreleasepool {
+                    NSArray *found = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, number)); NSDictionary *w = found.firstObject; CGRect r = CGRectZero;
+                    if (w) CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(id)kCGWindowBounds], &r);
+                    NSString *line = [NSString stringWithFormat:@"%s alpha %.2f at %.0f,%.0f %.0fx%.0f", [w[(id)kCGWindowIsOnscreen] boolValue] ? "ONSCREEN" : "off", [w[(id)kCGWindowAlpha] doubleValue], r.origin.x, r.origin.y, r.size.width, r.size.height];
+                    if (![line isEqualToString:last]) { last = line; printf("SERVER %.1f %s\n", now(), line.UTF8String); fflush(stdout); }
+                    usleep(2000);
+                  }
+                }
+                exit(0);
+              });
+              dispatch_main();
+            }
+          }
+          END_OF_FILE
+          cat >first.sh <<'END_OF_FILE'
+          #!/usr/bin/env bash
+          # first.sh <version>: the first ⌘H after a start takes effect late. Does it in other apps, does it after another key, and what does the app do meanwhile?
+          set -uo pipefail
+          way="$1"; work="$(mktemp -d)"; pid=""
+          trap '[[ -n "$pid" ]] && kill "$pid" 2>/dev/null; rm -rf "$work"' EXIT
+          events() { osascript -e "tell application \"System Events\" to $1" 2>&1; }
+          now() { perl -MTime::HiRes=time -e 'printf "%d", time * 1000'; }
+          begin() { # <version>: a fresh start
+            local app="$PWD/apps/$1/Prompter.app" home="$work/home" settings="$work/home/Library/Application Support/app.prompter.desktop"
+            [[ -n "$pid" ]] && { kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; sleep 2; }
+            mkdir -p "$settings"; echo '{"provider":"chatgpt","windowFrame":"900x600@40,60"}' >"$settings/settings.json"
+            HOME="$home" "$app/Contents/MacOS/prompter" >"$work/output.txt" 2>&1 & pid=$!; sleep "${2:-25}"
+          }
+          press() { # <what> <pid> <key> [record]
+            local it="(first process whose unix id is $2)" start end recording="" from
+            events "set frontmost of $it to true" >/dev/null; sleep 1.5; from="$(date '+%Y-%m-%d %H:%M:%S')"
+            if [[ -n "${4-}" ]]; then sample "$2" 6 5 -file "$work/sample.txt" >/dev/null 2>&1 & recording=$!; sleep 1.5; fi
+            events "keystroke \"$3\" using command down" >/dev/null; start="$(now)"; end=$((SECONDS + 12))
+            while [[ "$(events "get visible of $it")" == true ]]; do ((SECONDS < end)) || break; done; echo "FIRST $1 ⌘$3: $(($(now) - start)) ms"
+            if [[ -n "$recording" ]]; then
+              wait "$recording"; echo "RECORDED $1, the main thread:"
+              awk '/^Call graph:/ { on = 1 } on && /Thread_/ { n++ } on && n == 1' "$work/sample.txt" | awk '{ line = $0; gsub(/[^0-9 ].*/, "", line); split(line, a, " "); c = a[1] } match($0, /[0-9]+/) { c = substr($0, RSTART, RLENGTH) } c + 0 >= 60' | cut -c1-210 | head -110
+              log show --style compact --start "$from" --predicate "processID == $2" 2>/dev/null | grep -v "^Timestamp" | cut -c1-230 | head -70 | sed 's/^/   LOG /'
+            fi
+          }
+          begin "$way"; press "fresh start" "$pid" h record; press "second time" "$pid" h; press "third time" "$pid" h
+          begin "$way"; press "fresh start, other key first" "$pid" w; press "then" "$pid" h; press "then" "$pid" h
+          begin "$way" 90; press "after 90 seconds" "$pid" h; press "then" "$pid" h
+          kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; pid=""
+          for other in TextEdit "System Settings"; do
+            open -a "$other"; sleep 12; it="$(pgrep -nx "$other")"; [[ -n "$it" ]] || { echo "!! $other did not start"; continue; }
+            press "$other, fresh start" "$it" h; press "$other, second time" "$it" h; osascript -e "tell application \"$other\" to quit" >/dev/null 2>&1
+          done
+          exit 0
+          END_OF_FILE
+          cat >appear.sh <<'END_OF_FILE'
+          #!/usr/bin/env bash
+          # appear.sh <rounds> <version ...>: how soon is the window on the screen again, and does it come all at once? Everything in milliseconds after macOS told the app
+          # that it will be shown.
+          set -uo pipefail
+          rounds="$1"; shift; work="$(mktemp -d)"; output="$work/output.txt"; pid=""
+          trap '[[ -n "$pid" ]] && kill "$pid" 2>/dev/null; rm -rf "$work"' EXIT
+          events() { osascript -e "tell application \"System Events\" to $1" 2>&1; }
+          turn=0
+          for way in "$@"; do
+            turn=$((turn + 1)); app="$PWD/apps/$way/Prompter.app"; home="$work/home-$way"; settings="$home/Library/Application Support/app.prompter.desktop"; mkdir -p "$settings"; : >"$output"
+            echo '{"provider":"chatgpt","windowFrame":"900x640@40,60"}' >"$settings/settings.json"; LAUNCHED="$(perl -MTime::HiRes=time -e 'printf "%.3f", time')"; export LAUNCHED
+            env HOME="$home" DYLD_INSERT_LIBRARIES="$PWD/trial.dylib" "$app/Contents/MacOS/prompter" > >(perl -MTime::HiRes=time -ne 'BEGIN { $| = 1 } printf "%d %s", (time - $ENV{LAUNCHED}) * 1000, $_' >"$output") 2>&1 &
+            pid=$!; sleep 30; it="(first process whose unix id is $pid)"
+            for ((round = 0; round < rounds; round++)); do
+              for back in dock front; do
+                events "set frontmost of $it to true" >/dev/null; sleep 1; events 'keystroke "w" using command down' >/dev/null; sleep 1.5; lines="$(($(wc -l <"$output") + 1))"
+                ./watch "$pid" 3.5 >"$work/watch.txt" 2>&1 & watching=$!; end=$((SECONDS + 5)); until grep -q READY "$work/watch.txt"; do ((SECONDS < end)) || break; sleep 0.05; done; sleep 0.3
+                if [[ "$back" == dock ]]; then open "$app"; else events "set frontmost of $it to true" >/dev/null; fi
+                wait "$watching"; echo "SEEN $way $turn $back $round LAUNCHED $LAUNCHED $(tail -n +"$lines" "$output" | awk '$2 == "trial" && $4 == "note" && ($5 ~ /Unhide|BecomeActive/ || $5 == "WindowDidBecomeKey") { printf "%s=%s ", $5, $3 }')"
+                sed 's/^/SEEN   /' "$work/watch.txt" | head -40
+              done
+            done
+            kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; pid=""; sleep 2
+          done
+          exit 0
+          END_OF_FILE
+          sw_vers -productVersion; sysctl -n machdep.cpu.brand_string hw.physicalcpu
+          clang -dynamiclib -fobjc-arc -framework WebKit -framework AppKit -framework QuartzCore trial.m -o trial.dylib || exit 1
+          clang -fobjc-arc -framework AppKit -framework ScreenCaptureKit -framework CoreMedia -framework CoreVideo watch.m -o watch || exit 1
+          for file in *.tgz; do tar -xzf "$file"; done; for app in apps/*/Prompter.app; do codesign --force --sign - "$app"; done; ls apps
+          bash first.sh kept; bash appear.sh 6 kept fix kept fix; exit 0
 
