@@ -66,44 +66,46 @@ export const ProviderNavigationStateSchema = z
   .strictObject({
     version: ContractVersion,
     provider: ProviderSchema,
-    generation: z.int().min(0),
-    revision: z.int().min(0),
+    generation: z.int().check(z.nonnegative()),
+    revision: z.int().check(z.nonnegative()),
     available: z.boolean(),
     canGoBack: z.boolean(),
     canGoForward: z.boolean(),
     isLoading: z.boolean(),
   })
-  .superRefine((navigation, context) => {
-    const isNeverCreated =
-      navigation.generation === 0 && navigation.revision === 0;
-    const hasVersionedGeneration =
-      navigation.generation > 0 && navigation.revision > 0;
+  .check(
+    z.superRefine((navigation, context) => {
+      const isNeverCreated =
+        navigation.generation === 0 && navigation.revision === 0;
+      const hasVersionedGeneration =
+        navigation.generation > 0 && navigation.revision > 0;
 
-    if (!isNeverCreated && !hasVersionedGeneration) {
-      context.addIssue({
-        code: "custom",
-        message:
-          "Navigation generation and revision must both be zero or both be positive.",
-      });
-    }
-    if (navigation.available && !hasVersionedGeneration) {
-      context.addIssue({
-        code: "custom",
-        message: "Available navigation requires a versioned generation.",
-      });
-    }
-    if (
-      !navigation.available &&
-      (navigation.canGoBack ||
-        navigation.canGoForward ||
-        navigation.isLoading)
-    ) {
-      context.addIssue({
-        code: "custom",
-        message: "Unavailable navigation cannot expose active browser state.",
-      });
-    }
-  });
+      if (!isNeverCreated && !hasVersionedGeneration) {
+        context.addIssue({
+          code: "custom",
+          message:
+            "Navigation generation and revision must both be zero or both be positive.",
+        });
+      }
+      if (navigation.available && !hasVersionedGeneration) {
+        context.addIssue({
+          code: "custom",
+          message: "Available navigation requires a versioned generation.",
+        });
+      }
+      if (
+        !navigation.available &&
+        (navigation.canGoBack ||
+          navigation.canGoForward ||
+          navigation.isLoading)
+      ) {
+        context.addIssue({
+          code: "custom",
+          message: "Unavailable navigation cannot expose active browser state.",
+        });
+      }
+    }),
+  );
 
 export type ProviderNavigationState = z.infer<
   typeof ProviderNavigationStateSchema
@@ -156,7 +158,7 @@ export const PromptFilledEventSchema = z.strictObject({
 
 export type PromptFilledEvent = z.infer<typeof PromptFilledEventSchema>;
 
-export const ProviderErrorEventSchema = PromptFilledEventSchema.extend({
+export const ProviderErrorEventSchema = z.extend(PromptFilledEventSchema, {
   code: ProviderErrorCodeSchema,
   message: NonBlankString,
 });

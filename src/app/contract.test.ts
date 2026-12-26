@@ -90,7 +90,7 @@ function sorted(lists: Record<string, readonly string[]>) {
 }
 
 function parsed(
-  schemas: Record<string, z.ZodType>,
+  schemas: Record<string, z.ZodMiniType>,
   examples: Record<string, unknown>,
 ) {
   return Object.fromEntries(

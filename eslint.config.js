@@ -6,7 +6,7 @@ import globals from "globals";
 import tseslint from "typescript-eslint";
 
 const CONFIGURED_ZOD = {
-  name: "zod",
+  regex: "^zod(/|$)",
   message: "Import z from shared/zod, which configures it.",
 };
 
@@ -38,8 +38,8 @@ function layer(folder, features) {
       "no-restricted-imports": [
         "error",
         {
-          paths: [CONFIGURED_ZOD],
           patterns: [
+            CONFIGURED_ZOD,
             {
               regex: `\\.\\./(.*/)?(${forbidden.join("|")})/`,
               message: `src/${folder} must not depend on it. See "Architecture" in README.md.`,
@@ -66,7 +66,7 @@ export default defineConfig(
     plugins: { "react-hooks": reactHooks },
     rules: {
       ...reactHooks.configs.recommended.rules,
-      "no-restricted-imports": ["error", { paths: [CONFIGURED_ZOD] }],
+      "no-restricted-imports": ["error", { patterns: [CONFIGURED_ZOD] }],
       "no-restricted-syntax": [
         "error",
         {

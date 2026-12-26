@@ -57,43 +57,43 @@ function byteLength(value: string): number {
   return new TextEncoder().encode(value).length;
 }
 
-const BoundedSignalSchema = z
-  .string()
-  .trim()
-  .min(1)
-  .refine((value) => byteLength(value) <= MAX_SIGNAL_BYTES)
-  .refine((value) => !/\p{Cc}/u.test(value));
+const SignalSchema = z.string().check(
+  z.trim(),
+  z.refine((value) => byteLength(value) <= MAX_SIGNAL_BYTES),
+  z.refine((value) => !/\p{Cc}/u.test(value)),
+);
+
+const PresentSignalSchema = SignalSchema.check(z.minLength(1));
 
 export const NewChatMatcherSchema = z
   .strictObject({
-    testId: BoundedSignalSchema.optional(),
-    label: BoundedSignalSchema.optional(),
-    href: BoundedSignalSchema.optional(),
-    attributes: z
-      .array(
-        z.strictObject({
-          name: z
-            .string()
-            .trim()
-            .min(1)
-            .refine((name) => isAllowedAttributeName(name.toLowerCase())),
-          value: z
-            .string()
-            .trim()
-            .refine((value) => byteLength(value) <= MAX_SIGNAL_BYTES)
-            .refine((value) => !/\p{Cc}/u.test(value)),
-        }),
-      )
-      .max(MAX_ATTRIBUTES)
-      .optional(),
+    testId: z.optional(PresentSignalSchema),
+    label: z.optional(PresentSignalSchema),
+    href: z.optional(PresentSignalSchema),
+    attributes: z.optional(
+      z
+        .array(
+          z.strictObject({
+            name: z.string().check(
+              z.trim(),
+              z.minLength(1),
+              z.refine((name) => isAllowedAttributeName(name.toLowerCase())),
+            ),
+            value: SignalSchema,
+          }),
+        )
+        .check(z.maxLength(MAX_ATTRIBUTES)),
+    ),
   })
-  .refine(
-    (matcher) =>
-      matcher.testId !== undefined ||
-      matcher.label !== undefined ||
-      matcher.href !== undefined ||
-      (matcher.attributes?.length ?? 0) > 0,
-    { message: "The description has nothing to match on." },
+  .check(
+    z.refine(
+      (matcher) =>
+        matcher.testId !== undefined ||
+        matcher.label !== undefined ||
+        matcher.href !== undefined ||
+        (matcher.attributes?.length ?? 0) > 0,
+      { message: "The description has nothing to match on." },
+    ),
   );
 
 export type NewChatMatcher = z.infer<typeof NewChatMatcherSchema>;
@@ -133,10 +133,10 @@ export function decodeStoredNewChatMode(value: unknown): NewChatMode {
 
 /** The native side rejects any other address at every placement. */
 function newChatUrlSchema(provider: Provider) {
-  return z
-    .string()
-    .trim()
-    .refine((url) => validateNewChatUrl(provider, url) === null);
+  return z.string().check(
+    z.trim(),
+    z.refine((url) => validateNewChatUrl(provider, url) === null),
+  );
 }
 
 const EntriesSchema = z.record(z.string(), z.unknown());
@@ -146,12 +146,12 @@ const CompleteOverridesSchema = z.strictObject(
   Object.fromEntries(
     PROVIDER_ORDER.map((provider) => [
       provider,
-      z
-        .strictObject({
-          url: newChatUrlSchema(provider).optional(),
-          matcher: NewChatMatcherSchema.optional(),
-        })
-        .optional(),
+      z.optional(
+        z.strictObject({
+          url: z.optional(newChatUrlSchema(provider)),
+          matcher: z.optional(NewChatMatcherSchema),
+        }),
+      ),
     ]),
   ),
 );

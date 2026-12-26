@@ -66,16 +66,16 @@ export function hasPermissions(status: QuickCaptureStatus): boolean {
  * what counts as blank would refuse the whole list of outcomes, and with it
  * every later capture.
  */
-const CapturedText = z.string().min(1);
+const CapturedText = z.string().check(z.minLength(1));
 
 const OutcomeFields = z.strictObject({
   version: ContractVersion,
   requestId: NonBlankString,
-  durationMs: z.int().min(0),
+  durationMs: z.int().check(z.nonnegative()),
 });
 
 export const CaptureOutcomeSchema = z.discriminatedUnion("kind", [
-  OutcomeFields.extend({
+  z.extend(OutcomeFields, {
     kind: z.literal("success"),
     text: CapturedText,
     warnings: z.array(
@@ -85,7 +85,7 @@ export const CaptureOutcomeSchema = z.discriminatedUnion("kind", [
       }),
     ),
   }),
-  OutcomeFields.extend({
+  z.extend(OutcomeFields, {
     kind: z.literal("failure"),
     code: CaptureErrorCodeSchema,
     message: NonBlankString,

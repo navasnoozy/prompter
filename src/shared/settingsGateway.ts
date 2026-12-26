@@ -22,7 +22,7 @@ export const RestoredFromSchema = z.enum(["backup", "defaults"]);
 /** What the native side did because the settings file was damaged. */
 const SettingsRecoverySchema = z.strictObject({
   /** The names the damaged files have now. */
-  keptAs: z.array(z.string().min(1)).min(1),
+  keptAs: z.array(z.string().check(z.minLength(1))).check(z.minLength(1)),
   restoredFrom: RestoredFromSchema,
 });
 
@@ -30,9 +30,9 @@ export type SettingsRecovery = z.infer<typeof SettingsRecoverySchema>;
 
 export const SettingsLoadResponseSchema = z.strictObject({
   version: z.literal(2),
-  sessionId: z.int().min(1),
+  sessionId: z.int().check(z.positive()),
   entries: z.record(z.string(), z.unknown()),
-  recovery: SettingsRecoverySchema.nullable(),
+  recovery: z.nullable(SettingsRecoverySchema),
 });
 
 export type LoadedSettings = {

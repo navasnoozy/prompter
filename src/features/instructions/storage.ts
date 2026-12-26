@@ -11,26 +11,29 @@ import {
 
 const STORAGE_VERSION = 2;
 
+const TextSchema = z.string().check(z.trim(), z.minLength(1));
+
 const BaseInstructionSchema = z.object({
-  id: z.string().trim().min(1),
-  name: z.string().trim().min(1),
+  id: TextSchema,
+  name: TextSchema,
   color: z.enum(INSTRUCTION_COLORS),
 });
 
-const InstructionSchema = BaseInstructionSchema.extend({
-  beforeText: z.string().trim().min(1),
-  afterText: z.string().trim().default(""),
+const InstructionSchema = z.extend(BaseInstructionSchema, {
+  beforeText: TextSchema,
+  afterText: z._default(z.string().check(z.trim()), ""),
 });
 
 // Up to version 1, an instruction had a single text. It became the text that
 // goes before the user's own.
-const LegacyInstructionSchema = BaseInstructionSchema.extend({
-  instruction: z.string().trim().min(1),
-}).transform(({ instruction, ...base }) => ({
-  ...base,
-  beforeText: instruction,
-  afterText: "",
-}));
+const LegacyInstructionSchema = z.pipe(
+  z.extend(BaseInstructionSchema, { instruction: TextSchema }),
+  z.transform(({ instruction, ...base }) => ({
+    ...base,
+    beforeText: instruction,
+    afterText: "",
+  })),
+);
 
 const EntriesSchema = z.array(z.unknown());
 
@@ -41,11 +44,15 @@ const LibrarySchema = z.object({
 
 // The first release stored the list itself, and version 1 used two names.
 const LegacyLibrarySchema = z.union([
-  EntriesSchema.transform((instructions) => ({ instructions })),
+  z.pipe(
+    EntriesSchema,
+    z.transform((instructions) => ({ instructions })),
+  ),
   z.object({ version: z.literal(1), instructions: EntriesSchema }),
-  z
-    .object({ version: z.literal(1), presets: EntriesSchema })
-    .transform(({ presets }) => ({ instructions: presets })),
+  z.pipe(
+    z.object({ version: z.literal(1), presets: EntriesSchema }),
+    z.transform(({ presets }) => ({ instructions: presets })),
+  ),
 ]);
 
 type InstructionParser = (entry: unknown) => InstructionPreset | undefined;
