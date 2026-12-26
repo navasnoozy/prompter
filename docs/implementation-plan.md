@@ -198,7 +198,7 @@ Run `nvm use` first.
 - **Rust, on Linux:** `cargo fmt --manifest-path src-tauri/Cargo.toml -- --check` and the macOS clippy
   command from `AGENTS.md`
 - **Rust, on a Mac:** `npm run check`
-- **CI:** a push to `main` runs all of it on macOS, builds the app and starts it
+- **CI:** a push to `main` runs all of it on macOS, builds the app, starts it and captures text with it
 
 Tests run on Linux do not replace the macOS run. A slice counts as done when the local checks pass, and
 as verified when CI has passed on macOS.
