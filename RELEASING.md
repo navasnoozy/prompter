@@ -30,6 +30,17 @@ The self-signed `Prompter Dev` identity created by `npm run macos:cert` is for l
 
 Configure Tauri with `APPLE_SIGNING_IDENTITY` and either App Store Connect credentials (`APPLE_API_ISSUER`, `APPLE_API_KEY`, `APPLE_API_KEY_PATH`) or Apple ID notarization credentials (`APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`). Secrets belong in the CI secret store, never in the repository or logs.
 
+The app contains no function names, which keeps it small. The build writes them beside it, once for each processor type, and they fit this build only. Keep both with every release, because nobody can read a crash report without them:
+
+```bash
+mkdir src-tauri/target/universal-apple-darwin/release/bundle/crash-names
+cp -RL src-tauri/target/aarch64-apple-darwin/release/prompter.dSYM src-tauri/target/universal-apple-darwin/release/bundle/crash-names/arm64.dSYM
+cp -RL src-tauri/target/x86_64-apple-darwin/release/prompter.dSYM src-tauri/target/universal-apple-darwin/release/bundle/crash-names/x86_64.dSYM
+dwarfdump --uuid src-tauri/target/universal-apple-darwin/release/bundle/crash-names/*.dSYM src-tauri/target/universal-apple-darwin/release/bundle/macos/Prompter.app/Contents/MacOS/prompter
+```
+
+The last command must show the same UUID for the app and for the kept folder of each processor type.
+
 ## Artifact verification
 
 Run the executable-policy checks against the app bundle, adapting paths to the versioned output:
@@ -64,4 +75,14 @@ hdiutil attach -readonly -nobrowse src-tauri/target/universal-apple-darwin/relea
 
 From the mounted volume, repeat `lipo`, `codesign`, `spctl --type execute`, and `stapler validate` against the contained app. Then drag it to Applications on a clean Mac, launch it through Finder, and repeat the functional smoke test from the installed path. Detach the mounted image after verification.
 
-Generate and retain SHA-256 checksums, an SBOM, generated third-party license notices, release notes, test evidence, signer identity, notarization result, minimum macOS version, and both supported architectures. Where the publishing platform supports it, attach build provenance/attestation to the exact released artifacts. Never publish an ad-hoc-signed artifact as a production build.
+Generate and retain SHA-256 checksums, the folder `crash-names`, an SBOM, generated third-party license notices, release notes, test evidence, signer identity, notarization result, minimum macOS version, and both supported architectures. Where the publishing platform supports it, attach build provenance/attestation to the exact released artifacts. Never publish an ad-hoc-signed artifact as a production build.
+
+## Reading a crash report
+
+macOS keeps the reports in `~/Library/Logs/DiagnosticReports`, and the Console app shows them under Crash Reports. A line about Prompter's own code has two addresses, `0x104a5c3f4 0x104a50000 + 50164` for example: where the code was, and where the app began. Give both to `atos`, with the processor type from the report and the `crash-names` kept with that release:
+
+```bash
+atos -arch arm64 -o crash-names/arm64.dSYM -l 0x104a50000 0x104a5c3f4
+```
+
+It answers with the function, the file and the line. The report of an Intel Mac needs `x86_64` in both places.

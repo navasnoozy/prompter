@@ -48,10 +48,14 @@ tauri = { version = "~2.11.0", default-features = false, features = ["test"] }
 
 # Small before fast: what takes time in this app happens in WebKit. A panic
 # still unwinds, so that a thread that crashes does not end the app.
+# The names of the functions go into a separate file. RELEASING.md says how to
+# read a crash report with it.
 [profile.release]
 codegen-units = 1
+debug = "line-tables-only"
 lto = true
 opt-level = "s"
+split-debuginfo = "packed"
 strip = true
 
 [lints.rust]
