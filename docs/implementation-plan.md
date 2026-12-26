@@ -501,9 +501,9 @@ Clippy for macOS passed on Linux. The Rust tests, `cargo audit` and the universa
 
 After slice 10, four reviewers who had not written the code read it against `d523ca6`, each one part of it,
 and ran both versions as far as Linux allows. A fifth read the changes that followed. It found nothing
-serious: gaps in the tests, two sentences, and the first of the last two faults below. The last one came to
-light when CI captured text on a Mac for the first time. *Before* means that the original version had the
-same fault.
+serious: gaps in the tests, two sentences, and the fault that is third from last below. The last two came to
+light later, when CI captured text on a Mac for the first time, and in a look at Dependabot's proposals.
+*Before* means that the original version had the same fault.
 
 | Found | Origin | What was done |
 |---|---|---|
@@ -524,6 +524,7 @@ same fault.
 | Several sentences in the documents were not true. | Both | Corrected. |
 | If the settings file was damaged while Prompter ran, and Prompter then crashed before it saved again, the next start used the older backup without a word. | A review fix | The damaged file stays until a save replaces it, so the next start finds it and says so. |
 | Prompter never released ⌘ after it had pressed ⌘C. macOS went on to take ⌘ for held, and the next capture ended with "keys held" if its shortcut was simulated, as some mouse buttons do. | Before | It presses and releases ⌘ and C, as `CGEvent.h` asks (source 19 in the review). |
+| Only the package called `tauri` was pinned. A plain `cargo update` would have moved the packages with the code for several webviews to 2.12. | Before | The version check covers them too, and Cargo respects the project's Rust version (decision 11). |
 
 **Quick Capture on a Mac.** On macOS 26.7.3 in CI, in two runs, the packaged app read the selected text in
 TextEdit within 26 ms, copied a file name from the Finder within 96 ms, and captured from its own window

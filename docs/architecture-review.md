@@ -254,6 +254,10 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
 - **Rust.** Stays at 1.88.0, edition 2021. `rust-version` and the pinned toolchain are the same number
   on purpose: Prompter is an application, nobody builds it with another compiler, and one version means
   CI and developers see the same lints. Raise both together, when a dependency or a security fix needs it.
+- **Tauri.** Stays at 2.11 by decision. The pin held only the package called `tauri`. The code for several
+  webviews is in the packages behind it, and a plain `cargo update` would have moved those to 2.12. The
+  version check now covers them. Cargo also prefers versions that work with the project's Rust version
+  [21], so such an update leaves Tauri alone, and the code still compiles after it.
 - **TypeScript.** From 5.8.3 to 6.0.3. TypeScript only fixes bugs in its newest releases. The only change
   the code needs comes from version 6 no longer adding Node's types to every file, which is right for
   code that runs in a browser. The app, the tests and the build tools therefore have one configuration
@@ -261,8 +265,8 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
   requires a version below 6.1.
 - **Lint.** `noUncheckedIndexedAccess` and type-aware ESLint rules are turned on. They found no fault in
   the application code, and they catch forgotten promises, which this code has many chances to forget.
-- **Not upgraded.** Tauri stays at 2.11 by decision. Vite 8, Vitest 5, `plugin-react` 6 and jsdom 31 are
-  new major versions with no fix or feature Prompter needs. `npm audit` and `cargo audit` are clean.
+- **Not upgraded.** Vite 8, Vitest 5, `plugin-react` 6 and jsdom 31 are new major versions with no fix or
+  feature Prompter needs. `npm audit` and `cargo audit` report no vulnerability.
 
 ### 12. macOS 11 is the oldest supported version (necessary: R5)
 
@@ -345,3 +349,5 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
 20. GitHub,
     [`configure-tccdb-macos.sh`](https://github.com/actions/runner-images/blob/main/images/macos/scripts/build/configure-tccdb-macos.sh):
     on its machines, the program that runs the jobs has the Accessibility permission.
+21. Rust, [Announcing Rust 1.84.0](https://blog.rust-lang.org/2025/01/09/Rust-1.84.0/): with
+    `resolver = "3"`, Cargo prefers versions that fit the `rust-version` of the project.

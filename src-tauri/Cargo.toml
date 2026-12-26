@@ -5,6 +5,8 @@ description = "A fast, local-first AI prompt rewriting companion"
 authors = ["Prompter"]
 edition = "2021"
 rust-version = "1.88"
+# Makes `cargo update` choose versions that work with this Rust version.
+resolver = "3"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
@@ -16,11 +18,13 @@ name = "prompter_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+# The minor that belongs to the pinned `tauri` below.
+tauri-build = { version = "~2.6.0", features = [] }
 
 [dependencies]
 # Pinned to a tested minor because the multi-webview `unstable` feature has no
-# stability guarantee across Tauri releases.
+# stability guarantee across Tauri releases. `npm run check:versions` checks
+# that the packages behind this one stay at the same minor.
 tauri = { version = "~2.11.0", features = ["unstable", "tray-icon"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

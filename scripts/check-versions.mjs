@@ -16,6 +16,10 @@ const cargoManifest = readFileSync(
   resolve(root, "src-tauri/Cargo.toml"),
   "utf8",
 );
+const cargoLock = readFileSync(
+  resolve(root, "src-tauri/Cargo.lock"),
+  "utf8",
+);
 const rustToolchain = readFileSync(
   resolve(root, "rust-toolchain.toml"),
   "utf8",
@@ -104,6 +108,35 @@ if (!rustVersion || !rustChannel) {
   );
 }
 
+// The requirement in Cargo.toml holds only the package called `tauri`. The
+// unstable multi-webview code is in the ones behind it, which only the lock
+// file holds.
+const tauriMinor = cargoManifest.match(
+  /^tauri\s*=\s*\{\s*version\s*=\s*"~(\d+\.\d+)\.\d+"/m,
+)?.[1];
+if (!tauriMinor) {
+  problems.push('Cargo.toml must pin tauri to one minor, such as "~2.11.0"');
+}
+const tauriVersions = new Map([
+  ...["tauri", "tauri-runtime", "tauri-runtime-wry"].map((name) => [
+    name,
+    cargoLock.match(
+      new RegExp(`^name = "${name}"\nversion = "([^"]+)"`, "m"),
+    )?.[1],
+  ]),
+  ...["@tauri-apps/api", "@tauri-apps/cli"].map((name) => [
+    name,
+    packageLock.packages?.[`node_modules/${name}`]?.version,
+  ]),
+]);
+for (const [name, version] of tauriVersions) {
+  if (tauriMinor && !version?.startsWith(`${tauriMinor}.`)) {
+    problems.push(
+      `${name} must stay at Tauri ${tauriMinor}, received ${version ?? "none"}`,
+    );
+  }
+}
+
 const ciNodeVersions = [
   ...ciWorkflow.matchAll(/^\s*node-version:\s*([^\s#]+)/gm),
 ].map((match) => match[1]);
@@ -144,5 +177,5 @@ if (problems.length > 0) {
 }
 
 console.log(
-  `Prompter ${packageJson.version}: verified Node ${nodeVersion}, npm ${packageManager}, and configured Rust ${rustChannel}.`,
+  `Prompter ${packageJson.version}: verified Node ${nodeVersion}, npm ${packageManager}, configured Rust ${rustChannel}, and Tauri ${tauriMinor}.`,
 );

@@ -29,7 +29,7 @@ To build it, you need:
 - Node.js 22.23.1 with npm 10.9.8 (pinned by `.nvmrc` and `packageManager`)
 - Rust 1.88.0 (pinned by `rust-toolchain.toml`)
 
-The `tauri` crate is pinned to a tested minor release because the embedded multi-webview API requires Tauri's `unstable` feature, which has no stability guarantee across releases. Re-verify both providers manually after bumping it.
+Tauri is pinned to a tested minor release because the embedded multi-webview API requires its `unstable` feature, which has no stability guarantee across releases. `npm run check:versions` fails if one of the packages behind that API leaves this release. Re-verify both providers manually after bumping it.
 
 Quick Capture requires Prompter to be allowed under **System Settings → Privacy & Security → Accessibility**. Prompter uses that permission to read selected text exposed by the focused control and, when needed, press Copy for the user. Permission is requested from Settings, never silently at startup.
 
