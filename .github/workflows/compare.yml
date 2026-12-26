@@ -1,0 +1,171 @@
+# Temporary: compares versions of the app on the same Mac. Removed again after the measurement.
+name: Compare
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/compare.yml]
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: 1-before, ref: 60f0b419741fceebb2646955bb942700641e16fb }
+          - { name: 2-typed, ref: 3d60c544eaa6f4f9c7177516ce03fab252ed4601 }
+          - { name: 3-drawn, ref: 2231411610e5fc7de5fcb3ccd3007701234af453 }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22.23.1
+          cache: npm
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
+        with:
+          toolchain: 1.88.0
+          targets: aarch64-apple-darwin
+      - run: npm ci
+      - name: Build
+        env:
+          APPLE_SIGNING_IDENTITY: "-"
+        run: npm run tauri build -- --target aarch64-apple-darwin --bundles app
+      - run: |
+          mkdir -p "out/${{ matrix.name }}"
+          mv src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Prompter.app "out/${{ matrix.name }}/"
+          stat -f '%z bytes' "out/${{ matrix.name }}/Prompter.app/Contents/MacOS/prompter"
+          tar -czf app.tgz -C out .
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: app-${{ matrix.name }}
+          path: app.tgz
+          retention-days: 3
+
+  compare:
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: macos-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [normal-1, normal-2, retina-1, retina-2]
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - run: mkdir apps && for file in app-*/app.tgz; do tar -xzf "$file" -C apps; done; ls apps
+      - name: Two pixels per point
+        if: startsWith(matrix.machine, 'retina')
+        run: |
+          cat >scale.swift <<'END_OF_FILE'
+          // Switches the display to the smallest mode with two pixels per point that is wide enough, as on a Retina display.
+          import CoreGraphics
+          let display = CGMainDisplayID()
+          let modes = CGDisplayCopyAllDisplayModes(display, [kCGDisplayShowDuplicateLowResolutionModes: true] as CFDictionary) as! [CGDisplayMode]
+          if let now = CGDisplayCopyDisplayMode(display) { print("now \(now.width)x\(now.height), \(now.pixelWidth)x\(now.pixelHeight) pixels") }
+          let retina = modes.filter { $0.pixelWidth == 2 * $0.width && $0.width >= 1280 && $0.height >= 800 }
+          print("\(modes.count) modes, \(retina.count) with two pixels per point:", Set(retina.map { "\($0.width)x\($0.height)" }).sorted())
+          if let best = retina.min(by: { $0.width * $0.height < $1.width * $1.height }) {
+            var config: CGDisplayConfigRef?
+            CGBeginDisplayConfiguration(&config)
+            CGConfigureDisplayWithDisplayMode(config, display, best, nil)
+            print("switch:", CGCompleteDisplayConfiguration(config, .forSession) == .success ? "done" : "failed")
+          }
+          if let now = CGDisplayCopyDisplayMode(display) { print("then \(now.width)x\(now.height), \(now.pixelWidth)x\(now.pixelHeight) pixels") }
+
+          END_OF_FILE
+          swiftc scale.swift -o scale && ./scale
+      - name: Compare
+        run: |
+          cat >compare.sh <<'END_OF_FILE'
+          # compare.sh <rounds> <folder with one app per version>: starts all versions in turns on one machine.
+          set -uo pipefail
+          rounds="$1"; versions=("$2"/*/); work="$(mktemp -d)"; pid=""
+          trap '[[ -n "$pid" ]] && kill "$pid" 2>/dev/null; rm -rf "$work"' EXIT
+          now() { perl -MTime::HiRes=time -e 'printf "%.3f", time'; }
+          web_processes() { pgrep -f 'com\.apple\.WebKit\.(WebContent|GPU|Networking)' | sort -n; }
+          own_web_processes() { comm -13 <(sort <<<"$others") <(web_processes | sort) | sort -n; }
+          start_app() {
+            others="$(web_processes)"; output="$work/output.txt"; : >"$output"; mkdir -p "$work/home-$2"; LAUNCHED="$(now)"; export LAUNCHED
+            HOME="$work/home-$2" "$1/Contents/MacOS/prompter" > >(perl -MTime::HiRes=time -ne 'BEGIN { $| = 1 } printf "%d %s", (time - $ENV{LAUNCHED}) * 1000, $_' >"$output") 2>&1 &
+            pid=$!
+          }
+          wait_for() { local end=$((SECONDS + 40)); until grep -qF "$1" "$output"; do ((SECONDS < end)) || { echo "!! '$1' did not come"; return 1; }; sleep 0.1; done; }
+          stop_app() { local list; list="$(own_web_processes)"; kill "$pid"; wait "$pid" 2>/dev/null; pid=""; for _ in 1 2 3 4 5 6 7 8 9 10; do for p in $list; do kill -0 "$p" 2>/dev/null && { sleep 0.3; continue 2; }; done; break; done; sleep 1; }
+          at() { awk -v e="$1" 'index($0, e) { print $1; exit }' "$output"; }
+          memory() { local flags=() p; for p in "$pid" $(own_web_processes); do flags+=(-pid "$p"); done
+            top -l 1 "${flags[@]}" -stats pid,mem 2>/dev/null | awk '/^PID/ { t = 1; next } t' | sort -n | while read -r p mem _; do printf ' %s=%s' "$(basename "$(ps -o comm= -p "$p")" | sed 's/com.apple.WebKit.//')" "$mem"; done; }
+          for ((round = 0; round <= rounds; round++)); do
+            for ((i = 0; i < ${#versions[@]}; i++)); do
+              folder="${versions[(i + round) % ${#versions[@]}]}"; name="$(basename "$folder")"
+              start_app "$folder/Prompter.app" "$name"; wait_for "event=provider_pane_created"; sleep 1.2
+              echo "START $round $name $(at "event=activation source=startup") $(at event=settings_loaded) $(at event=provider_pane_created)"
+              stop_app
+            done
+          done
+          for folder in "${versions[@]}"; do
+            name="$(basename "$folder")"; start_app "$folder/Prompter.app" "$name"; wait_for "event=provider_pane_created"; sleep 9
+            echo "MEMORY $name$(memory)"
+            stop_app
+          done
+
+          END_OF_FILE
+          bash compare.sh 22 apps
+
+  names:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22.23.1
+          cache: npm
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
+        with:
+          toolchain: 1.88.0
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - run: npm ci
+      - name: Build
+        env:
+          APPLE_SIGNING_IDENTITY: "-"
+        run: npm run tauri build -- --target universal-apple-darwin --bundles app
+      - name: Follow RELEASING.md and read a crash report
+        run: |
+          cat >read-report.sh <<'END_OF_FILE'
+          # read-report.sh: follows RELEASING.md word for word, then crashes the app and translates its report the same way.
+          set -euo pipefail
+          python3 - RELEASING.md >steps.sh <<'END'
+          import re, sys
+          blocks = re.findall(r"```bash\n(.*?)```", open(sys.argv[1]).read(), re.S)
+          print(next(b for b in blocks if "crash-names\n" in b)); open("atos.txt", "w").write(next(b for b in blocks if b.startswith("atos")))
+          END
+          echo "== the documented steps"; cat steps.sh; bash -e steps.sh; du -sk src-tauri/target/universal-apple-darwin/release/bundle/crash-names/*
+          binary="$PWD/src-tauri/target/universal-apple-darwin/release/bundle/macos/Prompter.app/Contents/MacOS/prompter"
+          HOME="$(mktemp -d)" "$binary" >/dev/null 2>&1 & pid=$!
+          sleep 8; kill -ABRT "$pid"; wait "$pid" || echo "ended with $?"
+          for _ in $(seq 60); do report="$(ls -t ~/Library/Logs/DiagnosticReports/prompter-*.ips 2>/dev/null | head -1 || true)"; [[ -n "$report" ]] && break; sleep 1; done
+          sleep 2; echo "report: $report"
+          cat >lines.py <<'END'
+          import json, sys
+          text = open(sys.argv[1]).read(); report = json.loads(text[text.index("\n") :]); images = report["usedImages"]; main = report["threads"][report.get("faultingThread", 0)]
+          for f in main["frames"]:
+              image = images[f["imageIndex"]]
+              if image.get("name") == "prompter": print(hex(image["base"] + f["imageOffset"]), hex(image["base"]))
+          END
+          cd src-tauri/target/universal-apple-darwin/release/bundle
+          python3 "$OLDPWD/lines.py" "$report" | head -8 | while read -r address base; do
+            command="$(sed "s/0x104a50000/$base/; s/0x104a5c3f4/$address/" "$OLDPWD/atos.txt")"; echo "\$ $command"; eval "$command" </dev/null
+          done
+
+          END_OF_FILE
+          bash read-report.sh
