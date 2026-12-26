@@ -1,4 +1,4 @@
-# Temporary: looks for the best moment to load the provider page, on each kind of Mac. Removed again afterwards.
+# Temporary: looks for the best moment to load the provider page, on machines that have come to rest. Removed again afterwards.
 name: Trial
 
 permissions:
@@ -11,454 +11,6 @@ on:
     paths: [.github/workflows/trial.yml]
 
 jobs:
-  record-intel:
-    runs-on: macos-26-intel
-    timeout-minutes: 30
-    steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: trial-intel
-          run-id: 51944783775
-          github-token: ${{ github.token }}
-      - run: |
-          cat >trial.m <<'END_OF_FILE'
-          // For a trial only. Says when the interface and the provider's page have reached what a person waits for, and can tell
-          // WebKit whether to draw pages in a process of its own, as it does on Macs with four cores or more.
-          #import <WebKit/WebKit.h>
-          #import <QuartzCore/QuartzCore.h>
-          #import <objc/runtime.h>
-          #import <fcntl.h>
-          @interface _WKFeature : NSObject
-          @property (nonatomic, readonly, copy) NSString *key;
-          @end
-          @interface WKPreferences (Trial)
-          + (NSArray<_WKFeature *> *)_features;
-          - (BOOL)_isEnabledForFeature:(_WKFeature *)feature;
-          - (void)_setEnabled:(BOOL)value forFeature:(_WKFeature *)feature;
-          @end
-          @interface WKWebView (Trial)
-          - (void)_doAfterNextPresentationUpdate:(void (^)(void))block;
-          - (void)_setOverrideDeviceScaleFactor:(CGFloat)scale;
-          @end
-          static double launched;
-          static double now(void) { return [NSDate date].timeIntervalSince1970 * 1000; }
-          static void say(NSString *name, double time) { fprintf(stderr, "trial %.0f %s\n", time - launched, name.UTF8String); }
-          static void later(void (^block)(void)) { dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_MSEC), dispatch_get_main_queue(), block); }
-          static void watchInterface(WKWebView *view) {
-              if (!view.URL || view.loading) { later(^{ watchInterface(view); }); return; }
-              [view evaluateJavaScript:@"!!document.querySelector('.sidebar')" completionHandler:^(id there, NSError *error) {
-                  if (![there boolValue]) { later(^{ watchInterface(view); }); return; }
-                  say(@"interface_built", now());
-                  [view _doAfterNextPresentationUpdate:^{ say(@"interface_on_screen", now()); }];
-              }];
-          }
-          @interface PageWatch : NSObject <WKScriptMessageHandler>
-          @end
-          @implementation PageWatch
-          - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
-              if ([message.body isKindOfClass:NSArray.class] && [message.body count] == 2) say([message.body[0] description], [message.body[1] doubleValue]);
-          }
-          - (void)observeValueForKeyPath:(NSString *)path ofObject:(WKWebView *)view change:(NSDictionary *)change context:(void *)context {
-              say(view.loading ? @"loading" : @"loaded", now());
-          }
-          @end
-          static NSString *const probe = @"(() => {"
-              "if (location.protocol !== 'https:') return;"
-              "const at = (time) => performance.timeOrigin + time, say = (name, time) => webkit.messageHandlers.trial.postMessage([name, time]);"
-              "say('page_start', at(0)); say('page_' + document.visibilityState, at(performance.now()));"
-              "try { new PerformanceObserver((list) => { for (const e of list.getEntries()) say(e.name.replace('first-contentful-paint', 'page_paint'), at(e.startTime)); }).observe({ type: 'paint', buffered: true }); } catch {}"
-              "addEventListener('DOMContentLoaded', () => say('page_dom', at(performance.now())));"
-              "addEventListener('load', () => { const n = performance.getEntriesByType('navigation')[0]; say('page_load', at(performance.now()));"
-              "  if (n) { say('page_request', at(n.requestStart)); say('page_answer', at(n.responseStart)); say('page_received', at(n.responseEnd)); }"
-              "  setTimeout(() => say('page_is ' + JSON.stringify({ at: location.hostname + location.pathname, title: document.title, elements: document.querySelectorAll('*').length, seen: document.visibilityState,"
-              "    boxes: Object.fromEntries(boxes.map((s) => [s, document.querySelectorAll(s).length])), now: document.activeElement && document.activeElement.localName + '#' + document.activeElement.id }), at(performance.now())), 1500); });"
-              "const boxes = location.hostname === 'gemini.google.com' ? [\"rich-textarea .ql-editor[contenteditable='true']\", \".ql-editor[contenteditable='true']\", \"div[contenteditable='true']\", 'textarea']"
-              "  : ['#prompt-textarea', \"div.ProseMirror[contenteditable='true']\", \"div[contenteditable='true'][data-virtualkeyboard]\", \"main div[contenteditable='true']\", 'textarea'];"
-              "const usable = (e) => e.getClientRects().length && !e.disabled && !e.readOnly && (e.isContentEditable || e.localName === 'textarea');"
-              "const look = () => { for (const s of boxes) for (const e of document.querySelectorAll(s)) if (usable(e)) { watch.disconnect(); say('editor', at(performance.now())); say('editor_is ' + s + ' ' + e.localName, at(performance.now())); return; } };"
-              "const watch = new MutationObserver(look); watch.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['contenteditable', 'id'] });"
-              "})();";
-          static NSString *const counter = @"window.__frames = 0; { const ask = window.requestAnimationFrame.bind(window); window.requestAnimationFrame = (f) => { window.__frames++; return ask(f); }; }";
-          static NSMutableArray<WKWebView *> *all;
-          static void listLayers(CALayer *layer, NSMutableArray<NSString *> *rows, double *sum) {
-              if (layer.contents) {
-                  CGSize size = layer.bounds.size; CGFloat scale = layer.contentsScale; double megabytes = size.width * size.height * scale * scale * 4 / 1e6; *sum += megabytes;
-                  [rows addObject:[NSString stringWithFormat:@"%@ %@ %.0fx%.0f@%.0f %@ %.2f MB", NSStringFromClass(layer.class), layer.name ?: @"-", size.width, size.height, scale, NSStringFromClass([layer.contents class]), megabytes]];
-              }
-              for (CALayer *child in layer.sublayers) listLayers(child, rows, sum);
-          }
-          // Obeys what the script writes into the pipe TRIAL_COMMANDS: "<number of the web view> hide | show | minimize | restore | close | js <code>".
-          static void obey(NSString *line) {
-              NSUInteger space = [line rangeOfString:@" "].location; if (space == NSNotFound) return;
-              NSUInteger number = [line substringToIndex:space].integerValue; NSString *order = [line substringFromIndex:space + 1];
-              if (number >= all.count) { fprintf(stderr, "answer no web view %lu\n", (unsigned long)number); return; }
-              WKWebView *view = all[number]; NSWindow *window = all[0].window;
-              if ([order isEqualToString:@"hide"]) view.hidden = YES;
-              else if ([order isEqualToString:@"show"]) view.hidden = NO;
-              else if ([order hasPrefix:@"corners "]) { CGFloat radius = [order substringFromIndex:8].doubleValue; view.layer.cornerRadius = radius; view.layer.masksToBounds = radius > 0; }
-              else if ([order isEqualToString:@"focus"]) [window makeFirstResponder:view];
-              else if ([order isEqualToString:@"minimize"]) [window miniaturize:nil];
-              else if ([order isEqualToString:@"restore"]) [window deminiaturize:nil];
-              else if ([order isEqualToString:@"close"]) [window performClose:nil];
-              else if ([order isEqualToString:@"layers"]) {
-                  NSMutableArray<NSString *> *rows = [NSMutableArray new]; double sum = 0; listLayers(view.layer, rows, &sum);
-                  fprintf(stderr, "answer %lu %lu layers with a picture, %.1f MB: %s\n", (unsigned long)number, (unsigned long)rows.count, sum, [rows componentsJoinedByString:@" | "].UTF8String); return;
-              }
-              else if ([order hasPrefix:@"js "]) { [view evaluateJavaScript:[order substringFromIndex:3] completionHandler:^(id result, NSError *error) { fprintf(stderr, "answer %lu %s\n", (unsigned long)number, [error ?: result description].UTF8String); }]; return; }
-              fprintf(stderr, "answer done %s\n", line.UTF8String);
-          }
-          static void listenTo(const char *path) {
-              dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-                  // Open for writing too, so that the pipe never ends. Closing it after each writer lost what the next one had written.
-                  FILE *file = fdopen(open(path, O_RDWR), "r"); if (!file) return; char line[8000];
-                  while (fgets(line, sizeof line, file)) { NSString *order = [@(line) stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet]; dispatch_async(dispatch_get_main_queue(), ^{ obey(order); }); }
-              });
-          }
-          static IMP original;
-          static int views;
-          static id replacement(id self, SEL command, CGRect frame, WKWebViewConfiguration *configuration) {
-              static PageWatch *watch; views++;
-              NSString *wanted = NSProcessInfo.processInfo.environment[@"DRAWING"];
-              for (_WKFeature *feature in [WKPreferences _features]) {
-                  if (![feature.key isEqualToString:@"UseGPUProcessForDOMRenderingEnabled"]) continue;
-                  BOOL before = [configuration.preferences _isEnabledForFeature:feature];
-                  if (wanted) [configuration.preferences _setEnabled:[wanted isEqualToString:@"separate"] forFeature:feature];
-                  if (views == 1) fprintf(stderr, "drawing in a process of its own: %d, by itself %d\n", [configuration.preferences _isEnabledForFeature:feature], before);
-              }
-              if (views == 2) {
-                  say(@"pane_begun", now()); watch = [PageWatch new];
-                  WKContentWorld *world = [WKContentWorld worldWithName:@"trial"];
-                  [configuration.userContentController addScriptMessageHandler:watch contentWorld:world name:@"trial"];
-                  [configuration.userContentController addUserScript:[[WKUserScript alloc] initWithSource:probe injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES inContentWorld:world]];
-              }
-              int number = views;
-              if (getenv("TRIAL_COMMANDS")) [configuration.userContentController addUserScript:[[WKUserScript alloc] initWithSource:counter injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
-              WKWebView *view = ((id (*)(id, SEL, CGRect, id))original)(self, command, frame, configuration);
-              if (getenv("TRIAL_COMMANDS")) { if (!all) all = [NSMutableArray new]; [all addObject:view]; }
-              if (getenv("TRIAL_SCALE")) [view _setOverrideDeviceScaleFactor:atof(getenv("TRIAL_SCALE"))];
-              if (number == 1 && !getenv("TRIAL_QUIET")) dispatch_async(dispatch_get_main_queue(), ^{ watchInterface(view); });
-              if (number == 2) {
-                  say(@"pane_made", now()); [view addObserver:watch forKeyPath:@"loading" options:0 context:NULL]; __block NSString *last = nil;
-                  [NSNotificationCenter.defaultCenter addObserverForName:NSViewFrameDidChangeNotification object:view queue:nil usingBlock:^(NSNotification *note) {
-                      NSRect place = view.frame, room = view.superview.bounds; NSString *text = [NSString stringWithFormat:@"pane_place x=%.0f y=%.0f w=%.0f h=%.0f in %.0fx%.0f flipped=%d hidden=%d", place.origin.x, place.origin.y, place.size.width, place.size.height, room.size.width, room.size.height, view.superview.flipped, view.hidden];
-                      if (![text isEqualToString:last]) { last = text; say(text, now()); }
-                  }];
-                  say([NSString stringWithFormat:@"pane_first x=%.0f w=%.0f h=%.0f", frame.origin.x, frame.size.width, frame.size.height], now());
-              }
-              return view;
-          }
-          __attribute__((constructor)) static void prepare(void) {
-              launched = atof(getenv("LAUNCHED") ?: "0") * 1000;
-              if (getenv("TRIAL_COMMANDS")) listenTo(getenv("TRIAL_COMMANDS"));
-              Method method = class_getInstanceMethod(WKWebView.class, @selector(initWithFrame:configuration:));
-              original = method_setImplementation(method, (IMP)replacement);
-          }
-          END_OF_FILE
-          cat >who.py <<'END_OF_FILE'
-          """who.py <spindump.txt> <pid of the app>: who runs and who waits for a processor while the app starts, in steps of 50 ms, and what the app's main thread does."""
-          import collections, re, sys
-          lines = open(sys.argv[1], errors="replace").read().splitlines(); app = sys.argv[2]
-          state = collections.defaultdict(collections.Counter); main = {}; group = thread = None; pages = []; first = None
-          def flush_group(name, pid):
-              if pid == app: return "Prompter"
-              if "WebContent" in name:
-                  if pid not in pages: pages.append(pid)
-                  return f"page {pid}"
-              for text, short in (("WebKit.GPU", "GPU"), ("WebKit.Networking", "network"), ("WindowServer", "windows"), ("kernel_task", "kernel"), ("launchd", "launchd"), ("spindump", "recorder"), ("SafariPlatform", "autofill")):
-                  if text in name: return short
-              return "others"
-          for l in lines:
-              m = re.match(r"Process:\s+(.*?) \[(\d+)\]", l)
-              if m: group = flush_group(m[1], m[2]); pid = m[2]; thread = ""; continue
-              if group is None: continue
-              if re.match(r"\s*Thread 0x", l): thread = l; continue
-              m = re.match(r"^(\s*)(\*?)(\d+)\s(.*?)\s(\d+)(?:-(\d+))?$", l)
-              if not m: continue
-              a, b = int(m[5]), int(m[6] or m[5])
-              if pid == app: first = a if first is None else min(first, a)
-              what = "running" if "(running)" in m[4] else "ready" if "(runnable)" in m[4] else None
-              if what:
-                  for s in range(a, b + 1): state[s][group, what] += 1; state[s]["all", what] += 1
-              if pid == app and "main-thread" in thread:
-                  for s in range(a, b + 1): main.setdefault(s, []).append(re.sub(r"\s\[0x[0-9a-f]+\]", "", m[4]).strip())
-          for l in lines[:40]:
-              if re.match(r"(Active cpus|Steps|Total CPU|Shared cache res|Duration Sampled)", l): print(l)
-          print("first sample of the app:", first)
-          groups = ["Prompter"] + [f"page {p}" for p in pages] + ["GPU", "network", "windows", "launchd", "kernel", "recorder", "autofill", "others"]
-          print("ms after launch | threads that run (+ that wait for a processor), average of 5 samples"); print("        " + "".join(f"{g[-10:]:>11}" for g in ["all"] + groups))
-          for t in range(0, 60):
-              span = [state[first + t * 5 + k] for k in range(5)]
-              def cell(g): r, w = sum(s[g, "running"] for s in span) / 5, sum(s[g, "ready"] for s in span) / 5; return "" if r + w == 0 else f"{r:.1f}+{w:.1f}"
-              print(f"{t * 50:6}  " + "".join(f"{cell(g):>11}" for g in ["all"] + groups))
-          def name(f): return re.sub(r"\s\+\s\d+\s\(.*", "", f)[:90]
-          def lib(f): m = re.search(r"\((\S+) \+ \d+\)", f); return m[1] if m else "?"
-          dull = re.compile(r"^start|^\?\?\?|objc_msgSend|_dispatch|dispatch_|CFRunLoop|__CFRUN|_DPS|nextEvent|NSApplication run|NSApplicationMain|kernel|mach_msg|^<|callout|block_invoke|performSelector|_CFX|CFNotification|NSNotification|xpc_|_xpc|NSXPC|_libxpc|semaphore|__ulock|main \+", re.I)
-          rows = []
-          for s in sorted(main):
-              st = main[s]; how = "runs" if any("(running)" in f for f in st) else "ready" if any("(runnable)" in f for f in st) else "waits"
-              tell = [f for f in st if not dull.search(name(f)) and not lib(f).startswith("kernel") and lib(f) not in ("libdispatch.dylib", "libxpc.dylib", "libsystem_kernel.dylib")]
-              rows.append((s, how, " > ".join(dict.fromkeys(name(f) for f in tell[:3])) or "-", " … " + " > ".join(name(f) for f in tell[-2:]) if len(tell) > 4 else ""))
-          print("the app's main thread"); a = None
-          for s, how, key, tail in rows + [(10**7, "", "", "")]:
-              if a and a[2] == key and s - a[1] <= 1: a[1] = s; a[3][how] += 1
-              else:
-                  if a and (a[0] - first) * 10 < 3000: print(f"{(a[0]-first)*10:5}-{(a[1]-first+1)*10:<5} {' '.join(f'{k}={v*10}' for k, v in a[3].items()):28} {a[2][:200]}{a[4][:130]}")
-                  a = [s, s, key, collections.Counter({how: 1}), tail]
-          END_OF_FILE
-          cat >record13.sh <<'END_OF_FILE'
-          #!/usr/bin/env bash
-          # record13.sh <version ...>: records everything that runs on the machine while the app starts, once for each version named, and sums it up.
-          set -uo pipefail
-          work="$(mktemp -d)"; output="$work/output.txt"; pid=""
-          trap '[[ -n "$pid" ]] && kill "$pid" 2>/dev/null; sudo -n rm -rf "$work"' EXIT
-          start_app() { # <version>
-            : >"$output"; home="$work/home-$1"; mkdir -p "$home"; LAUNCHED="$(perl -MTime::HiRes=time -e 'printf "%.3f", time')"; export LAUNCHED
-            HOME="$home" DRAWING=separate DYLD_INSERT_LIBRARIES="$PWD/trial.dylib" "apps/$1/Prompter.app/Contents/MacOS/prompter" > >(perl -MTime::HiRes=time -ne 'BEGIN { $| = 1 } printf "%d %s", (time - $ENV{LAUNCHED}) * 1000, $_' >"$output") 2>&1 & pid=$!
-          }
-          wait_for() { local end=$((SECONDS + 60)); until grep -qF "$1" "$output"; do ((SECONDS < end)) || { echo "!! '$1' did not come"; return 1; }; sleep 0.2; done; }
-          stop_app() { kill "$pid"; wait "$pid" 2>/dev/null; pid=""; sleep 3; }
-          for way in $(printf '%s\n' "$@" | sort -u); do for _ in 1 2; do start_app "$way"; wait_for " page_load"; sleep 2; stop_app; done; done # a warm start, as every day
-          number=0
-          for way in "$@"; do
-            number=$((number + 1)); echo "######## $number $way"
-            sudo -n spindump -notarget 6 10 -timeline -o "$work/spindump.txt" >"$work/spindump.log" 2>&1 & recorder=$!
-            sleep 1.5; start_app "$way"; app="$pid"; wait_for " page_load"; wait "$recorder"; sudo -n chmod a+r "$work/spindump.txt"
-            grep -E "event=(activation|settings_loaded|provider_pane)|trial [0-9-]+ (interface|pane|loading|loaded|editor |page_(start|paint|load))" "$output" | cut -c1-120
-            python3 who.py "$work/spindump.txt" "$app" | cut -c1-330
-            awk '/^Process: / { on = /prompter|WebKit/; seen = 1 } on || !seen' "$work/spindump.txt" >"$work/threads.txt"
-            echo "== packed $number-$way ($(wc -c <"$work/threads.txt" | tr -d ' ') bytes)"; gzip -9c "$work/threads.txt" | base64 | tr -d '\n' | fold -w 4000; echo; echo "== end of $number-$way"
-            stop_app; sudo -n rm -f "$work/spindump.txt"
-          done
-          END_OF_FILE
-          clang -dynamiclib -fobjc-arc -framework WebKit -framework AppKit -framework QuartzCore trial.m -o trial.dylib
-          tar -xzf apps.tgz && for app in apps/*/Prompter.app; do codesign --force --sign - "$app"; done
-          echo "== Machine"; sw_vers -productVersion; sysctl -n machdep.cpu.brand_string hw.physicalcpu
-          bash record13.sh early today early today early today
-
-  record-arm:
-    runs-on: macos-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: trial-arm
-          run-id: 51944783775
-          github-token: ${{ github.token }}
-      - run: |
-          cat >trial.m <<'END_OF_FILE'
-          // For a trial only. Says when the interface and the provider's page have reached what a person waits for, and can tell
-          // WebKit whether to draw pages in a process of its own, as it does on Macs with four cores or more.
-          #import <WebKit/WebKit.h>
-          #import <QuartzCore/QuartzCore.h>
-          #import <objc/runtime.h>
-          #import <fcntl.h>
-          @interface _WKFeature : NSObject
-          @property (nonatomic, readonly, copy) NSString *key;
-          @end
-          @interface WKPreferences (Trial)
-          + (NSArray<_WKFeature *> *)_features;
-          - (BOOL)_isEnabledForFeature:(_WKFeature *)feature;
-          - (void)_setEnabled:(BOOL)value forFeature:(_WKFeature *)feature;
-          @end
-          @interface WKWebView (Trial)
-          - (void)_doAfterNextPresentationUpdate:(void (^)(void))block;
-          - (void)_setOverrideDeviceScaleFactor:(CGFloat)scale;
-          @end
-          static double launched;
-          static double now(void) { return [NSDate date].timeIntervalSince1970 * 1000; }
-          static void say(NSString *name, double time) { fprintf(stderr, "trial %.0f %s\n", time - launched, name.UTF8String); }
-          static void later(void (^block)(void)) { dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_MSEC), dispatch_get_main_queue(), block); }
-          static void watchInterface(WKWebView *view) {
-              if (!view.URL || view.loading) { later(^{ watchInterface(view); }); return; }
-              [view evaluateJavaScript:@"!!document.querySelector('.sidebar')" completionHandler:^(id there, NSError *error) {
-                  if (![there boolValue]) { later(^{ watchInterface(view); }); return; }
-                  say(@"interface_built", now());
-                  [view _doAfterNextPresentationUpdate:^{ say(@"interface_on_screen", now()); }];
-              }];
-          }
-          @interface PageWatch : NSObject <WKScriptMessageHandler>
-          @end
-          @implementation PageWatch
-          - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
-              if ([message.body isKindOfClass:NSArray.class] && [message.body count] == 2) say([message.body[0] description], [message.body[1] doubleValue]);
-          }
-          - (void)observeValueForKeyPath:(NSString *)path ofObject:(WKWebView *)view change:(NSDictionary *)change context:(void *)context {
-              say(view.loading ? @"loading" : @"loaded", now());
-          }
-          @end
-          static NSString *const probe = @"(() => {"
-              "if (location.protocol !== 'https:') return;"
-              "const at = (time) => performance.timeOrigin + time, say = (name, time) => webkit.messageHandlers.trial.postMessage([name, time]);"
-              "say('page_start', at(0)); say('page_' + document.visibilityState, at(performance.now()));"
-              "try { new PerformanceObserver((list) => { for (const e of list.getEntries()) say(e.name.replace('first-contentful-paint', 'page_paint'), at(e.startTime)); }).observe({ type: 'paint', buffered: true }); } catch {}"
-              "addEventListener('DOMContentLoaded', () => say('page_dom', at(performance.now())));"
-              "addEventListener('load', () => { const n = performance.getEntriesByType('navigation')[0]; say('page_load', at(performance.now()));"
-              "  if (n) { say('page_request', at(n.requestStart)); say('page_answer', at(n.responseStart)); say('page_received', at(n.responseEnd)); }"
-              "  setTimeout(() => say('page_is ' + JSON.stringify({ at: location.hostname + location.pathname, title: document.title, elements: document.querySelectorAll('*').length, seen: document.visibilityState,"
-              "    boxes: Object.fromEntries(boxes.map((s) => [s, document.querySelectorAll(s).length])), now: document.activeElement && document.activeElement.localName + '#' + document.activeElement.id }), at(performance.now())), 1500); });"
-              "const boxes = location.hostname === 'gemini.google.com' ? [\"rich-textarea .ql-editor[contenteditable='true']\", \".ql-editor[contenteditable='true']\", \"div[contenteditable='true']\", 'textarea']"
-              "  : ['#prompt-textarea', \"div.ProseMirror[contenteditable='true']\", \"div[contenteditable='true'][data-virtualkeyboard]\", \"main div[contenteditable='true']\", 'textarea'];"
-              "const usable = (e) => e.getClientRects().length && !e.disabled && !e.readOnly && (e.isContentEditable || e.localName === 'textarea');"
-              "const look = () => { for (const s of boxes) for (const e of document.querySelectorAll(s)) if (usable(e)) { watch.disconnect(); say('editor', at(performance.now())); say('editor_is ' + s + ' ' + e.localName, at(performance.now())); return; } };"
-              "const watch = new MutationObserver(look); watch.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['contenteditable', 'id'] });"
-              "})();";
-          static NSString *const counter = @"window.__frames = 0; { const ask = window.requestAnimationFrame.bind(window); window.requestAnimationFrame = (f) => { window.__frames++; return ask(f); }; }";
-          static NSMutableArray<WKWebView *> *all;
-          static void listLayers(CALayer *layer, NSMutableArray<NSString *> *rows, double *sum) {
-              if (layer.contents) {
-                  CGSize size = layer.bounds.size; CGFloat scale = layer.contentsScale; double megabytes = size.width * size.height * scale * scale * 4 / 1e6; *sum += megabytes;
-                  [rows addObject:[NSString stringWithFormat:@"%@ %@ %.0fx%.0f@%.0f %@ %.2f MB", NSStringFromClass(layer.class), layer.name ?: @"-", size.width, size.height, scale, NSStringFromClass([layer.contents class]), megabytes]];
-              }
-              for (CALayer *child in layer.sublayers) listLayers(child, rows, sum);
-          }
-          // Obeys what the script writes into the pipe TRIAL_COMMANDS: "<number of the web view> hide | show | minimize | restore | close | js <code>".
-          static void obey(NSString *line) {
-              NSUInteger space = [line rangeOfString:@" "].location; if (space == NSNotFound) return;
-              NSUInteger number = [line substringToIndex:space].integerValue; NSString *order = [line substringFromIndex:space + 1];
-              if (number >= all.count) { fprintf(stderr, "answer no web view %lu\n", (unsigned long)number); return; }
-              WKWebView *view = all[number]; NSWindow *window = all[0].window;
-              if ([order isEqualToString:@"hide"]) view.hidden = YES;
-              else if ([order isEqualToString:@"show"]) view.hidden = NO;
-              else if ([order hasPrefix:@"corners "]) { CGFloat radius = [order substringFromIndex:8].doubleValue; view.layer.cornerRadius = radius; view.layer.masksToBounds = radius > 0; }
-              else if ([order isEqualToString:@"focus"]) [window makeFirstResponder:view];
-              else if ([order isEqualToString:@"minimize"]) [window miniaturize:nil];
-              else if ([order isEqualToString:@"restore"]) [window deminiaturize:nil];
-              else if ([order isEqualToString:@"close"]) [window performClose:nil];
-              else if ([order isEqualToString:@"layers"]) {
-                  NSMutableArray<NSString *> *rows = [NSMutableArray new]; double sum = 0; listLayers(view.layer, rows, &sum);
-                  fprintf(stderr, "answer %lu %lu layers with a picture, %.1f MB: %s\n", (unsigned long)number, (unsigned long)rows.count, sum, [rows componentsJoinedByString:@" | "].UTF8String); return;
-              }
-              else if ([order hasPrefix:@"js "]) { [view evaluateJavaScript:[order substringFromIndex:3] completionHandler:^(id result, NSError *error) { fprintf(stderr, "answer %lu %s\n", (unsigned long)number, [error ?: result description].UTF8String); }]; return; }
-              fprintf(stderr, "answer done %s\n", line.UTF8String);
-          }
-          static void listenTo(const char *path) {
-              dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-                  // Open for writing too, so that the pipe never ends. Closing it after each writer lost what the next one had written.
-                  FILE *file = fdopen(open(path, O_RDWR), "r"); if (!file) return; char line[8000];
-                  while (fgets(line, sizeof line, file)) { NSString *order = [@(line) stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet]; dispatch_async(dispatch_get_main_queue(), ^{ obey(order); }); }
-              });
-          }
-          static IMP original;
-          static int views;
-          static id replacement(id self, SEL command, CGRect frame, WKWebViewConfiguration *configuration) {
-              static PageWatch *watch; views++;
-              NSString *wanted = NSProcessInfo.processInfo.environment[@"DRAWING"];
-              for (_WKFeature *feature in [WKPreferences _features]) {
-                  if (![feature.key isEqualToString:@"UseGPUProcessForDOMRenderingEnabled"]) continue;
-                  BOOL before = [configuration.preferences _isEnabledForFeature:feature];
-                  if (wanted) [configuration.preferences _setEnabled:[wanted isEqualToString:@"separate"] forFeature:feature];
-                  if (views == 1) fprintf(stderr, "drawing in a process of its own: %d, by itself %d\n", [configuration.preferences _isEnabledForFeature:feature], before);
-              }
-              if (views == 2) {
-                  say(@"pane_begun", now()); watch = [PageWatch new];
-                  WKContentWorld *world = [WKContentWorld worldWithName:@"trial"];
-                  [configuration.userContentController addScriptMessageHandler:watch contentWorld:world name:@"trial"];
-                  [configuration.userContentController addUserScript:[[WKUserScript alloc] initWithSource:probe injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES inContentWorld:world]];
-              }
-              int number = views;
-              if (getenv("TRIAL_COMMANDS")) [configuration.userContentController addUserScript:[[WKUserScript alloc] initWithSource:counter injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
-              WKWebView *view = ((id (*)(id, SEL, CGRect, id))original)(self, command, frame, configuration);
-              if (getenv("TRIAL_COMMANDS")) { if (!all) all = [NSMutableArray new]; [all addObject:view]; }
-              if (getenv("TRIAL_SCALE")) [view _setOverrideDeviceScaleFactor:atof(getenv("TRIAL_SCALE"))];
-              if (number == 1 && !getenv("TRIAL_QUIET")) dispatch_async(dispatch_get_main_queue(), ^{ watchInterface(view); });
-              if (number == 2) {
-                  say(@"pane_made", now()); [view addObserver:watch forKeyPath:@"loading" options:0 context:NULL]; __block NSString *last = nil;
-                  [NSNotificationCenter.defaultCenter addObserverForName:NSViewFrameDidChangeNotification object:view queue:nil usingBlock:^(NSNotification *note) {
-                      NSRect place = view.frame, room = view.superview.bounds; NSString *text = [NSString stringWithFormat:@"pane_place x=%.0f y=%.0f w=%.0f h=%.0f in %.0fx%.0f flipped=%d hidden=%d", place.origin.x, place.origin.y, place.size.width, place.size.height, room.size.width, room.size.height, view.superview.flipped, view.hidden];
-                      if (![text isEqualToString:last]) { last = text; say(text, now()); }
-                  }];
-                  say([NSString stringWithFormat:@"pane_first x=%.0f w=%.0f h=%.0f", frame.origin.x, frame.size.width, frame.size.height], now());
-              }
-              return view;
-          }
-          __attribute__((constructor)) static void prepare(void) {
-              launched = atof(getenv("LAUNCHED") ?: "0") * 1000;
-              if (getenv("TRIAL_COMMANDS")) listenTo(getenv("TRIAL_COMMANDS"));
-              Method method = class_getInstanceMethod(WKWebView.class, @selector(initWithFrame:configuration:));
-              original = method_setImplementation(method, (IMP)replacement);
-          }
-          END_OF_FILE
-          cat >who.py <<'END_OF_FILE'
-          """who.py <spindump.txt> <pid of the app>: who runs and who waits for a processor while the app starts, in steps of 50 ms, and what the app's main thread does."""
-          import collections, re, sys
-          lines = open(sys.argv[1], errors="replace").read().splitlines(); app = sys.argv[2]
-          state = collections.defaultdict(collections.Counter); main = {}; group = thread = None; pages = []; first = None
-          def flush_group(name, pid):
-              if pid == app: return "Prompter"
-              if "WebContent" in name:
-                  if pid not in pages: pages.append(pid)
-                  return f"page {pid}"
-              for text, short in (("WebKit.GPU", "GPU"), ("WebKit.Networking", "network"), ("WindowServer", "windows"), ("kernel_task", "kernel"), ("launchd", "launchd"), ("spindump", "recorder"), ("SafariPlatform", "autofill")):
-                  if text in name: return short
-              return "others"
-          for l in lines:
-              m = re.match(r"Process:\s+(.*?) \[(\d+)\]", l)
-              if m: group = flush_group(m[1], m[2]); pid = m[2]; thread = ""; continue
-              if group is None: continue
-              if re.match(r"\s*Thread 0x", l): thread = l; continue
-              m = re.match(r"^(\s*)(\*?)(\d+)\s(.*?)\s(\d+)(?:-(\d+))?$", l)
-              if not m: continue
-              a, b = int(m[5]), int(m[6] or m[5])
-              if pid == app: first = a if first is None else min(first, a)
-              what = "running" if "(running)" in m[4] else "ready" if "(runnable)" in m[4] else None
-              if what:
-                  for s in range(a, b + 1): state[s][group, what] += 1; state[s]["all", what] += 1
-              if pid == app and "main-thread" in thread:
-                  for s in range(a, b + 1): main.setdefault(s, []).append(re.sub(r"\s\[0x[0-9a-f]+\]", "", m[4]).strip())
-          for l in lines[:40]:
-              if re.match(r"(Active cpus|Steps|Total CPU|Shared cache res|Duration Sampled)", l): print(l)
-          print("first sample of the app:", first)
-          groups = ["Prompter"] + [f"page {p}" for p in pages] + ["GPU", "network", "windows", "launchd", "kernel", "recorder", "autofill", "others"]
-          print("ms after launch | threads that run (+ that wait for a processor), average of 5 samples"); print("        " + "".join(f"{g[-10:]:>11}" for g in ["all"] + groups))
-          for t in range(0, 60):
-              span = [state[first + t * 5 + k] for k in range(5)]
-              def cell(g): r, w = sum(s[g, "running"] for s in span) / 5, sum(s[g, "ready"] for s in span) / 5; return "" if r + w == 0 else f"{r:.1f}+{w:.1f}"
-              print(f"{t * 50:6}  " + "".join(f"{cell(g):>11}" for g in ["all"] + groups))
-          def name(f): return re.sub(r"\s\+\s\d+\s\(.*", "", f)[:90]
-          def lib(f): m = re.search(r"\((\S+) \+ \d+\)", f); return m[1] if m else "?"
-          dull = re.compile(r"^start|^\?\?\?|objc_msgSend|_dispatch|dispatch_|CFRunLoop|__CFRUN|_DPS|nextEvent|NSApplication run|NSApplicationMain|kernel|mach_msg|^<|callout|block_invoke|performSelector|_CFX|CFNotification|NSNotification|xpc_|_xpc|NSXPC|_libxpc|semaphore|__ulock|main \+", re.I)
-          rows = []
-          for s in sorted(main):
-              st = main[s]; how = "runs" if any("(running)" in f for f in st) else "ready" if any("(runnable)" in f for f in st) else "waits"
-              tell = [f for f in st if not dull.search(name(f)) and not lib(f).startswith("kernel") and lib(f) not in ("libdispatch.dylib", "libxpc.dylib", "libsystem_kernel.dylib")]
-              rows.append((s, how, " > ".join(dict.fromkeys(name(f) for f in tell[:3])) or "-", " … " + " > ".join(name(f) for f in tell[-2:]) if len(tell) > 4 else ""))
-          print("the app's main thread"); a = None
-          for s, how, key, tail in rows + [(10**7, "", "", "")]:
-              if a and a[2] == key and s - a[1] <= 1: a[1] = s; a[3][how] += 1
-              else:
-                  if a and (a[0] - first) * 10 < 3000: print(f"{(a[0]-first)*10:5}-{(a[1]-first+1)*10:<5} {' '.join(f'{k}={v*10}' for k, v in a[3].items()):28} {a[2][:200]}{a[4][:130]}")
-                  a = [s, s, key, collections.Counter({how: 1}), tail]
-          END_OF_FILE
-          cat >record13.sh <<'END_OF_FILE'
-          #!/usr/bin/env bash
-          # record13.sh <version ...>: records everything that runs on the machine while the app starts, once for each version named, and sums it up.
-          set -uo pipefail
-          work="$(mktemp -d)"; output="$work/output.txt"; pid=""
-          trap '[[ -n "$pid" ]] && kill "$pid" 2>/dev/null; sudo -n rm -rf "$work"' EXIT
-          start_app() { # <version>
-            : >"$output"; home="$work/home-$1"; mkdir -p "$home"; LAUNCHED="$(perl -MTime::HiRes=time -e 'printf "%.3f", time')"; export LAUNCHED
-            HOME="$home" DRAWING=separate DYLD_INSERT_LIBRARIES="$PWD/trial.dylib" "apps/$1/Prompter.app/Contents/MacOS/prompter" > >(perl -MTime::HiRes=time -ne 'BEGIN { $| = 1 } printf "%d %s", (time - $ENV{LAUNCHED}) * 1000, $_' >"$output") 2>&1 & pid=$!
-          }
-          wait_for() { local end=$((SECONDS + 60)); until grep -qF "$1" "$output"; do ((SECONDS < end)) || { echo "!! '$1' did not come"; return 1; }; sleep 0.2; done; }
-          stop_app() { kill "$pid"; wait "$pid" 2>/dev/null; pid=""; sleep 3; }
-          for way in $(printf '%s\n' "$@" | sort -u); do for _ in 1 2; do start_app "$way"; wait_for " page_load"; sleep 2; stop_app; done; done # a warm start, as every day
-          number=0
-          for way in "$@"; do
-            number=$((number + 1)); echo "######## $number $way"
-            sudo -n spindump -notarget 6 10 -timeline -o "$work/spindump.txt" >"$work/spindump.log" 2>&1 & recorder=$!
-            sleep 1.5; start_app "$way"; app="$pid"; wait_for " page_load"; wait "$recorder"; sudo -n chmod a+r "$work/spindump.txt"
-            grep -E "event=(activation|settings_loaded|provider_pane)|trial [0-9-]+ (interface|pane|loading|loaded|editor |page_(start|paint|load))" "$output" | cut -c1-120
-            python3 who.py "$work/spindump.txt" "$app" | cut -c1-330
-            awk '/^Process: / { on = /prompter|WebKit/; seen = 1 } on || !seen' "$work/spindump.txt" >"$work/threads.txt"
-            echo "== packed $number-$way ($(wc -c <"$work/threads.txt" | tr -d ' ') bytes)"; gzip -9c "$work/threads.txt" | base64 | tr -d '\n' | fold -w 4000; echo; echo "== end of $number-$way"
-            stop_app; sudo -n rm -f "$work/spindump.txt"
-          done
-          END_OF_FILE
-          clang -dynamiclib -fobjc-arc -framework WebKit -framework AppKit -framework QuartzCore trial.m -o trial.dylib
-          tar -xzf apps.tgz && for app in apps/*/Prompter.app; do codesign --force --sign - "$app"; done
-          echo "== Machine"; sw_vers -productVersion; sysctl -n machdep.cpu.brand_string hw.physicalcpu
-          bash record13.sh early today early today early today
-
   build-intel:
     runs-on: macos-26-intel
     timeout-minutes: 60
@@ -484,32 +36,275 @@ jobs:
           APPLE_SIGNING_IDENTITY: "-"
           TARGET: x86_64-apple-darwin
         run: |
-          cat >first.patch <<'END_OF_FILE'
-          --- a/src-tauri/src/provider/preload.rs
-          +++ b/src-tauri/src/provider/preload.rs
-          @@ -16,7 +16,7 @@
-               // Before the task, because the lock around the settings panics inside one.
-               let provider = Provider::from_setting(settings::read_string(app, settings::PROVIDER_KEY));
-               let app = app.clone();
-          -    tauri::async_runtime::spawn(async move {
-          +    tauri::async_runtime::block_on(async move {
-                   let panes = app.state::<ProviderPanes>();
-                   let _operation = panes.begin_operation().await;
-                   if app.get_webview(provider.config().webview_label).is_some() {
-          END_OF_FILE
-          cat >commit.patch <<'END_OF_FILE'
+          cat >ask.patch <<'END_OF_PATCH'
+          --- a/contracts/ipc.json
+          +++ b/contracts/ipc.json
+          @@ -8,6 +8,9 @@
+                 "generation": 1,
+                 "action": "reload"
+               },
+          +    "preload_provider_webview": {
+          +      "provider": "gemini"
+          +    },
+               "show_provider_webview": {
+                 "provider": "chatgpt",
+                 "bounds": { "x": 270, "y": 48.5, "width": 910, "height": 590 }
+          @@ -126,10 +129,6 @@
+               "captureWarningCode": ["clipboard_restore_failed", "window_unavailable"]
+             },
+           
+          -  "defaults": {
+          -    "provider": "chatgpt"
+          -  },
+          -
+             "limits": {
+               "promptBytes": 1048576,
+               "providerPaneSize": 240,
+          --- a/src/app/bootstrap.test.ts
+          +++ b/src/app/bootstrap.test.ts
+          @@ -1,4 +1,5 @@
+           // @vitest-environment jsdom
+          +import { invoke } from "@tauri-apps/api/core";
+           import { beforeEach, describe, expect, it, vi } from "vitest";
+           import { useInstructionStore } from "../features/instructions/store";
+           import { useProviderStore } from "../features/providers/store";
+          @@ -9,10 +10,16 @@
+             entries: Record<string, unknown>;
+             recovery: unknown;
+             failLoad: boolean;
+          +  failPreload: boolean;
+           };
+           
+           const native = vi.hoisted(
+          -  (): NativeSettings => ({ entries: {}, recovery: null, failLoad: false }),
+          +  (): NativeSettings => ({
+          +    entries: {},
+          +    recovery: null,
+          +    failLoad: false,
+          +    failPreload: false,
+          +  }),
+           );
+           
+           vi.mock("@tauri-apps/api/core", () => ({
+          @@ -28,6 +35,11 @@
+                         recovery: native.recovery,
+                       });
+                 }
+          +      if (command === "preload_provider_webview") {
+          +        return native.failPreload
+          +          ? Promise.reject(new Error("preload failed"))
+          +          : Promise.resolve();
+          +      }
+                 return Promise.reject(new Error(`Unexpected command: ${command}`));
+               },
+             ),
+          @@ -68,6 +80,8 @@
+               native.entries = {};
+               native.recovery = null;
+               native.failLoad = false;
+          +    native.failPreload = false;
+          +    vi.mocked(invoke).mockClear();
+             });
+           
+             it("falls back to defaults when nothing is persisted", async () => {
+          @@ -127,6 +141,25 @@
+               expect((await boot()).provider).toBe("chatgpt");
+             });
+           
+          +  it.each([
+          +    ["gemini", { provider: "gemini" }],
+          +    ["chatgpt", {}],
+          +  ])("lets the page of %s load before the first render", async (provider, entries) => {
+          +    native.entries = entries;
+          +
+          +    await boot();
+          +
+          +    expect(invoke).toHaveBeenLastCalledWith("preload_provider_webview", {
+          +      provider,
+          +    });
+          +  });
+          +
+          +  it("starts without the early page when it cannot load", async () => {
+          +    native.failPreload = true;
+          +
+          +    expect((await boot()).problems).toEqual([]);
+          +  });
+          +
+             it("says what happened to a damaged settings file", async () => {
+               native.recovery = {
+                 keptAs: ["settings.damaged-1.json"],
+          --- a/src/app/bootstrap.ts
+          +++ b/src/app/bootstrap.ts
+          @@ -1,5 +1,6 @@
+           import { decodeStoredInstructions } from "../features/instructions/storage";
+           import { initializeInstructionStore } from "../features/instructions/store";
+          +import { providerGateway } from "../features/providers/gateway";
+           import { DEFAULT_PROVIDER, ProviderSchema } from "../features/providers/model";
+           import {
+             decodeStoredNewChatMode,
+          @@ -23,8 +24,9 @@
+           }
+           
+           /**
+          - * Fills the stores with the saved settings, before the first render. Returns
+          - * what the user should know about settings that could not be read.
+          + * Fills the stores with the saved settings, before the first render, and lets
+          + * the page of the saved provider load meanwhile. Returns what the user should
+          + * know about settings that could not be read.
+            */
+           export async function bootstrapStores(): Promise<string[]> {
+             const problems: string[] = [];
+          @@ -55,11 +57,15 @@
+           
+             initializeInstructionStore(instructions, entries.selectedInstructionId);
+             initializeSettingsStore(entries.theme);
+          +  const provider =
+          +    ProviderSchema.safeParse(entries.provider).data ?? DEFAULT_PROVIDER;
+             initializeProviderStore(
+          -    ProviderSchema.safeParse(entries.provider).data ?? DEFAULT_PROVIDER,
+          +    provider,
+               decodeStoredNewChatMode(entries.newChatMode),
+               newChat.overrides,
+               newChat.unreadable,
+             );
+          +  // If this fails, `useEmbeddedProvider` opens the page and says what is wrong.
+          +  void providerGateway.preload(provider).catch(() => undefined);
+             return problems;
+           }
+          --- a/src/app/contract.test.ts
+          +++ b/src/app/contract.test.ts
+          @@ -19,7 +19,6 @@
+             TAURI_EVENTS,
+           } from "../features/providers/gateway";
+           import {
+          -  DEFAULT_PROVIDER,
+             PROVIDER_NAVIGATION_ACTIONS,
+             PROVIDERS,
+             PromptFilledEventSchema,
+          @@ -128,6 +127,7 @@
+                 settingsGateway.write("theme", "dark"),
+                 providerGateway.getNavigationState("chatgpt"),
+                 providerGateway.controlNavigation("chatgpt", 1, "reload"),
+          +      providerGateway.preload("gemini"),
+                 providerGateway.show("chatgpt", bounds),
+                 providerGateway.resize("chatgpt", bounds),
+                 providerGateway.setVisibility("chatgpt", true),
+          @@ -175,10 +175,6 @@
+               ).toEqual(sorted(contract.values));
+             });
+           
+          -  it("holds the provider that opens unless another one was saved", () => {
+          -    expect({ provider: DEFAULT_PROVIDER }).toEqual(contract.defaults);
+          -  });
+          -
+             it("holds the limits and addresses the frontend checks", () => {
+               expect({
+                 promptBytes: MAX_PROMPT_BYTES,
+          --- a/src/features/providers/gateway.ts
+          +++ b/src/features/providers/gateway.ts
+          @@ -21,6 +21,7 @@
+             getProviderNavigationState: "get_provider_navigation_state",
+             openProviderNewChat: "open_provider_new_chat",
+             placePrompt: "place_prompt",
+          +  preloadProviderWebview: "preload_provider_webview",
+             resizeProviderWebview: "resize_provider_webview",
+             setProviderVisibility: "set_provider_visibility",
+             showProviderWebview: "show_provider_webview",
+          @@ -80,6 +81,11 @@
+               return requireProviderNavigationState(value, provider);
+             },
+           
+          +  /** Lets the page load out of sight, until `show` says where it belongs. */
+          +  preload(provider: Provider): Promise<void> {
+          +    return invoke(TAURI_COMMANDS.preloadProviderWebview, { provider });
+          +  },
+          +
+             show(provider: Provider, bounds: ProviderBounds): Promise<void> {
+               return invoke(TAURI_COMMANDS.showProviderWebview, { provider, bounds });
+             },
+          --- a/src/features/providers/model.ts
+          +++ b/src/features/providers/model.ts
+          @@ -7,7 +7,7 @@
+           
+           export const PROVIDER_ORDER = ProviderSchema.options;
+           
+          -/** The native side opens the same one while this page is still loading. */
+          +/** The one that opens unless another one was used last. */
+           export const DEFAULT_PROVIDER: Provider = "chatgpt";
+           
+           type ProviderInfo = {
+          --- a/src/features/providers/useEmbeddedProvider.ts
+          +++ b/src/features/providers/useEmbeddedProvider.ts
+          @@ -34,8 +34,8 @@
+           
+           // Shows the provider's pane over the host element and follows the layout. The
+           // pane is visible only while the window is presented and no dialog covers it.
+          -// The first request creates it, unless the native side has loaded the page
+          -// already while the interface was starting.
+          +// The first request creates it, unless `bootstrapStores` has let the page load
+          +// already.
+           //
+           // Layout is all this hook reports. Where the pane ends up is decided natively:
+           // the backend records each report as insets from the window's content edges and
+          @@ -123,8 +123,8 @@
+               // The message about a refused request, until one succeeds.
+               let refusal: number | null = null;
+           
+          -    // Until the state of the window is known, the pane stays as it is: the
+          -    // native side may have opened it already, and a hidden page loads slowly.
+          +    // Until the state of the window is known, the pane stays as it is: the page
+          +    // may be loading already, and a hidden page loads slowly.
+               if (mainWindowVisible === undefined) return;
+               if (!visible) {
+                 hidePane(provider);
+          --- a/src-tauri/capabilities/default.json
+          +++ b/src-tauri/capabilities/default.json
+          @@ -15,6 +15,7 @@
+               "core:app:allow-set-app-theme",
+               "allow-get-provider-navigation-state",
+               "allow-control-provider-navigation",
+          +    "allow-preload-provider-webview",
+               "allow-show-provider-webview",
+               "allow-resize-provider-webview",
+               "allow-set-provider-visibility",
+          --- /dev/null
+          +++ b/src-tauri/permissions/autogenerated/preload_provider_webview.toml
+          @@ -0,0 +1,11 @@
+          +# Automatically generated - DO NOT EDIT!
+          +
+          +[[permission]]
+          +identifier = "allow-preload-provider-webview"
+          +description = "Enables the preload_provider_webview command without any pre-configured scope."
+          +commands.allow = ["preload_provider_webview"]
+          +
+          +[[permission]]
+          +identifier = "deny-preload-provider-webview"
+          +description = "Denies the preload_provider_webview command without any pre-configured scope."
+          +commands.deny = ["preload_provider_webview"]
+          --- a/src-tauri/src/command_manifest.rs
+          +++ b/src-tauri/src/command_manifest.rs
+          @@ -18,6 +18,7 @@
+           define_app_commands!(
+               "get_provider_navigation_state" => get_provider_navigation_state,
+               "control_provider_navigation" => control_provider_navigation,
+          +    "preload_provider_webview" => preload_provider_webview,
+               "show_provider_webview" => show_provider_webview,
+               "resize_provider_webview" => resize_provider_webview,
+               "set_provider_visibility" => set_provider_visibility,
           --- a/src-tauri/src/lib.rs
           +++ b/src-tauri/src/lib.rs
-          @@ -15,6 +15,8 @@
-           
-           pub(crate) const MAIN_WINDOW_LABEL: &str = "main";
-           
-          +use tauri::Manager as _;
-          +
-           use app_lifecycle::{
-               get_app_lifecycle_status, set_launch_at_login, ActivationSource, AppLifecycleCoordinator,
+          @@ -20,8 +20,8 @@
            };
-          @@ -76,12 +78,16 @@
+           use provider::{
+               control_provider_navigation, get_provider_navigation_state, open_provider_new_chat,
+          -    place_prompt, resize_provider_webview, set_provider_visibility, show_provider_webview,
+          -    ProviderPanes, ProviderPlacement,
+          +    place_prompt, preload_provider_webview, resize_provider_webview, set_provider_visibility,
+          +    show_provider_webview, ProviderPanes, ProviderPlacement,
+           };
+           use quick_capture::{
+               acknowledge_quick_capture_outcomes, get_quick_capture_status, list_quick_capture_outcomes,
+          @@ -76,10 +76,6 @@
                        app_lifecycle::install_tray(app.handle());
                        app_lifecycle::install_quit_guard(app.handle());
                        quick_capture::initialize(app.handle());
@@ -519,31 +314,218 @@ jobs:
           -            }
                        Ok(())
                    })
-          +        .on_page_load(|webview, payload| {
-          +            if webview.label() == MAIN_WINDOW_LABEL
-          +                && payload.event() == tauri::webview::PageLoadEvent::Started
-          +                && app_lifecycle::is_main_window_shown(webview.app_handle())
-          +            {
-          +                provider::preload(webview.app_handle());
-          +            }
-          +        })
                    .build(tauri::generate_context!())
-                   .expect("error while building Prompter");
+          --- a/src-tauri/src/provider/config.rs
+          +++ b/src-tauri/src/provider/config.rs
+          @@ -70,10 +70,9 @@
+           ];
+           const GEMINI_IN_PANE_WINDOW_HOSTS: &[&str] = &["gemini.google.com", "accounts.google.com"];
            
-          END_OF_FILE
-          tar -xzf apps.tgz && cp -R apps/early apps/before
+          -#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
+          +#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
+           #[serde(rename_all = "lowercase")]
+           pub(crate) enum Provider {
+          -    #[default]
+               Chatgpt,
+               Gemini,
+           }
+          @@ -81,13 +80,6 @@
+           impl Provider {
+               pub(crate) const ALL: [Self; 2] = [Self::Chatgpt, Self::Gemini];
+           
+          -    /// The provider that the interface will ask for, given the saved setting.
+          -    pub(crate) fn from_setting(stored: Option<String>) -> Self {
+          -        stored
+          -            .and_then(|provider| provider.parse().ok())
+          -            .unwrap_or_default()
+          -    }
+          -
+               pub(crate) fn config(self) -> ProviderConfig {
+                   match self {
+                       Self::Chatgpt => ProviderConfig {
+          @@ -196,16 +188,6 @@
+                   }
+               }
+           
+          -    #[test]
+          -    fn a_start_opens_the_saved_provider_or_the_agreed_default() {
+          -        let saved = |setting: &str| Provider::from_setting(Some(setting.into()));
+          -
+          -        assert_eq!(saved("gemini"), Provider::Gemini);
+          -        for provider in [Provider::from_setting(None), saved("Gemini"), saved("")] {
+          -            assert_eq!(json!(provider), contract::entry("defaults", "provider"));
+          -        }
+          -    }
+          -
+               #[test]
+               fn provider_deserializes_from_the_frontend_contract() {
+                   assert_eq!(
+          --- a/src-tauri/src/provider/mod.rs
+          +++ b/src-tauri/src/provider/mod.rs
+          @@ -21,4 +21,4 @@
+           pub(crate) use navigation::{control_provider_navigation, get_provider_navigation_state};
+           pub(crate) use panes::ProviderPanes;
+           pub(crate) use placement::{schedule_refresh as schedule_placement_refresh, ProviderPlacement};
+          -pub(crate) use preload::preload;
+          +pub(crate) use preload::preload_provider_webview;
+          --- a/src-tauri/src/provider/panes.rs
+          +++ b/src-tauri/src/provider/panes.rs
+          @@ -41,9 +41,8 @@
+           
+           #[derive(Default)]
+           pub(crate) struct ProviderPanes {
+          -    /// Held for as long as a command, or the task that loads a page early,
+          -    /// creates, replaces, shows or fills a pane. Only then may a pane be opened
+          -    /// or retired.
+          +    /// Held by a command for as long as it creates, replaces, shows or fills a
+          +    /// pane. Only such a command opens or retires one.
+               operation: AsyncMutex<()>,
+               registry: Mutex<Registry>,
+           }
+          @@ -90,7 +89,7 @@
+           }
+           
+           impl ProviderPanes {
+          -    /// Waits until nobody else works on a pane.
+          +    /// Waits until no other command works on a pane.
+               pub(super) async fn begin_operation(&self) -> AsyncMutexGuard<'_, ()> {
+                   self.operation.lock().await
+               }
+          --- a/src-tauri/src/provider/preload.rs
+          +++ b/src-tauri/src/provider/preload.rs
+          @@ -1,46 +1,57 @@
+          -//! Loads the provider's page while the interface is still starting. Neither
+          -//! needs the other, so a start does not have to wait for them one by one.
+          +//! Loads the provider's page while the interface is still drawing itself, so that
+          +//! a start does not wait for them one by one.
+           
+           use log::{info, warn};
+          -use tauri::{AppHandle, Manager};
+          +use tauri::{AppHandle, Manager, State};
+           
+          -use super::{config::Provider, panes::ProviderPanes, placement, webview};
+          -use crate::settings;
+          +use super::{
+          +    config::Provider, error::ProviderCommandError, panes::ProviderPanes, placement, webview,
+          +};
+          +use crate::app_lifecycle;
+           
+          -/// Opens the provider that was used last, out of sight until the interface has
+          -/// a place for it.
+          +/// Opens the page of a provider out of sight, until the interface has a place for
+          +/// it. A page that is open already stays as it is.
+           ///
+          -/// Nothing depends on this pane. If it is missing, the interface creates one
+          -/// and reports what goes wrong then.
+          -pub(crate) fn preload(app: &AppHandle) {
+          -    // Before the task, because the lock around the settings panics inside one.
+          -    let provider = Provider::from_setting(settings::read_string(app, settings::PROVIDER_KEY));
+          -    let app = app.clone();
+          -    tauri::async_runtime::spawn(async move {
+          -        let panes = app.state::<ProviderPanes>();
+          -        let _operation = panes.begin_operation().await;
+          -        if app.get_webview(provider.config().webview_label).is_some() {
+          -            return;
+          -        }
+          +/// The interface asks for this as soon as it knows the provider. By then it has
+          +/// everything it needs from the main thread, which creating a pane blocks for a
+          +/// while. Any earlier, and the interface itself would have to wait.
+          +///
+          +/// Nothing depends on this pane. If it is missing, `show_provider_webview`
+          +/// creates one and reports what goes wrong then.
+          +#[tauri::command]
+          +pub(crate) async fn preload_provider_webview(
+          +    app: AppHandle,
+          +    panes: State<'_, ProviderPanes>,
+          +    provider: Provider,
+          +) -> Result<(), ProviderCommandError> {
+          +    // After a quiet start at login, nobody may want the page for hours.
+          +    if !app_lifecycle::is_main_window_shown(&app) {
+          +        return Ok(());
+          +    }
+          +
+          +    let _operation = panes.begin_operation().await;
+          +    if app.get_webview(provider.config().webview_label).is_some() {
+          +        return Ok(());
+          +    }
+           
+          -        let created = match placement::out_of_sight(&app) {
+          -            Ok(rect) => webview::create(&app, provider, rect).await,
+          -            Err(error) => Err(error),
+          -        };
+          -        match created {
+          -            // `scripts/check-app.sh` waits for this event. Without it, nobody
+          -            // would notice that the interface has to open the page itself.
+          -            Ok(()) => info!(
+          -                target: "prompter::provider",
+          -                "event=provider_preloaded provider={}",
+          -                provider.config().id
+          -            ),
+          -            Err(error) => warn!(
+          -                target: "prompter::provider",
+          -                "event=provider_preload_failed provider={} reason={}",
+          -                provider.config().id,
+          -                error.message
+          -            ),
+          -        }
+          -    });
+          +    let created = match placement::out_of_sight(&app) {
+          +        Ok(rect) => webview::create(&app, provider, rect).await,
+          +        Err(error) => Err(error),
+          +    };
+          +    match &created {
+          +        // `scripts/check-app.sh` waits for this event. Without it, nobody would
+          +        // notice that the page only loads once the interface has a place for it.
+          +        Ok(()) => info!(
+          +            target: "prompter::provider",
+          +            "event=provider_preloaded provider={}",
+          +            provider.config().id
+          +        ),
+          +        Err(error) => warn!(
+          +            target: "prompter::provider",
+          +            "event=provider_preload_failed provider={} reason={}",
+          +            provider.config().id,
+          +            error.message
+          +        ),
+          +    }
+          +    created
+           }
+          --- a/src-tauri/src/settings/mod.rs
+          +++ b/src-tauri/src/settings/mod.rs
+          @@ -25,7 +25,7 @@
+               "unreadablePresets",
+               "selectedInstructionId",
+               THEME_KEY,
+          -    PROVIDER_KEY,
+          +    "provider",
+               "newChatMode",
+               "newChatOverrides",
+               "unreadableNewChatOverrides",
+          @@ -35,10 +35,6 @@
+           /// reads it once, to apply it before the window is shown.
+           pub(crate) const THEME_KEY: &str = "theme";
+           
+          -/// The provider that was used last. The frontend writes it, and the Rust side
+          -/// reads it once, to load that page before the frontend is ready.
+          -pub(crate) const PROVIDER_KEY: &str = "provider";
+          -
+           /// The Quick Capture accelerator, owned by the Rust side.
+           pub(crate) const QUICK_CAPTURE_SHORTCUT_KEY: &str = "quickCaptureShortcut";
+           
+          END_OF_PATCH
+          tar -xzf apps.tgz
           cd tree && git log -1 --format="built from %H" && npm ci
-          for way in after first commit; do
-            [[ "$way" == after ]] || git apply "../$way.patch"
+          for way in ask; do
+            git apply ../$way.patch && git status --short
             CARGO_TARGET_DIR="$RUNNER_TEMP/target" npm run tauri build -- --target "$TARGET" --bundles app
-            mkdir -p "../apps/$way" && mv "$RUNNER_TEMP/target/$TARGET/release/bundle/macos/Prompter.app" "../apps/$way/"
-            git checkout -q -- src-tauri/src
+            mkdir -p ../apps/$way && mv "$RUNNER_TEMP/target/$TARGET/release/bundle/macos/Prompter.app" ../apps/$way/
+            git apply -R ../$way.patch
           done
-          cd .. && ls apps && tar -czf designs.tgz apps
+          cd .. && ls apps && tar -czf moments.tgz apps
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: designs-intel
-          path: designs.tgz
+          name: moments-intel
+          path: moments.tgz
           retention-days: 3
 
   build-arm:
@@ -571,32 +553,275 @@ jobs:
           APPLE_SIGNING_IDENTITY: "-"
           TARGET: aarch64-apple-darwin
         run: |
-          cat >first.patch <<'END_OF_FILE'
-          --- a/src-tauri/src/provider/preload.rs
-          +++ b/src-tauri/src/provider/preload.rs
-          @@ -16,7 +16,7 @@
-               // Before the task, because the lock around the settings panics inside one.
-               let provider = Provider::from_setting(settings::read_string(app, settings::PROVIDER_KEY));
-               let app = app.clone();
-          -    tauri::async_runtime::spawn(async move {
-          +    tauri::async_runtime::block_on(async move {
-                   let panes = app.state::<ProviderPanes>();
-                   let _operation = panes.begin_operation().await;
-                   if app.get_webview(provider.config().webview_label).is_some() {
-          END_OF_FILE
-          cat >commit.patch <<'END_OF_FILE'
+          cat >ask.patch <<'END_OF_PATCH'
+          --- a/contracts/ipc.json
+          +++ b/contracts/ipc.json
+          @@ -8,6 +8,9 @@
+                 "generation": 1,
+                 "action": "reload"
+               },
+          +    "preload_provider_webview": {
+          +      "provider": "gemini"
+          +    },
+               "show_provider_webview": {
+                 "provider": "chatgpt",
+                 "bounds": { "x": 270, "y": 48.5, "width": 910, "height": 590 }
+          @@ -126,10 +129,6 @@
+               "captureWarningCode": ["clipboard_restore_failed", "window_unavailable"]
+             },
+           
+          -  "defaults": {
+          -    "provider": "chatgpt"
+          -  },
+          -
+             "limits": {
+               "promptBytes": 1048576,
+               "providerPaneSize": 240,
+          --- a/src/app/bootstrap.test.ts
+          +++ b/src/app/bootstrap.test.ts
+          @@ -1,4 +1,5 @@
+           // @vitest-environment jsdom
+          +import { invoke } from "@tauri-apps/api/core";
+           import { beforeEach, describe, expect, it, vi } from "vitest";
+           import { useInstructionStore } from "../features/instructions/store";
+           import { useProviderStore } from "../features/providers/store";
+          @@ -9,10 +10,16 @@
+             entries: Record<string, unknown>;
+             recovery: unknown;
+             failLoad: boolean;
+          +  failPreload: boolean;
+           };
+           
+           const native = vi.hoisted(
+          -  (): NativeSettings => ({ entries: {}, recovery: null, failLoad: false }),
+          +  (): NativeSettings => ({
+          +    entries: {},
+          +    recovery: null,
+          +    failLoad: false,
+          +    failPreload: false,
+          +  }),
+           );
+           
+           vi.mock("@tauri-apps/api/core", () => ({
+          @@ -28,6 +35,11 @@
+                         recovery: native.recovery,
+                       });
+                 }
+          +      if (command === "preload_provider_webview") {
+          +        return native.failPreload
+          +          ? Promise.reject(new Error("preload failed"))
+          +          : Promise.resolve();
+          +      }
+                 return Promise.reject(new Error(`Unexpected command: ${command}`));
+               },
+             ),
+          @@ -68,6 +80,8 @@
+               native.entries = {};
+               native.recovery = null;
+               native.failLoad = false;
+          +    native.failPreload = false;
+          +    vi.mocked(invoke).mockClear();
+             });
+           
+             it("falls back to defaults when nothing is persisted", async () => {
+          @@ -127,6 +141,25 @@
+               expect((await boot()).provider).toBe("chatgpt");
+             });
+           
+          +  it.each([
+          +    ["gemini", { provider: "gemini" }],
+          +    ["chatgpt", {}],
+          +  ])("lets the page of %s load before the first render", async (provider, entries) => {
+          +    native.entries = entries;
+          +
+          +    await boot();
+          +
+          +    expect(invoke).toHaveBeenLastCalledWith("preload_provider_webview", {
+          +      provider,
+          +    });
+          +  });
+          +
+          +  it("starts without the early page when it cannot load", async () => {
+          +    native.failPreload = true;
+          +
+          +    expect((await boot()).problems).toEqual([]);
+          +  });
+          +
+             it("says what happened to a damaged settings file", async () => {
+               native.recovery = {
+                 keptAs: ["settings.damaged-1.json"],
+          --- a/src/app/bootstrap.ts
+          +++ b/src/app/bootstrap.ts
+          @@ -1,5 +1,6 @@
+           import { decodeStoredInstructions } from "../features/instructions/storage";
+           import { initializeInstructionStore } from "../features/instructions/store";
+          +import { providerGateway } from "../features/providers/gateway";
+           import { DEFAULT_PROVIDER, ProviderSchema } from "../features/providers/model";
+           import {
+             decodeStoredNewChatMode,
+          @@ -23,8 +24,9 @@
+           }
+           
+           /**
+          - * Fills the stores with the saved settings, before the first render. Returns
+          - * what the user should know about settings that could not be read.
+          + * Fills the stores with the saved settings, before the first render, and lets
+          + * the page of the saved provider load meanwhile. Returns what the user should
+          + * know about settings that could not be read.
+            */
+           export async function bootstrapStores(): Promise<string[]> {
+             const problems: string[] = [];
+          @@ -55,11 +57,15 @@
+           
+             initializeInstructionStore(instructions, entries.selectedInstructionId);
+             initializeSettingsStore(entries.theme);
+          +  const provider =
+          +    ProviderSchema.safeParse(entries.provider).data ?? DEFAULT_PROVIDER;
+             initializeProviderStore(
+          -    ProviderSchema.safeParse(entries.provider).data ?? DEFAULT_PROVIDER,
+          +    provider,
+               decodeStoredNewChatMode(entries.newChatMode),
+               newChat.overrides,
+               newChat.unreadable,
+             );
+          +  // If this fails, `useEmbeddedProvider` opens the page and says what is wrong.
+          +  void providerGateway.preload(provider).catch(() => undefined);
+             return problems;
+           }
+          --- a/src/app/contract.test.ts
+          +++ b/src/app/contract.test.ts
+          @@ -19,7 +19,6 @@
+             TAURI_EVENTS,
+           } from "../features/providers/gateway";
+           import {
+          -  DEFAULT_PROVIDER,
+             PROVIDER_NAVIGATION_ACTIONS,
+             PROVIDERS,
+             PromptFilledEventSchema,
+          @@ -128,6 +127,7 @@
+                 settingsGateway.write("theme", "dark"),
+                 providerGateway.getNavigationState("chatgpt"),
+                 providerGateway.controlNavigation("chatgpt", 1, "reload"),
+          +      providerGateway.preload("gemini"),
+                 providerGateway.show("chatgpt", bounds),
+                 providerGateway.resize("chatgpt", bounds),
+                 providerGateway.setVisibility("chatgpt", true),
+          @@ -175,10 +175,6 @@
+               ).toEqual(sorted(contract.values));
+             });
+           
+          -  it("holds the provider that opens unless another one was saved", () => {
+          -    expect({ provider: DEFAULT_PROVIDER }).toEqual(contract.defaults);
+          -  });
+          -
+             it("holds the limits and addresses the frontend checks", () => {
+               expect({
+                 promptBytes: MAX_PROMPT_BYTES,
+          --- a/src/features/providers/gateway.ts
+          +++ b/src/features/providers/gateway.ts
+          @@ -21,6 +21,7 @@
+             getProviderNavigationState: "get_provider_navigation_state",
+             openProviderNewChat: "open_provider_new_chat",
+             placePrompt: "place_prompt",
+          +  preloadProviderWebview: "preload_provider_webview",
+             resizeProviderWebview: "resize_provider_webview",
+             setProviderVisibility: "set_provider_visibility",
+             showProviderWebview: "show_provider_webview",
+          @@ -80,6 +81,11 @@
+               return requireProviderNavigationState(value, provider);
+             },
+           
+          +  /** Lets the page load out of sight, until `show` says where it belongs. */
+          +  preload(provider: Provider): Promise<void> {
+          +    return invoke(TAURI_COMMANDS.preloadProviderWebview, { provider });
+          +  },
+          +
+             show(provider: Provider, bounds: ProviderBounds): Promise<void> {
+               return invoke(TAURI_COMMANDS.showProviderWebview, { provider, bounds });
+             },
+          --- a/src/features/providers/model.ts
+          +++ b/src/features/providers/model.ts
+          @@ -7,7 +7,7 @@
+           
+           export const PROVIDER_ORDER = ProviderSchema.options;
+           
+          -/** The native side opens the same one while this page is still loading. */
+          +/** The one that opens unless another one was used last. */
+           export const DEFAULT_PROVIDER: Provider = "chatgpt";
+           
+           type ProviderInfo = {
+          --- a/src/features/providers/useEmbeddedProvider.ts
+          +++ b/src/features/providers/useEmbeddedProvider.ts
+          @@ -34,8 +34,8 @@
+           
+           // Shows the provider's pane over the host element and follows the layout. The
+           // pane is visible only while the window is presented and no dialog covers it.
+          -// The first request creates it, unless the native side has loaded the page
+          -// already while the interface was starting.
+          +// The first request creates it, unless `bootstrapStores` has let the page load
+          +// already.
+           //
+           // Layout is all this hook reports. Where the pane ends up is decided natively:
+           // the backend records each report as insets from the window's content edges and
+          @@ -123,8 +123,8 @@
+               // The message about a refused request, until one succeeds.
+               let refusal: number | null = null;
+           
+          -    // Until the state of the window is known, the pane stays as it is: the
+          -    // native side may have opened it already, and a hidden page loads slowly.
+          +    // Until the state of the window is known, the pane stays as it is: the page
+          +    // may be loading already, and a hidden page loads slowly.
+               if (mainWindowVisible === undefined) return;
+               if (!visible) {
+                 hidePane(provider);
+          --- a/src-tauri/capabilities/default.json
+          +++ b/src-tauri/capabilities/default.json
+          @@ -15,6 +15,7 @@
+               "core:app:allow-set-app-theme",
+               "allow-get-provider-navigation-state",
+               "allow-control-provider-navigation",
+          +    "allow-preload-provider-webview",
+               "allow-show-provider-webview",
+               "allow-resize-provider-webview",
+               "allow-set-provider-visibility",
+          --- /dev/null
+          +++ b/src-tauri/permissions/autogenerated/preload_provider_webview.toml
+          @@ -0,0 +1,11 @@
+          +# Automatically generated - DO NOT EDIT!
+          +
+          +[[permission]]
+          +identifier = "allow-preload-provider-webview"
+          +description = "Enables the preload_provider_webview command without any pre-configured scope."
+          +commands.allow = ["preload_provider_webview"]
+          +
+          +[[permission]]
+          +identifier = "deny-preload-provider-webview"
+          +description = "Denies the preload_provider_webview command without any pre-configured scope."
+          +commands.deny = ["preload_provider_webview"]
+          --- a/src-tauri/src/command_manifest.rs
+          +++ b/src-tauri/src/command_manifest.rs
+          @@ -18,6 +18,7 @@
+           define_app_commands!(
+               "get_provider_navigation_state" => get_provider_navigation_state,
+               "control_provider_navigation" => control_provider_navigation,
+          +    "preload_provider_webview" => preload_provider_webview,
+               "show_provider_webview" => show_provider_webview,
+               "resize_provider_webview" => resize_provider_webview,
+               "set_provider_visibility" => set_provider_visibility,
           --- a/src-tauri/src/lib.rs
           +++ b/src-tauri/src/lib.rs
-          @@ -15,6 +15,8 @@
-           
-           pub(crate) const MAIN_WINDOW_LABEL: &str = "main";
-           
-          +use tauri::Manager as _;
-          +
-           use app_lifecycle::{
-               get_app_lifecycle_status, set_launch_at_login, ActivationSource, AppLifecycleCoordinator,
+          @@ -20,8 +20,8 @@
            };
-          @@ -76,12 +78,16 @@
+           use provider::{
+               control_provider_navigation, get_provider_navigation_state, open_provider_new_chat,
+          -    place_prompt, resize_provider_webview, set_provider_visibility, show_provider_webview,
+          -    ProviderPanes, ProviderPlacement,
+          +    place_prompt, preload_provider_webview, resize_provider_webview, set_provider_visibility,
+          +    show_provider_webview, ProviderPanes, ProviderPlacement,
+           };
+           use quick_capture::{
+               acknowledge_quick_capture_outcomes, get_quick_capture_status, list_quick_capture_outcomes,
+          @@ -76,10 +76,6 @@
                        app_lifecycle::install_tray(app.handle());
                        app_lifecycle::install_quit_guard(app.handle());
                        quick_capture::initialize(app.handle());
@@ -606,37 +831,224 @@ jobs:
           -            }
                        Ok(())
                    })
-          +        .on_page_load(|webview, payload| {
-          +            if webview.label() == MAIN_WINDOW_LABEL
-          +                && payload.event() == tauri::webview::PageLoadEvent::Started
-          +                && app_lifecycle::is_main_window_shown(webview.app_handle())
-          +            {
-          +                provider::preload(webview.app_handle());
-          +            }
-          +        })
                    .build(tauri::generate_context!())
-                   .expect("error while building Prompter");
+          --- a/src-tauri/src/provider/config.rs
+          +++ b/src-tauri/src/provider/config.rs
+          @@ -70,10 +70,9 @@
+           ];
+           const GEMINI_IN_PANE_WINDOW_HOSTS: &[&str] = &["gemini.google.com", "accounts.google.com"];
            
-          END_OF_FILE
-          tar -xzf apps.tgz && cp -R apps/early apps/before
+          -#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
+          +#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
+           #[serde(rename_all = "lowercase")]
+           pub(crate) enum Provider {
+          -    #[default]
+               Chatgpt,
+               Gemini,
+           }
+          @@ -81,13 +80,6 @@
+           impl Provider {
+               pub(crate) const ALL: [Self; 2] = [Self::Chatgpt, Self::Gemini];
+           
+          -    /// The provider that the interface will ask for, given the saved setting.
+          -    pub(crate) fn from_setting(stored: Option<String>) -> Self {
+          -        stored
+          -            .and_then(|provider| provider.parse().ok())
+          -            .unwrap_or_default()
+          -    }
+          -
+               pub(crate) fn config(self) -> ProviderConfig {
+                   match self {
+                       Self::Chatgpt => ProviderConfig {
+          @@ -196,16 +188,6 @@
+                   }
+               }
+           
+          -    #[test]
+          -    fn a_start_opens_the_saved_provider_or_the_agreed_default() {
+          -        let saved = |setting: &str| Provider::from_setting(Some(setting.into()));
+          -
+          -        assert_eq!(saved("gemini"), Provider::Gemini);
+          -        for provider in [Provider::from_setting(None), saved("Gemini"), saved("")] {
+          -            assert_eq!(json!(provider), contract::entry("defaults", "provider"));
+          -        }
+          -    }
+          -
+               #[test]
+               fn provider_deserializes_from_the_frontend_contract() {
+                   assert_eq!(
+          --- a/src-tauri/src/provider/mod.rs
+          +++ b/src-tauri/src/provider/mod.rs
+          @@ -21,4 +21,4 @@
+           pub(crate) use navigation::{control_provider_navigation, get_provider_navigation_state};
+           pub(crate) use panes::ProviderPanes;
+           pub(crate) use placement::{schedule_refresh as schedule_placement_refresh, ProviderPlacement};
+          -pub(crate) use preload::preload;
+          +pub(crate) use preload::preload_provider_webview;
+          --- a/src-tauri/src/provider/panes.rs
+          +++ b/src-tauri/src/provider/panes.rs
+          @@ -41,9 +41,8 @@
+           
+           #[derive(Default)]
+           pub(crate) struct ProviderPanes {
+          -    /// Held for as long as a command, or the task that loads a page early,
+          -    /// creates, replaces, shows or fills a pane. Only then may a pane be opened
+          -    /// or retired.
+          +    /// Held by a command for as long as it creates, replaces, shows or fills a
+          +    /// pane. Only such a command opens or retires one.
+               operation: AsyncMutex<()>,
+               registry: Mutex<Registry>,
+           }
+          @@ -90,7 +89,7 @@
+           }
+           
+           impl ProviderPanes {
+          -    /// Waits until nobody else works on a pane.
+          +    /// Waits until no other command works on a pane.
+               pub(super) async fn begin_operation(&self) -> AsyncMutexGuard<'_, ()> {
+                   self.operation.lock().await
+               }
+          --- a/src-tauri/src/provider/preload.rs
+          +++ b/src-tauri/src/provider/preload.rs
+          @@ -1,46 +1,57 @@
+          -//! Loads the provider's page while the interface is still starting. Neither
+          -//! needs the other, so a start does not have to wait for them one by one.
+          +//! Loads the provider's page while the interface is still drawing itself, so that
+          +//! a start does not wait for them one by one.
+           
+           use log::{info, warn};
+          -use tauri::{AppHandle, Manager};
+          +use tauri::{AppHandle, Manager, State};
+           
+          -use super::{config::Provider, panes::ProviderPanes, placement, webview};
+          -use crate::settings;
+          +use super::{
+          +    config::Provider, error::ProviderCommandError, panes::ProviderPanes, placement, webview,
+          +};
+          +use crate::app_lifecycle;
+           
+          -/// Opens the provider that was used last, out of sight until the interface has
+          -/// a place for it.
+          +/// Opens the page of a provider out of sight, until the interface has a place for
+          +/// it. A page that is open already stays as it is.
+           ///
+          -/// Nothing depends on this pane. If it is missing, the interface creates one
+          -/// and reports what goes wrong then.
+          -pub(crate) fn preload(app: &AppHandle) {
+          -    // Before the task, because the lock around the settings panics inside one.
+          -    let provider = Provider::from_setting(settings::read_string(app, settings::PROVIDER_KEY));
+          -    let app = app.clone();
+          -    tauri::async_runtime::spawn(async move {
+          -        let panes = app.state::<ProviderPanes>();
+          -        let _operation = panes.begin_operation().await;
+          -        if app.get_webview(provider.config().webview_label).is_some() {
+          -            return;
+          -        }
+          +/// The interface asks for this as soon as it knows the provider. By then it has
+          +/// everything it needs from the main thread, which creating a pane blocks for a
+          +/// while. Any earlier, and the interface itself would have to wait.
+          +///
+          +/// Nothing depends on this pane. If it is missing, `show_provider_webview`
+          +/// creates one and reports what goes wrong then.
+          +#[tauri::command]
+          +pub(crate) async fn preload_provider_webview(
+          +    app: AppHandle,
+          +    panes: State<'_, ProviderPanes>,
+          +    provider: Provider,
+          +) -> Result<(), ProviderCommandError> {
+          +    // After a quiet start at login, nobody may want the page for hours.
+          +    if !app_lifecycle::is_main_window_shown(&app) {
+          +        return Ok(());
+          +    }
+          +
+          +    let _operation = panes.begin_operation().await;
+          +    if app.get_webview(provider.config().webview_label).is_some() {
+          +        return Ok(());
+          +    }
+           
+          -        let created = match placement::out_of_sight(&app) {
+          -            Ok(rect) => webview::create(&app, provider, rect).await,
+          -            Err(error) => Err(error),
+          -        };
+          -        match created {
+          -            // `scripts/check-app.sh` waits for this event. Without it, nobody
+          -            // would notice that the interface has to open the page itself.
+          -            Ok(()) => info!(
+          -                target: "prompter::provider",
+          -                "event=provider_preloaded provider={}",
+          -                provider.config().id
+          -            ),
+          -            Err(error) => warn!(
+          -                target: "prompter::provider",
+          -                "event=provider_preload_failed provider={} reason={}",
+          -                provider.config().id,
+          -                error.message
+          -            ),
+          -        }
+          -    });
+          +    let created = match placement::out_of_sight(&app) {
+          +        Ok(rect) => webview::create(&app, provider, rect).await,
+          +        Err(error) => Err(error),
+          +    };
+          +    match &created {
+          +        // `scripts/check-app.sh` waits for this event. Without it, nobody would
+          +        // notice that the page only loads once the interface has a place for it.
+          +        Ok(()) => info!(
+          +            target: "prompter::provider",
+          +            "event=provider_preloaded provider={}",
+          +            provider.config().id
+          +        ),
+          +        Err(error) => warn!(
+          +            target: "prompter::provider",
+          +            "event=provider_preload_failed provider={} reason={}",
+          +            provider.config().id,
+          +            error.message
+          +        ),
+          +    }
+          +    created
+           }
+          --- a/src-tauri/src/settings/mod.rs
+          +++ b/src-tauri/src/settings/mod.rs
+          @@ -25,7 +25,7 @@
+               "unreadablePresets",
+               "selectedInstructionId",
+               THEME_KEY,
+          -    PROVIDER_KEY,
+          +    "provider",
+               "newChatMode",
+               "newChatOverrides",
+               "unreadableNewChatOverrides",
+          @@ -35,10 +35,6 @@
+           /// reads it once, to apply it before the window is shown.
+           pub(crate) const THEME_KEY: &str = "theme";
+           
+          -/// The provider that was used last. The frontend writes it, and the Rust side
+          -/// reads it once, to load that page before the frontend is ready.
+          -pub(crate) const PROVIDER_KEY: &str = "provider";
+          -
+           /// The Quick Capture accelerator, owned by the Rust side.
+           pub(crate) const QUICK_CAPTURE_SHORTCUT_KEY: &str = "quickCaptureShortcut";
+           
+          END_OF_PATCH
+          tar -xzf apps.tgz
           cd tree && git log -1 --format="built from %H" && npm ci
-          for way in after first commit; do
-            [[ "$way" == after ]] || git apply "../$way.patch"
+          for way in ask; do
+            git apply ../$way.patch && git status --short
             CARGO_TARGET_DIR="$RUNNER_TEMP/target" npm run tauri build -- --target "$TARGET" --bundles app
-            mkdir -p "../apps/$way" && mv "$RUNNER_TEMP/target/$TARGET/release/bundle/macos/Prompter.app" "../apps/$way/"
-            git checkout -q -- src-tauri/src
+            mkdir -p ../apps/$way && mv "$RUNNER_TEMP/target/$TARGET/release/bundle/macos/Prompter.app" ../apps/$way/
+            git apply -R ../$way.patch
           done
-          cd .. && ls apps && tar -czf designs.tgz apps
+          cd .. && ls apps && tar -czf moments.tgz apps
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: designs-arm
-          path: designs.tgz
+          name: moments-arm
+          path: moments.tgz
           retention-days: 3
 
   compare-intel:
     needs: build-intel
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -646,7 +1058,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: designs-intel
+          name: moments-intel
       - env:
           DRAWN: ${{ matrix.drawing }}
         run: |
@@ -657,6 +1069,7 @@ jobs:
           #import <QuartzCore/QuartzCore.h>
           #import <objc/runtime.h>
           #import <fcntl.h>
+          #import <mach/mach.h>
           @interface _WKFeature : NSObject
           @property (nonatomic, readonly, copy) NSString *key;
           @end
@@ -671,7 +1084,17 @@ jobs:
           @end
           static double launched;
           static double now(void) { return [NSDate date].timeIntervalSince1970 * 1000; }
-          static void say(NSString *name, double time) { fprintf(stderr, "trial %.0f %s\n", time - launched, name.UTF8String); }
+          static host_cpu_load_info_data_t before;
+          static host_cpu_load_info_data_t ticks(void) { static mach_port_t host; if (!host) host = mach_host_self(); host_cpu_load_info_data_t t = {{0}}; mach_msg_type_number_t n = HOST_CPU_LOAD_INFO_COUNT; host_statistics(host, HOST_CPU_LOAD_INFO, (host_info_t)&t, &n); return t; }
+          // How much of all processors was free since the launch, whoever used the rest.
+          static void sayFree(const char *event) {
+              host_cpu_load_info_data_t t = ticks(); double all = 0, idle = 0;
+              for (int i = 0; i < CPU_STATE_MAX; i++) { double d = (natural_t)(t.cpu_ticks[i] - before.cpu_ticks[i]); all += d; if (i == CPU_STATE_IDLE) idle = d; }
+              fprintf(stderr, "trial 0 free %s %.0f\n", event, all ? idle * 100 / all : -1);
+          }
+          static void say(NSString *name, double time) {
+              if ([name isEqualToString:@"interface_on_screen"] || [name isEqualToString:@"page_load"]) sayFree(name.UTF8String);
+              fprintf(stderr, "trial %.0f %s\n", time - launched, name.UTF8String); }
           static void later(void (^block)(void)) { dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_MSEC), dispatch_get_main_queue(), block); }
           static void watchInterface(WKWebView *view) {
               if (!view.URL || view.loading) { later(^{ watchInterface(view); }); return; }
@@ -777,7 +1200,7 @@ jobs:
               return view;
           }
           __attribute__((constructor)) static void prepare(void) {
-              launched = atof(getenv("LAUNCHED") ?: "0") * 1000;
+              launched = atof(getenv("LAUNCHED") ?: "0") * 1000; before = ticks();
               if (getenv("TRIAL_COMMANDS")) listenTo(getenv("TRIAL_COMMANDS"));
               Method method = class_getInstanceMethod(WKWebView.class, @selector(initWithFrame:configuration:));
               original = method_setImplementation(method, (IMP)replacement);
@@ -810,15 +1233,21 @@ jobs:
           check() { # <version>
             if grep -qE "event=unrecoverable_panic|panicked|event=provider_preload_failed" "$output"; then echo "!! $1 failed"; grep -E "panic|failed" "$output" | cut -c1-300; exit 1; fi
             local first; first="$(grep -m 1 -o "pane_first x=[-0-9]*" "$output")"
-            case "$1" in today) [[ -n "$first" && "$first" != "pane_first x=-20000" ]] ;; *) [[ "$first" == "pane_first x=-20000" ]] ;; esac || { echo "!! $1 is not in effect: $first"; cut -c1-300 "$output"; exit 1; }
+            case "$1" in today) [[ -n "$first" && "$first" != "pane_first x=-20000" ]] ;; early) [[ "$first" == "pane_first x=-20000" ]] ;; *) [[ "$first" == "pane_first x=-20000" ]] || echo "LATE $1: the interface opened the page itself: $first" ;; esac || { echo "!! $1 is not in effect: $first"; cut -c1-300 "$output"; exit 1; }
           }
+          free() { top -l 2 -s 1 -n 0 | awk '/^CPU usage/ { v = $7 } END { print int(v) }'; }
+          busiest() { top -l 2 -s 3 -n 8 -o cpu -stats command,cpu,pid | awk '/^COMMAND/ { t++; next } t == 2 { printf " %s |", $0 }' | tr -s ' '; }
+          # A Mac that has just started is busy with itself. Waits until enough is free, at most the seconds given.
+          quiet() { local end=$((SECONDS + $1)) f; while f="$(free)"; ((f < 85)); do ((SECONDS < end)) || break; sleep 2; done; echo "$f"; }
+          echo "BUSY at first: free $(free) $(busiest)"; sudo -n mdutil -a -i off >/dev/null 2>&1; quiet 300 >/dev/null; echo "BUSY after $SECONDS s: free $(free) $(busiest)"
           echo "FIELDS round way window settings built screen begun made created shown start paint dom load editor loaded"
           for ((round = 0; round <= rounds; round++)); do
             for ((i = 0; i < ${#ways[@]}; i++)); do
               way="${ways[(i + round) % ${#ways[@]}]}"
-              start_app "$way"; wait_for "event=provider_pane_created" 40; [[ "$way" == today ]] || wait_for "event=provider_pane_shown" 20
+              ready="$(quiet 20)"; start_app "$way"; wait_for "event=provider_pane_created" 40; [[ "$way" == today ]] || wait_for "event=provider_pane_shown" 20
               wait_for " page_load" 25; wait_for " editor" 6; wait_for " interface_on_screen" 10; sleep 2; check "$way"
               echo "START $round $way $(at "event=activation source=startup") $(at event=settings_loaded) $(said interface_built) $(said interface_on_screen) $(said pane_begun) $(said pane_made) $(at event=provider_pane_created) $(at event=provider_pane_shown) $(said_last page_start) $(said page_paint) $(said_last page_dom) $(said page_load) $(said editor) $(said_last loaded) CPU$(work_done)"
+              echo "FREE $round $way before $ready screen $(awk '$4 == "free" && $5 == "interface_on_screen" { print $6; exit }' "$output") load $(awk '$4 == "free" && $5 == "page_load" { print $6; exit }' "$output")"
               if ((round == 0)); then grep "drawing in" "$output"; grep -E "trial|provider|failed" "$output" | cut -c1-900 | sed "s/^/FIRST $way /"; fi
               if ((round == 1)); then grep -E "pane_place|page_visible|page_hidden|page_is|editor_is" "$output" | cut -c1-900 | sed "s/^/PLACE $way /"; fi
               stop_app
@@ -829,15 +1258,16 @@ jobs:
             echo "MEMORY $way$(memory)"; stop_app
           done
           END_OF_FILE
+
           clang -dynamiclib -fobjc-arc -framework WebKit -framework AppKit -framework QuartzCore trial.m -o trial.dylib
-          tar -xzf designs.tgz && for app in apps/*/Prompter.app; do codesign --force --sign - "$app"; done
+          tar -xzf moments.tgz && for app in apps/*/Prompter.app; do codesign --force --sign - "$app"; done
           echo "== Machine"; sw_vers -productVersion; sysctl -n machdep.cpu.brand_string hw.physicalcpu
-          bash compare.sh 16 "$DRAWN" chatgpt today early first commit
+          bash compare.sh 20 "$DRAWN" chatgpt today early ask && bash compare.sh 6 "$DRAWN" gemini today early ask
 
   compare-arm:
     needs: build-arm
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -847,7 +1277,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: designs-arm
+          name: moments-arm
       - env:
           DRAWN: ${{ matrix.drawing }}
         run: |
@@ -858,6 +1288,7 @@ jobs:
           #import <QuartzCore/QuartzCore.h>
           #import <objc/runtime.h>
           #import <fcntl.h>
+          #import <mach/mach.h>
           @interface _WKFeature : NSObject
           @property (nonatomic, readonly, copy) NSString *key;
           @end
@@ -872,7 +1303,17 @@ jobs:
           @end
           static double launched;
           static double now(void) { return [NSDate date].timeIntervalSince1970 * 1000; }
-          static void say(NSString *name, double time) { fprintf(stderr, "trial %.0f %s\n", time - launched, name.UTF8String); }
+          static host_cpu_load_info_data_t before;
+          static host_cpu_load_info_data_t ticks(void) { static mach_port_t host; if (!host) host = mach_host_self(); host_cpu_load_info_data_t t = {{0}}; mach_msg_type_number_t n = HOST_CPU_LOAD_INFO_COUNT; host_statistics(host, HOST_CPU_LOAD_INFO, (host_info_t)&t, &n); return t; }
+          // How much of all processors was free since the launch, whoever used the rest.
+          static void sayFree(const char *event) {
+              host_cpu_load_info_data_t t = ticks(); double all = 0, idle = 0;
+              for (int i = 0; i < CPU_STATE_MAX; i++) { double d = (natural_t)(t.cpu_ticks[i] - before.cpu_ticks[i]); all += d; if (i == CPU_STATE_IDLE) idle = d; }
+              fprintf(stderr, "trial 0 free %s %.0f\n", event, all ? idle * 100 / all : -1);
+          }
+          static void say(NSString *name, double time) {
+              if ([name isEqualToString:@"interface_on_screen"] || [name isEqualToString:@"page_load"]) sayFree(name.UTF8String);
+              fprintf(stderr, "trial %.0f %s\n", time - launched, name.UTF8String); }
           static void later(void (^block)(void)) { dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_MSEC), dispatch_get_main_queue(), block); }
           static void watchInterface(WKWebView *view) {
               if (!view.URL || view.loading) { later(^{ watchInterface(view); }); return; }
@@ -978,7 +1419,7 @@ jobs:
               return view;
           }
           __attribute__((constructor)) static void prepare(void) {
-              launched = atof(getenv("LAUNCHED") ?: "0") * 1000;
+              launched = atof(getenv("LAUNCHED") ?: "0") * 1000; before = ticks();
               if (getenv("TRIAL_COMMANDS")) listenTo(getenv("TRIAL_COMMANDS"));
               Method method = class_getInstanceMethod(WKWebView.class, @selector(initWithFrame:configuration:));
               original = method_setImplementation(method, (IMP)replacement);
@@ -1011,15 +1452,21 @@ jobs:
           check() { # <version>
             if grep -qE "event=unrecoverable_panic|panicked|event=provider_preload_failed" "$output"; then echo "!! $1 failed"; grep -E "panic|failed" "$output" | cut -c1-300; exit 1; fi
             local first; first="$(grep -m 1 -o "pane_first x=[-0-9]*" "$output")"
-            case "$1" in today) [[ -n "$first" && "$first" != "pane_first x=-20000" ]] ;; *) [[ "$first" == "pane_first x=-20000" ]] ;; esac || { echo "!! $1 is not in effect: $first"; cut -c1-300 "$output"; exit 1; }
+            case "$1" in today) [[ -n "$first" && "$first" != "pane_first x=-20000" ]] ;; early) [[ "$first" == "pane_first x=-20000" ]] ;; *) [[ "$first" == "pane_first x=-20000" ]] || echo "LATE $1: the interface opened the page itself: $first" ;; esac || { echo "!! $1 is not in effect: $first"; cut -c1-300 "$output"; exit 1; }
           }
+          free() { top -l 2 -s 1 -n 0 | awk '/^CPU usage/ { v = $7 } END { print int(v) }'; }
+          busiest() { top -l 2 -s 3 -n 8 -o cpu -stats command,cpu,pid | awk '/^COMMAND/ { t++; next } t == 2 { printf " %s |", $0 }' | tr -s ' '; }
+          # A Mac that has just started is busy with itself. Waits until enough is free, at most the seconds given.
+          quiet() { local end=$((SECONDS + $1)) f; while f="$(free)"; ((f < 85)); do ((SECONDS < end)) || break; sleep 2; done; echo "$f"; }
+          echo "BUSY at first: free $(free) $(busiest)"; sudo -n mdutil -a -i off >/dev/null 2>&1; quiet 300 >/dev/null; echo "BUSY after $SECONDS s: free $(free) $(busiest)"
           echo "FIELDS round way window settings built screen begun made created shown start paint dom load editor loaded"
           for ((round = 0; round <= rounds; round++)); do
             for ((i = 0; i < ${#ways[@]}; i++)); do
               way="${ways[(i + round) % ${#ways[@]}]}"
-              start_app "$way"; wait_for "event=provider_pane_created" 40; [[ "$way" == today ]] || wait_for "event=provider_pane_shown" 20
+              ready="$(quiet 20)"; start_app "$way"; wait_for "event=provider_pane_created" 40; [[ "$way" == today ]] || wait_for "event=provider_pane_shown" 20
               wait_for " page_load" 25; wait_for " editor" 6; wait_for " interface_on_screen" 10; sleep 2; check "$way"
               echo "START $round $way $(at "event=activation source=startup") $(at event=settings_loaded) $(said interface_built) $(said interface_on_screen) $(said pane_begun) $(said pane_made) $(at event=provider_pane_created) $(at event=provider_pane_shown) $(said_last page_start) $(said page_paint) $(said_last page_dom) $(said page_load) $(said editor) $(said_last loaded) CPU$(work_done)"
+              echo "FREE $round $way before $ready screen $(awk '$4 == "free" && $5 == "interface_on_screen" { print $6; exit }' "$output") load $(awk '$4 == "free" && $5 == "page_load" { print $6; exit }' "$output")"
               if ((round == 0)); then grep "drawing in" "$output"; grep -E "trial|provider|failed" "$output" | cut -c1-900 | sed "s/^/FIRST $way /"; fi
               if ((round == 1)); then grep -E "pane_place|page_visible|page_hidden|page_is|editor_is" "$output" | cut -c1-900 | sed "s/^/PLACE $way /"; fi
               stop_app
@@ -1030,365 +1477,8 @@ jobs:
             echo "MEMORY $way$(memory)"; stop_app
           done
           END_OF_FILE
-          clang -dynamiclib -fobjc-arc -framework WebKit -framework AppKit -framework QuartzCore trial.m -o trial.dylib
-          tar -xzf designs.tgz && for app in apps/*/Prompter.app; do codesign --force --sign - "$app"; done
-          echo "== Machine"; sw_vers -productVersion; sysctl -n machdep.cpu.brand_string hw.physicalcpu
-          bash compare.sh 16 "$DRAWN" chatgpt today early first commit
 
-  typing-intel:
-    needs: build-intel
-    runs-on: macos-26-intel
-    timeout-minutes: 45
-    steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: designs-intel
-      - run: |
-          cat >trial.m <<'END_OF_FILE'
-          // For a trial only. Says when the interface and the provider's page have reached what a person waits for, and can tell
-          // WebKit whether to draw pages in a process of its own, as it does on Macs with four cores or more.
-          #import <WebKit/WebKit.h>
-          #import <QuartzCore/QuartzCore.h>
-          #import <objc/runtime.h>
-          #import <fcntl.h>
-          @interface _WKFeature : NSObject
-          @property (nonatomic, readonly, copy) NSString *key;
-          @end
-          @interface WKPreferences (Trial)
-          + (NSArray<_WKFeature *> *)_features;
-          - (BOOL)_isEnabledForFeature:(_WKFeature *)feature;
-          - (void)_setEnabled:(BOOL)value forFeature:(_WKFeature *)feature;
-          @end
-          @interface WKWebView (Trial)
-          - (void)_doAfterNextPresentationUpdate:(void (^)(void))block;
-          - (void)_setOverrideDeviceScaleFactor:(CGFloat)scale;
-          @end
-          static double launched;
-          static double now(void) { return [NSDate date].timeIntervalSince1970 * 1000; }
-          static void say(NSString *name, double time) { fprintf(stderr, "trial %.0f %s\n", time - launched, name.UTF8String); }
-          static void later(void (^block)(void)) { dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_MSEC), dispatch_get_main_queue(), block); }
-          static void watchInterface(WKWebView *view) {
-              if (!view.URL || view.loading) { later(^{ watchInterface(view); }); return; }
-              [view evaluateJavaScript:@"!!document.querySelector('.sidebar')" completionHandler:^(id there, NSError *error) {
-                  if (![there boolValue]) { later(^{ watchInterface(view); }); return; }
-                  say(@"interface_built", now());
-                  [view _doAfterNextPresentationUpdate:^{ say(@"interface_on_screen", now()); }];
-              }];
-          }
-          @interface PageWatch : NSObject <WKScriptMessageHandler>
-          @end
-          @implementation PageWatch
-          - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
-              if ([message.body isKindOfClass:NSArray.class] && [message.body count] == 2) say([message.body[0] description], [message.body[1] doubleValue]);
-          }
-          - (void)observeValueForKeyPath:(NSString *)path ofObject:(WKWebView *)view change:(NSDictionary *)change context:(void *)context {
-              say(view.loading ? @"loading" : @"loaded", now());
-          }
-          @end
-          static NSString *const probe = @"(() => {"
-              "if (location.protocol !== 'https:') return;"
-              "const at = (time) => performance.timeOrigin + time, say = (name, time) => webkit.messageHandlers.trial.postMessage([name, time]);"
-              "say('page_start', at(0)); say('page_' + document.visibilityState, at(performance.now()));"
-              "try { new PerformanceObserver((list) => { for (const e of list.getEntries()) say(e.name.replace('first-contentful-paint', 'page_paint'), at(e.startTime)); }).observe({ type: 'paint', buffered: true }); } catch {}"
-              "addEventListener('DOMContentLoaded', () => say('page_dom', at(performance.now())));"
-              "addEventListener('load', () => { const n = performance.getEntriesByType('navigation')[0]; say('page_load', at(performance.now()));"
-              "  if (n) { say('page_request', at(n.requestStart)); say('page_answer', at(n.responseStart)); say('page_received', at(n.responseEnd)); }"
-              "  setTimeout(() => say('page_is ' + JSON.stringify({ at: location.hostname + location.pathname, title: document.title, elements: document.querySelectorAll('*').length, seen: document.visibilityState,"
-              "    boxes: Object.fromEntries(boxes.map((s) => [s, document.querySelectorAll(s).length])), now: document.activeElement && document.activeElement.localName + '#' + document.activeElement.id }), at(performance.now())), 1500); });"
-              "const boxes = location.hostname === 'gemini.google.com' ? [\"rich-textarea .ql-editor[contenteditable='true']\", \".ql-editor[contenteditable='true']\", \"div[contenteditable='true']\", 'textarea']"
-              "  : ['#prompt-textarea', \"div.ProseMirror[contenteditable='true']\", \"div[contenteditable='true'][data-virtualkeyboard]\", \"main div[contenteditable='true']\", 'textarea'];"
-              "const usable = (e) => e.getClientRects().length && !e.disabled && !e.readOnly && (e.isContentEditable || e.localName === 'textarea');"
-              "const look = () => { for (const s of boxes) for (const e of document.querySelectorAll(s)) if (usable(e)) { watch.disconnect(); say('editor', at(performance.now())); say('editor_is ' + s + ' ' + e.localName, at(performance.now())); return; } };"
-              "const watch = new MutationObserver(look); watch.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['contenteditable', 'id'] });"
-              "})();";
-          static NSString *const counter = @"window.__frames = 0; { const ask = window.requestAnimationFrame.bind(window); window.requestAnimationFrame = (f) => { window.__frames++; return ask(f); }; }";
-          static NSMutableArray<WKWebView *> *all;
-          static void listLayers(CALayer *layer, NSMutableArray<NSString *> *rows, double *sum) {
-              if (layer.contents) {
-                  CGSize size = layer.bounds.size; CGFloat scale = layer.contentsScale; double megabytes = size.width * size.height * scale * scale * 4 / 1e6; *sum += megabytes;
-                  [rows addObject:[NSString stringWithFormat:@"%@ %@ %.0fx%.0f@%.0f %@ %.2f MB", NSStringFromClass(layer.class), layer.name ?: @"-", size.width, size.height, scale, NSStringFromClass([layer.contents class]), megabytes]];
-              }
-              for (CALayer *child in layer.sublayers) listLayers(child, rows, sum);
-          }
-          // Obeys what the script writes into the pipe TRIAL_COMMANDS: "<number of the web view> hide | show | minimize | restore | close | js <code>".
-          static void obey(NSString *line) {
-              NSUInteger space = [line rangeOfString:@" "].location; if (space == NSNotFound) return;
-              NSUInteger number = [line substringToIndex:space].integerValue; NSString *order = [line substringFromIndex:space + 1];
-              if (number >= all.count) { fprintf(stderr, "answer no web view %lu\n", (unsigned long)number); return; }
-              WKWebView *view = all[number]; NSWindow *window = all[0].window;
-              if ([order isEqualToString:@"hide"]) view.hidden = YES;
-              else if ([order isEqualToString:@"show"]) view.hidden = NO;
-              else if ([order hasPrefix:@"corners "]) { CGFloat radius = [order substringFromIndex:8].doubleValue; view.layer.cornerRadius = radius; view.layer.masksToBounds = radius > 0; }
-              else if ([order isEqualToString:@"focus"]) [window makeFirstResponder:view];
-              else if ([order isEqualToString:@"minimize"]) [window miniaturize:nil];
-              else if ([order isEqualToString:@"restore"]) [window deminiaturize:nil];
-              else if ([order isEqualToString:@"close"]) [window performClose:nil];
-              else if ([order isEqualToString:@"layers"]) {
-                  NSMutableArray<NSString *> *rows = [NSMutableArray new]; double sum = 0; listLayers(view.layer, rows, &sum);
-                  fprintf(stderr, "answer %lu %lu layers with a picture, %.1f MB: %s\n", (unsigned long)number, (unsigned long)rows.count, sum, [rows componentsJoinedByString:@" | "].UTF8String); return;
-              }
-              else if ([order hasPrefix:@"js "]) { [view evaluateJavaScript:[order substringFromIndex:3] completionHandler:^(id result, NSError *error) { fprintf(stderr, "answer %lu %s\n", (unsigned long)number, [error ?: result description].UTF8String); }]; return; }
-              fprintf(stderr, "answer done %s\n", line.UTF8String);
-          }
-          static void listenTo(const char *path) {
-              dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-                  // Open for writing too, so that the pipe never ends. Closing it after each writer lost what the next one had written.
-                  FILE *file = fdopen(open(path, O_RDWR), "r"); if (!file) return; char line[8000];
-                  while (fgets(line, sizeof line, file)) { NSString *order = [@(line) stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet]; dispatch_async(dispatch_get_main_queue(), ^{ obey(order); }); }
-              });
-          }
-          static IMP original;
-          static int views;
-          static id replacement(id self, SEL command, CGRect frame, WKWebViewConfiguration *configuration) {
-              static PageWatch *watch; views++;
-              NSString *wanted = NSProcessInfo.processInfo.environment[@"DRAWING"];
-              for (_WKFeature *feature in [WKPreferences _features]) {
-                  if (![feature.key isEqualToString:@"UseGPUProcessForDOMRenderingEnabled"]) continue;
-                  BOOL before = [configuration.preferences _isEnabledForFeature:feature];
-                  if (wanted) [configuration.preferences _setEnabled:[wanted isEqualToString:@"separate"] forFeature:feature];
-                  if (views == 1) fprintf(stderr, "drawing in a process of its own: %d, by itself %d\n", [configuration.preferences _isEnabledForFeature:feature], before);
-              }
-              if (views == 2) {
-                  say(@"pane_begun", now()); watch = [PageWatch new];
-                  WKContentWorld *world = [WKContentWorld worldWithName:@"trial"];
-                  [configuration.userContentController addScriptMessageHandler:watch contentWorld:world name:@"trial"];
-                  [configuration.userContentController addUserScript:[[WKUserScript alloc] initWithSource:probe injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES inContentWorld:world]];
-              }
-              int number = views;
-              if (getenv("TRIAL_COMMANDS")) [configuration.userContentController addUserScript:[[WKUserScript alloc] initWithSource:counter injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
-              WKWebView *view = ((id (*)(id, SEL, CGRect, id))original)(self, command, frame, configuration);
-              if (getenv("TRIAL_COMMANDS")) { if (!all) all = [NSMutableArray new]; [all addObject:view]; }
-              if (getenv("TRIAL_SCALE")) [view _setOverrideDeviceScaleFactor:atof(getenv("TRIAL_SCALE"))];
-              if (number == 1 && !getenv("TRIAL_QUIET")) dispatch_async(dispatch_get_main_queue(), ^{ watchInterface(view); });
-              if (number == 2) {
-                  say(@"pane_made", now()); [view addObserver:watch forKeyPath:@"loading" options:0 context:NULL]; __block NSString *last = nil;
-                  [NSNotificationCenter.defaultCenter addObserverForName:NSViewFrameDidChangeNotification object:view queue:nil usingBlock:^(NSNotification *note) {
-                      NSRect place = view.frame, room = view.superview.bounds; NSString *text = [NSString stringWithFormat:@"pane_place x=%.0f y=%.0f w=%.0f h=%.0f in %.0fx%.0f flipped=%d hidden=%d", place.origin.x, place.origin.y, place.size.width, place.size.height, room.size.width, room.size.height, view.superview.flipped, view.hidden];
-                      if (![text isEqualToString:last]) { last = text; say(text, now()); }
-                  }];
-                  say([NSString stringWithFormat:@"pane_first x=%.0f w=%.0f h=%.0f", frame.origin.x, frame.size.width, frame.size.height], now());
-              }
-              return view;
-          }
-          __attribute__((constructor)) static void prepare(void) {
-              launched = atof(getenv("LAUNCHED") ?: "0") * 1000;
-              if (getenv("TRIAL_COMMANDS")) listenTo(getenv("TRIAL_COMMANDS"));
-              Method method = class_getInstanceMethod(WKWebView.class, @selector(initWithFrame:configuration:));
-              original = method_setImplementation(method, (IMP)replacement);
-          }
-          END_OF_FILE
-          cat >typing.sh <<'END_OF_FILE'
-          #!/usr/bin/env bash
-          # typing.sh <rounds> <version ...>: what a key press costs the real app, with a short and with a long text in its text box.
-          set -uo pipefail
-          rounds="$1"; shift; ways=("$@"); work="$(mktemp -d)"; pid=""; KEYS=200
-          trap '[[ -n "$pid" ]] && kill "$pid" 2>/dev/null; rm -rf "$work"' EXIT
-          helpers() { launchctl print "pid/$pid" | awk '$1 == "services" { l = 1; next } $1 == "}" { l = 0 } l && $1 > 0 { print $1 }'; }
-          output="$work/output.txt"; mkfifo "$work/commands"
-          used() { local p; for p in "$pid" $(helpers); do ps -o cputime=,comm= -p "$p" | awk -v p="$p" '{ split($1, t, ":"); n = $2; sub(/.*\//, "", n); sub(/com.apple.WebKit./, "", n); print p, n, (t[1] * 60 + t[2]) * 1000 }'; done; }
-          tell() { local before end; before="$(grep -c "^[0-9]* answer" "$output")"; echo "$1" >"$work/commands"; end=$((SECONDS + 15)); until (($(grep -c "^[0-9]* answer" "$output") > before)) || ((SECONDS > end)); do sleep 0.1; done; grep "^[0-9]* answer" "$output" | tail -1 | cut -c1-300; }
-          wait_for() { local end=$((SECONDS + $2)); until grep -qF "$1" "$output"; do ((SECONDS < end)) || { echo "!! '$1' did not come"; return 1; }; sleep 0.2; done; }
-          start_app() { # <version>
-            : >"$output"; home="$work/home-$1"; mkdir -p "$home"; LAUNCHED="$(perl -MTime::HiRes=time -e 'printf "%.3f", time')"; export LAUNCHED
-            HOME="$home" TRIAL_COMMANDS="$work/commands" DRAWING=separate DYLD_INSERT_LIBRARIES="$PWD/trial.dylib" "apps/$1/Prompter.app/Contents/MacOS/prompter" > >(perl -MTime::HiRes=time -ne 'BEGIN { $| = 1 } printf "%d %s", (time - $ENV{LAUNCHED}) * 1000, $_' >"$output") 2>&1 &
-            pid=$!; wait_for "event=provider_pane_shown" 60; wait_for " page_load" 30; sleep 4
-          }
-          fill="js (() => { const box = document.querySelector('textarea'); box.focus(); box.select(); let text = ''; while (text.length < SIZE) text += 'The quick brown fox jumps over the lazy dog and then it looks for something to eat. '.repeat(6) + String.fromCharCode(10, 10); document.execCommand('insertText', false, text.slice(0, SIZE)); return 'holds ' + box.value.length + ', page says ' + document.querySelector('.dock-text-meta').textContent; })()"
-          type="js (() => { const box = document.querySelector('textarea'); box.focus(); box.setSelectionRange(box.value.length, box.value.length); window.__typed = { keys: 0, script: 0 }; const timer = setInterval(() => { const start = performance.now(); document.execCommand('insertText', false, 'x'); Promise.resolve().then(() => { __typed.script += performance.now() - start; if (++__typed.keys === $KEYS) clearInterval(timer); }); }, 40); return 0; })()"
-          for ((round = 0; round <= rounds; round++)); do
-            for ((i = 0; i < ${#ways[@]}; i++)); do
-              way="${ways[(i + round) % ${#ways[@]}]}"; start_app "$way"; tell "1 hide" >/dev/null; tell "0 focus" >/dev/null
-              for size in 2000 200000; do
-                filled="$(tell "0 ${fill//SIZE/$size}")"; sleep 2; ((round)) || echo "FILLED $way $filled"
-                used >"$work/a.txt"; tell "0 $type" >/dev/null; sleep 12; used >"$work/b.txt"
-                typed="$(tell "0 js __typed.keys + ' ' + __typed.script" | awk '{ print $(NF - 1), $NF }')"
-                echo "KEYS $round $way $size $typed$(awk 'NR == FNR { a[$1] = $3; next } ($1 in a) { printf " %s:%s=%d", $2, $1, $3 - a[$1] }' "$work/a.txt" "$work/b.txt")"
-              done
-              ((round)) || tell "0 js document.querySelector('.dock-text-meta').textContent"
-              grep -E "panic" "$output"; kill "$pid"; wait "$pid" 2>/dev/null; pid=""; sleep 2
-            done
-          done
-          END_OF_FILE
           clang -dynamiclib -fobjc-arc -framework WebKit -framework AppKit -framework QuartzCore trial.m -o trial.dylib
-          tar -xzf designs.tgz && for app in apps/*/Prompter.app; do codesign --force --sign - "$app"; done
+          tar -xzf moments.tgz && for app in apps/*/Prompter.app; do codesign --force --sign - "$app"; done
           echo "== Machine"; sw_vers -productVersion; sysctl -n machdep.cpu.brand_string hw.physicalcpu
-          bash typing.sh 5 before after
-
-  typing-arm:
-    needs: build-arm
-    runs-on: macos-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: designs-arm
-      - run: |
-          cat >trial.m <<'END_OF_FILE'
-          // For a trial only. Says when the interface and the provider's page have reached what a person waits for, and can tell
-          // WebKit whether to draw pages in a process of its own, as it does on Macs with four cores or more.
-          #import <WebKit/WebKit.h>
-          #import <QuartzCore/QuartzCore.h>
-          #import <objc/runtime.h>
-          #import <fcntl.h>
-          @interface _WKFeature : NSObject
-          @property (nonatomic, readonly, copy) NSString *key;
-          @end
-          @interface WKPreferences (Trial)
-          + (NSArray<_WKFeature *> *)_features;
-          - (BOOL)_isEnabledForFeature:(_WKFeature *)feature;
-          - (void)_setEnabled:(BOOL)value forFeature:(_WKFeature *)feature;
-          @end
-          @interface WKWebView (Trial)
-          - (void)_doAfterNextPresentationUpdate:(void (^)(void))block;
-          - (void)_setOverrideDeviceScaleFactor:(CGFloat)scale;
-          @end
-          static double launched;
-          static double now(void) { return [NSDate date].timeIntervalSince1970 * 1000; }
-          static void say(NSString *name, double time) { fprintf(stderr, "trial %.0f %s\n", time - launched, name.UTF8String); }
-          static void later(void (^block)(void)) { dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_MSEC), dispatch_get_main_queue(), block); }
-          static void watchInterface(WKWebView *view) {
-              if (!view.URL || view.loading) { later(^{ watchInterface(view); }); return; }
-              [view evaluateJavaScript:@"!!document.querySelector('.sidebar')" completionHandler:^(id there, NSError *error) {
-                  if (![there boolValue]) { later(^{ watchInterface(view); }); return; }
-                  say(@"interface_built", now());
-                  [view _doAfterNextPresentationUpdate:^{ say(@"interface_on_screen", now()); }];
-              }];
-          }
-          @interface PageWatch : NSObject <WKScriptMessageHandler>
-          @end
-          @implementation PageWatch
-          - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
-              if ([message.body isKindOfClass:NSArray.class] && [message.body count] == 2) say([message.body[0] description], [message.body[1] doubleValue]);
-          }
-          - (void)observeValueForKeyPath:(NSString *)path ofObject:(WKWebView *)view change:(NSDictionary *)change context:(void *)context {
-              say(view.loading ? @"loading" : @"loaded", now());
-          }
-          @end
-          static NSString *const probe = @"(() => {"
-              "if (location.protocol !== 'https:') return;"
-              "const at = (time) => performance.timeOrigin + time, say = (name, time) => webkit.messageHandlers.trial.postMessage([name, time]);"
-              "say('page_start', at(0)); say('page_' + document.visibilityState, at(performance.now()));"
-              "try { new PerformanceObserver((list) => { for (const e of list.getEntries()) say(e.name.replace('first-contentful-paint', 'page_paint'), at(e.startTime)); }).observe({ type: 'paint', buffered: true }); } catch {}"
-              "addEventListener('DOMContentLoaded', () => say('page_dom', at(performance.now())));"
-              "addEventListener('load', () => { const n = performance.getEntriesByType('navigation')[0]; say('page_load', at(performance.now()));"
-              "  if (n) { say('page_request', at(n.requestStart)); say('page_answer', at(n.responseStart)); say('page_received', at(n.responseEnd)); }"
-              "  setTimeout(() => say('page_is ' + JSON.stringify({ at: location.hostname + location.pathname, title: document.title, elements: document.querySelectorAll('*').length, seen: document.visibilityState,"
-              "    boxes: Object.fromEntries(boxes.map((s) => [s, document.querySelectorAll(s).length])), now: document.activeElement && document.activeElement.localName + '#' + document.activeElement.id }), at(performance.now())), 1500); });"
-              "const boxes = location.hostname === 'gemini.google.com' ? [\"rich-textarea .ql-editor[contenteditable='true']\", \".ql-editor[contenteditable='true']\", \"div[contenteditable='true']\", 'textarea']"
-              "  : ['#prompt-textarea', \"div.ProseMirror[contenteditable='true']\", \"div[contenteditable='true'][data-virtualkeyboard]\", \"main div[contenteditable='true']\", 'textarea'];"
-              "const usable = (e) => e.getClientRects().length && !e.disabled && !e.readOnly && (e.isContentEditable || e.localName === 'textarea');"
-              "const look = () => { for (const s of boxes) for (const e of document.querySelectorAll(s)) if (usable(e)) { watch.disconnect(); say('editor', at(performance.now())); say('editor_is ' + s + ' ' + e.localName, at(performance.now())); return; } };"
-              "const watch = new MutationObserver(look); watch.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['contenteditable', 'id'] });"
-              "})();";
-          static NSString *const counter = @"window.__frames = 0; { const ask = window.requestAnimationFrame.bind(window); window.requestAnimationFrame = (f) => { window.__frames++; return ask(f); }; }";
-          static NSMutableArray<WKWebView *> *all;
-          static void listLayers(CALayer *layer, NSMutableArray<NSString *> *rows, double *sum) {
-              if (layer.contents) {
-                  CGSize size = layer.bounds.size; CGFloat scale = layer.contentsScale; double megabytes = size.width * size.height * scale * scale * 4 / 1e6; *sum += megabytes;
-                  [rows addObject:[NSString stringWithFormat:@"%@ %@ %.0fx%.0f@%.0f %@ %.2f MB", NSStringFromClass(layer.class), layer.name ?: @"-", size.width, size.height, scale, NSStringFromClass([layer.contents class]), megabytes]];
-              }
-              for (CALayer *child in layer.sublayers) listLayers(child, rows, sum);
-          }
-          // Obeys what the script writes into the pipe TRIAL_COMMANDS: "<number of the web view> hide | show | minimize | restore | close | js <code>".
-          static void obey(NSString *line) {
-              NSUInteger space = [line rangeOfString:@" "].location; if (space == NSNotFound) return;
-              NSUInteger number = [line substringToIndex:space].integerValue; NSString *order = [line substringFromIndex:space + 1];
-              if (number >= all.count) { fprintf(stderr, "answer no web view %lu\n", (unsigned long)number); return; }
-              WKWebView *view = all[number]; NSWindow *window = all[0].window;
-              if ([order isEqualToString:@"hide"]) view.hidden = YES;
-              else if ([order isEqualToString:@"show"]) view.hidden = NO;
-              else if ([order hasPrefix:@"corners "]) { CGFloat radius = [order substringFromIndex:8].doubleValue; view.layer.cornerRadius = radius; view.layer.masksToBounds = radius > 0; }
-              else if ([order isEqualToString:@"focus"]) [window makeFirstResponder:view];
-              else if ([order isEqualToString:@"minimize"]) [window miniaturize:nil];
-              else if ([order isEqualToString:@"restore"]) [window deminiaturize:nil];
-              else if ([order isEqualToString:@"close"]) [window performClose:nil];
-              else if ([order isEqualToString:@"layers"]) {
-                  NSMutableArray<NSString *> *rows = [NSMutableArray new]; double sum = 0; listLayers(view.layer, rows, &sum);
-                  fprintf(stderr, "answer %lu %lu layers with a picture, %.1f MB: %s\n", (unsigned long)number, (unsigned long)rows.count, sum, [rows componentsJoinedByString:@" | "].UTF8String); return;
-              }
-              else if ([order hasPrefix:@"js "]) { [view evaluateJavaScript:[order substringFromIndex:3] completionHandler:^(id result, NSError *error) { fprintf(stderr, "answer %lu %s\n", (unsigned long)number, [error ?: result description].UTF8String); }]; return; }
-              fprintf(stderr, "answer done %s\n", line.UTF8String);
-          }
-          static void listenTo(const char *path) {
-              dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-                  // Open for writing too, so that the pipe never ends. Closing it after each writer lost what the next one had written.
-                  FILE *file = fdopen(open(path, O_RDWR), "r"); if (!file) return; char line[8000];
-                  while (fgets(line, sizeof line, file)) { NSString *order = [@(line) stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet]; dispatch_async(dispatch_get_main_queue(), ^{ obey(order); }); }
-              });
-          }
-          static IMP original;
-          static int views;
-          static id replacement(id self, SEL command, CGRect frame, WKWebViewConfiguration *configuration) {
-              static PageWatch *watch; views++;
-              NSString *wanted = NSProcessInfo.processInfo.environment[@"DRAWING"];
-              for (_WKFeature *feature in [WKPreferences _features]) {
-                  if (![feature.key isEqualToString:@"UseGPUProcessForDOMRenderingEnabled"]) continue;
-                  BOOL before = [configuration.preferences _isEnabledForFeature:feature];
-                  if (wanted) [configuration.preferences _setEnabled:[wanted isEqualToString:@"separate"] forFeature:feature];
-                  if (views == 1) fprintf(stderr, "drawing in a process of its own: %d, by itself %d\n", [configuration.preferences _isEnabledForFeature:feature], before);
-              }
-              if (views == 2) {
-                  say(@"pane_begun", now()); watch = [PageWatch new];
-                  WKContentWorld *world = [WKContentWorld worldWithName:@"trial"];
-                  [configuration.userContentController addScriptMessageHandler:watch contentWorld:world name:@"trial"];
-                  [configuration.userContentController addUserScript:[[WKUserScript alloc] initWithSource:probe injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES inContentWorld:world]];
-              }
-              int number = views;
-              if (getenv("TRIAL_COMMANDS")) [configuration.userContentController addUserScript:[[WKUserScript alloc] initWithSource:counter injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
-              WKWebView *view = ((id (*)(id, SEL, CGRect, id))original)(self, command, frame, configuration);
-              if (getenv("TRIAL_COMMANDS")) { if (!all) all = [NSMutableArray new]; [all addObject:view]; }
-              if (getenv("TRIAL_SCALE")) [view _setOverrideDeviceScaleFactor:atof(getenv("TRIAL_SCALE"))];
-              if (number == 1 && !getenv("TRIAL_QUIET")) dispatch_async(dispatch_get_main_queue(), ^{ watchInterface(view); });
-              if (number == 2) {
-                  say(@"pane_made", now()); [view addObserver:watch forKeyPath:@"loading" options:0 context:NULL]; __block NSString *last = nil;
-                  [NSNotificationCenter.defaultCenter addObserverForName:NSViewFrameDidChangeNotification object:view queue:nil usingBlock:^(NSNotification *note) {
-                      NSRect place = view.frame, room = view.superview.bounds; NSString *text = [NSString stringWithFormat:@"pane_place x=%.0f y=%.0f w=%.0f h=%.0f in %.0fx%.0f flipped=%d hidden=%d", place.origin.x, place.origin.y, place.size.width, place.size.height, room.size.width, room.size.height, view.superview.flipped, view.hidden];
-                      if (![text isEqualToString:last]) { last = text; say(text, now()); }
-                  }];
-                  say([NSString stringWithFormat:@"pane_first x=%.0f w=%.0f h=%.0f", frame.origin.x, frame.size.width, frame.size.height], now());
-              }
-              return view;
-          }
-          __attribute__((constructor)) static void prepare(void) {
-              launched = atof(getenv("LAUNCHED") ?: "0") * 1000;
-              if (getenv("TRIAL_COMMANDS")) listenTo(getenv("TRIAL_COMMANDS"));
-              Method method = class_getInstanceMethod(WKWebView.class, @selector(initWithFrame:configuration:));
-              original = method_setImplementation(method, (IMP)replacement);
-          }
-          END_OF_FILE
-          cat >typing.sh <<'END_OF_FILE'
-          #!/usr/bin/env bash
-          # typing.sh <rounds> <version ...>: what a key press costs the real app, with a short and with a long text in its text box.
-          set -uo pipefail
-          rounds="$1"; shift; ways=("$@"); work="$(mktemp -d)"; pid=""; KEYS=200
-          trap '[[ -n "$pid" ]] && kill "$pid" 2>/dev/null; rm -rf "$work"' EXIT
-          helpers() { launchctl print "pid/$pid" | awk '$1 == "services" { l = 1; next } $1 == "}" { l = 0 } l && $1 > 0 { print $1 }'; }
-          output="$work/output.txt"; mkfifo "$work/commands"
-          used() { local p; for p in "$pid" $(helpers); do ps -o cputime=,comm= -p "$p" | awk -v p="$p" '{ split($1, t, ":"); n = $2; sub(/.*\//, "", n); sub(/com.apple.WebKit./, "", n); print p, n, (t[1] * 60 + t[2]) * 1000 }'; done; }
-          tell() { local before end; before="$(grep -c "^[0-9]* answer" "$output")"; echo "$1" >"$work/commands"; end=$((SECONDS + 15)); until (($(grep -c "^[0-9]* answer" "$output") > before)) || ((SECONDS > end)); do sleep 0.1; done; grep "^[0-9]* answer" "$output" | tail -1 | cut -c1-300; }
-          wait_for() { local end=$((SECONDS + $2)); until grep -qF "$1" "$output"; do ((SECONDS < end)) || { echo "!! '$1' did not come"; return 1; }; sleep 0.2; done; }
-          start_app() { # <version>
-            : >"$output"; home="$work/home-$1"; mkdir -p "$home"; LAUNCHED="$(perl -MTime::HiRes=time -e 'printf "%.3f", time')"; export LAUNCHED
-            HOME="$home" TRIAL_COMMANDS="$work/commands" DRAWING=separate DYLD_INSERT_LIBRARIES="$PWD/trial.dylib" "apps/$1/Prompter.app/Contents/MacOS/prompter" > >(perl -MTime::HiRes=time -ne 'BEGIN { $| = 1 } printf "%d %s", (time - $ENV{LAUNCHED}) * 1000, $_' >"$output") 2>&1 &
-            pid=$!; wait_for "event=provider_pane_shown" 60; wait_for " page_load" 30; sleep 4
-          }
-          fill="js (() => { const box = document.querySelector('textarea'); box.focus(); box.select(); let text = ''; while (text.length < SIZE) text += 'The quick brown fox jumps over the lazy dog and then it looks for something to eat. '.repeat(6) + String.fromCharCode(10, 10); document.execCommand('insertText', false, text.slice(0, SIZE)); return 'holds ' + box.value.length + ', page says ' + document.querySelector('.dock-text-meta').textContent; })()"
-          type="js (() => { const box = document.querySelector('textarea'); box.focus(); box.setSelectionRange(box.value.length, box.value.length); window.__typed = { keys: 0, script: 0 }; const timer = setInterval(() => { const start = performance.now(); document.execCommand('insertText', false, 'x'); Promise.resolve().then(() => { __typed.script += performance.now() - start; if (++__typed.keys === $KEYS) clearInterval(timer); }); }, 40); return 0; })()"
-          for ((round = 0; round <= rounds; round++)); do
-            for ((i = 0; i < ${#ways[@]}; i++)); do
-              way="${ways[(i + round) % ${#ways[@]}]}"; start_app "$way"; tell "1 hide" >/dev/null; tell "0 focus" >/dev/null
-              for size in 2000 200000; do
-                filled="$(tell "0 ${fill//SIZE/$size}")"; sleep 2; ((round)) || echo "FILLED $way $filled"
-                used >"$work/a.txt"; tell "0 $type" >/dev/null; sleep 12; used >"$work/b.txt"
-                typed="$(tell "0 js __typed.keys + ' ' + __typed.script" | awk '{ print $(NF - 1), $NF }')"
-                echo "KEYS $round $way $size $typed$(awk 'NR == FNR { a[$1] = $3; next } ($1 in a) { printf " %s:%s=%d", $2, $1, $3 - a[$1] }' "$work/a.txt" "$work/b.txt")"
-              done
-              ((round)) || tell "0 js document.querySelector('.dock-text-meta').textContent"
-              grep -E "panic" "$output"; kill "$pid"; wait "$pid" 2>/dev/null; pid=""; sleep 2
-            done
-          done
-          END_OF_FILE
-          clang -dynamiclib -fobjc-arc -framework WebKit -framework AppKit -framework QuartzCore trial.m -o trial.dylib
-          tar -xzf designs.tgz && for app in apps/*/Prompter.app; do codesign --force --sign - "$app"; done
-          echo "== Machine"; sw_vers -productVersion; sysctl -n machdep.cpu.brand_string hw.physicalcpu
-          bash typing.sh 5 before after
+          bash compare.sh 20 "$DRAWN" chatgpt today early ask && bash compare.sh 6 "$DRAWN" gemini today early ask
