@@ -93,11 +93,8 @@ processes() {
     done
 }
 
-# Asks for something that needs the permission, before the measuring takes time.
-tell_system_events 'get windows of first process' || {
-  echo "Allow this program to control the computer: System Settings, Privacy & Security, Accessibility." >&2
-  exit 1
-}
+# This needs the permission too, so a missing one shows before the measuring.
+tell_system_events 'count windows of process "Finder"'
 
 settings=""
 page=""
