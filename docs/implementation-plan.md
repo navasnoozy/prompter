@@ -331,9 +331,10 @@ is safe.
 5. **Change or remove:** `ci.yml`, `settings/mod.rs` (one log line), `RELEASING.md`.
 6. **Do:** sign ad hoc in CI, confirm that the hardened runtime is on, start the app with saved settings,
    and wait until its log shows that it used them and created a provider pane. Fail on a panic or after a
-   time limit, and print the log.
+   time limit, and print the log. Added after the review: with `--quick-capture`, the script goes on and
+   captures text from other apps, as a person would.
 7. **Needs:** slices 1 (pane log line) and 5.
-8. **Contracts:** the script depends on five log lines. A comment at each says so.
+8. **Contracts:** the script depends on seven log lines. A comment at each says so.
 9. **macOS:** CI machines have a logged-in desktop, as `tests/system_quit.rs` already relies on.
 10. **Tests:** the step itself.
 11. **Check with:** CI.
@@ -463,6 +464,7 @@ put back by hand. `README.md` says how.
 | Stores and components | Vitest with Testing Library, native calls mocked at `invoke` |
 | Fill script | Runs the real script against a page in jsdom |
 | AppKit and WebKit | Real apps on macOS CI: quitting, appearance, keyboard focus, new windows, start-up of the packaged app |
+| Quick Capture | The packaged app captures from TextEdit, the Finder and itself on macOS CI |
 | Provider websites | By hand. They change without notice, and automated logins are not acceptable |
 
 A test exists for behaviour that would hurt the user if it broke. There is no target for the number of
@@ -490,7 +492,7 @@ run the checks before changing anything.
 | 7 | Done | macOS CI passed for slices 5 to 7 (140 Rust tests, none skipped). 132 Rust tests on Linux, 251 frontend tests. The draft that was lost before survives a failed capture in Chromium. ESLint judges 36 trial imports correctly. Of 13 changes made on one side only, each failed a test or did not compile. The old parsers and the new schemas agree on 3,236 altered messages, except that unknown fields and fractions of a millisecond are now refused. |
 | 8 | Done | macOS CI passed, including the start of the packaged app. 278 frontend tests. 15 of the new ones fail on the old code, at least one for each fault, and the placement tests that existed pass unchanged. In Chromium, a real double click on Delete deletes nothing, and the question takes the place of the buttons without moving the dialog. |
 | 9 | Done | macOS CI passed (141 Rust tests). A real application there passed its appearance on to a visible page and to one that was hidden meanwhile, and on Linux the same test fails without the call. In all 17 states of the interface, the colours of every element were compared with the version before, in light and in dark. Measured against the pixels behind it, no text is below 4.5:1, except in disabled controls and in the ChatGPT and Gemini symbols. |
-| 10 | Done | 292 frontend tests. Eight planted mistakes, such as a forgotten promise, a function that is too new, or a misspelled test option, are each found by the compiler or ESLint, and a correct line as a control is accepted. Built without shortening, the app differs from the one before only in the functions that were changed on purpose. ESLint still judges the 36 trial imports correctly. Limiting the functions showed that the app could never open on macOS 10.15, which led to decision 12. |
+| 10 | Done | 292 frontend tests. Eight planted mistakes, such as a forgotten promise, a function that is too new, or a misspelled test option, are each found by the compiler or ESLint, and a correct line as a control is accepted. Built without shortening, the app differs from the one before only in the functions that were changed on purpose. ESLint still judges the 36 trial imports correctly. Limiting the functions showed that the app could never open on macOS 10.15, which led to decision 12. macOS CI passed (141 Rust tests). |
 
 Before the first change, at `d523ca6`: 173 frontend tests, ESLint, build, version check, `cargo fmt` and
 Clippy for macOS passed on Linux. The Rust tests, `cargo audit` and the universal build passed on macOS CI.
@@ -498,7 +500,10 @@ Clippy for macOS passed on Linux. The Rust tests, `cargo audit` and the universa
 ## Independent review
 
 After slice 10, four reviewers who had not written the code read it against `d523ca6`, each one part of it,
-and ran both versions as far as Linux allows. *Before* means that the original version had the same fault.
+and ran both versions as far as Linux allows. A fifth read the changes that followed. It found nothing
+serious: gaps in the tests, two sentences, and the first of the last two faults below. The last one came to
+light when CI captured text on a Mac for the first time. *Before* means that the original version had the
+same fault.
 
 | Found | Origin | What was done |
 |---|---|---|
@@ -517,12 +522,21 @@ and ran both versions as far as Linux allows. *Before* means that the original v
 | Nothing noticed when a command's arguments differed between the two sides, and the lint rule for the layers had three gaps. | Slice 7 | Both are closed. |
 | A new report about a dependency stopped the tests in CI. The certificate script failed on macOS and reported success. | Before | The audits are a job of their own. The script works with the tools of macOS. |
 | Several sentences in the documents were not true. | Both | Corrected. |
+| If the settings file was damaged while Prompter ran, and Prompter then crashed before it saved again, the next start used the older backup without a word. | A review fix | The damaged file stays until a save replaces it, so the next start finds it and says so. |
+| Prompter never released ⌘ after it had pressed ⌘C. macOS went on to take ⌘ for held, and the next capture ended with "keys held" if its shortcut was simulated, as some mouse buttons do. | Before | It presses and releases ⌘ and C, as `CGEvent.h` asks (source 19 in the review). |
+
+**Quick Capture on a Mac.** On macOS 26.7.3 in CI, the packaged app read the selected text in TextEdit in
+6 ms, copied a file name from the Finder in 96 ms, and captured from its own window in 57 ms. With nothing
+selected it ended after the time limit for the copy, and with an app that hung after the three seconds. The
+captured texts arrived in Prompter's text box, and the keyboard went there. The clipboard stayed as it was,
+also after the app that hung went on, and no key counted as held.
 
 ## To try on a Mac
 
 Nobody has used the app by hand on a Mac since this work began. CI proves on a Mac that the packaged app
-starts and opens a provider pane, and that a real app follows the chosen appearance, passes the keyboard on,
-lets a page open windows only after a click, and quits properly. The rest needs a person:
+starts, opens a provider pane and captures text from other apps, and that a real app follows the chosen
+appearance, passes the keyboard on, lets a page open windows only after a click, and quits properly. The rest
+needs a person:
 
 - **Panes:** switch the provider, drag an edge of the window, maximise it, move it to another display, open
   Settings over the pane, close and reopen the window.
@@ -530,14 +544,14 @@ lets a page open windows only after a click, and quits properly. The rest needs 
 - **Placing a prompt:** in both providers. Switch the provider, open Settings or press Stop while it runs.
 - **Keyboard:** place a prompt, then capture a text in another app and type. The letters belong in Prompter's
   text box. Type in ChatGPT, press ⌘2 and go on typing.
-- **Quick Capture:** a native app, a browser, more than 500 characters in VS Code, nothing selected, rich text
-  or an image on the clipboard, the permission turned off, a quit during a capture, an app that hangs. Then a
-  shortcut with ⌥ or ⌃, and a look at the menu-bar item after the change.
+- **Quick Capture:** a browser, more than 500 characters in VS Code, rich text or an image on the clipboard,
+  the permission turned off, a quit during a capture. Then another shortcut, and a look at the menu-bar item
+  after the change.
 - **Dialogs:** click the shortcut recorder, then somewhere else, and type. Press Escape while composing
   Japanese or Chinese text in the instruction editor.
 - **Appearance:** System, Light and Dark, with the provider pages set to follow the system.
 - **Launch at Login:** turn it on, log out and in again.
-- **macOS 15.4 or newer:** does macOS ask before Prompter reads the clipboard (R4)?
+- **macOS 15, from 15.4 on:** does macOS ask before Prompter reads the clipboard (R4)? macOS 26.7 does not.
 - **macOS 11:** does the app open, and do ChatGPT and Gemini work there (R5)?
 - **Certificate:** `npm run macos:cert` on a Mac that does not have the certificate yet.
 

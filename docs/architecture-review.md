@@ -87,7 +87,7 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
 | R1 | Prompter sets no time limit for Accessibility calls. An app that hangs can hold a capture, and with it a quit, for as long as macOS allows. | Limit added in slice 4. |
 | R2 | The panic hook writes formatted panic messages to the log. A message from a library can contain the text it was working on, which the privacy promise rules out. No such case is known. | Closed in slice 5. |
 | R3 | Nothing checks that the packaged app starts. A mistake in a permission, an entitlement or the packaging would reach a release. | CI start-up check in slice 6. |
-| R4 | macOS 15.4 introduced a permission for reading the clipboard from code. The clipboard fallback could then show a macOS question. Whether and when macOS asks could not be tested. | Open. Listed for the owner to try. |
+| R4 | macOS 15.4 introduced a permission for reading the clipboard from code. The clipboard fallback could then show a macOS question. | macOS 26.7 does not ask: a capture that has to copy works in CI without any permission for the clipboard. The versions of macOS 15 from 15.4 on were not tried. |
 | R5 | The app said it supports macOS 10.15, but its window stays empty there. *Reproduced* in a browser without the functions that this WebKit lacks. Found during slice 10. | Closed by decision 12. No test runs on macOS 11, so it needs a try before a release. |
 | R6 | Tauri 2.11 keeps one reference to the native view for each `with_webview` call, so a closed pane stays in memory. Prompter closes a pane only when its setup failed, so nothing builds up. Found during slice 5. | Open. Tauri 2.12 fixed it. Releasing the reference by hand would crash the app after that update. |
 
@@ -235,17 +235,19 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
   three comments is wrong.
 - **Risks.** Entitlements only matter in a signed build. The CI start-up check runs one.
 
-### 10. CI starts the packaged app (optional: R3)
+### 10. CI starts the packaged app and captures text with it (optional: R3)
 
 - **Choice.** CI signs the app ad hoc, which turns on the hardened runtime, and starts it with saved
   settings of its own. Then it waits until the log shows that these were applied, that the interface has
-  loaded them, and that a provider pane was created.
+  loaded them, and that a provider pane was created. After that, it selects text in other apps, presses the
+  shortcut and reads what arrives in Prompter's text box. GitHub's machines allow this [20].
 - **Alternatives.** A WebDriver suite: Tauri has no driver for WKWebView on macOS. A manual checklist:
   it exists in `RELEASING.md`, and stays.
 - **Why.** One check covers permissions, entitlements, start-up order and pane creation, on a real Mac,
   at every push. It cannot judge the content policy: Tauri always allows the app's own scripts, and uses
-  another channel when the policy blocks native commands.
-- **Trade-offs.** About a minute of CI time, and a dependency on the wording of five log lines.
+  another channel when the policy blocks native commands. Nothing else runs the native half of Quick
+  Capture, and the first try found a fault that no review had seen: ⌘ stayed pressed after a copy [19].
+- **Trade-offs.** Less than a minute of CI time, and a dependency on the wording of seven log lines.
 
 ### 11. Toolchain policy (optional)
 
@@ -336,3 +338,10 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
 18. WebKit,
     [`UnifiedWebPreferences.yaml`](https://github.com/WebKit/WebKit/blob/main/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml):
     `JavaScriptCanOpenWindowsAutomatically` is on by default on macOS. The independent review found it.
+19. Apple, `CGEvent.h` and `CGEventSource.h`, which every macOS SDK contains
+    ([copy](https://github.com/phracker/MacOSX-SDKs/tree/master/MacOSX11.3.sdk/System/Library/Frameworks/CoreGraphics.framework/Versions/A/Headers)):
+    a simulated key press includes its modifiers, and a program posts it from the login session, not as a
+    hardware driver.
+20. GitHub,
+    [`configure-tccdb-macos.sh`](https://github.com/actions/runner-images/blob/main/images/macos/scripts/build/configure-tccdb-macos.sh):
+    on its machines, the program that runs the jobs has the Accessibility permission.

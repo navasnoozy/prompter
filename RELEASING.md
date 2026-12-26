@@ -49,6 +49,8 @@ Quit Prompter, then check that the signed app starts, loads its settings and ope
 scripts/check-app.sh src-tauri/target/universal-apple-darwin/release/bundle/macos/Prompter.app
 ```
 
+With `--quick-capture` as a second argument, the script then captures text from TextEdit, the Finder and Prompter itself, as CI does. It takes over the keyboard and the clipboard meanwhile. The terminal needs the Accessibility permission, and macOS asks whether it may control System Events and the Finder.
+
 Assess and validate the disk image with the artifact-policy checks intended for a DMG:
 
 ```bash
