@@ -4,7 +4,8 @@
 # memory and processor time of its processes with the window open and closed.
 #
 # Only the size has a limit, because it is the same on every Mac. Compare times
-# and memory only with numbers from the same machine.
+# and memory only with numbers from the same machine. The report names it with
+# its cores: from four on, WebKit draws in a process of its own (macOS 14).
 #
 # Quit Prompter before you run it. The app gets its own home folder, so it does
 # not touch your settings. The program that runs the script needs the
@@ -108,6 +109,7 @@ osascript -e "tell application \"System Events\" to click (first button of windo
 wait_for "event=red_close action=hide outcome=success"
 sleep "$SECONDS_TO_SETTLE"
 closed="$(processes "Window closed")"
+machine="macOS $(sw_vers -productVersion), $(sysctl -n machdep.cpu.brand_string), $(sysctl -n hw.physicalcpu) cores"
 size="$(du -sk "$APP" | awk '{ printf "%.1f", $1 / 1024 }')"
 settings="$(median <<<"$settings")"
 page="$(median <<<"$page")"
@@ -120,7 +122,7 @@ tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}" <<REPORT
 - Time until the settings are loaded: $settings ms
 - Time until the provider page opens: $page ms
 
-Both times are the median of $STARTS starts.
+Both times are the median of $STARTS starts. Machine: $machine.
 
 $open
 
