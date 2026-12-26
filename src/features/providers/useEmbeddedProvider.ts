@@ -69,6 +69,8 @@ export function useEmbeddedProvider(): UseEmbeddedProviderResult {
     },
     [],
   );
+  // The message that a request was refused, until a later one succeeds.
+  const refusalRef = useRef<number | null>(null);
 
   const readInsets = useCallback((): PaneInsets | null => {
     const host = hostRef.current;
@@ -105,9 +107,6 @@ export function useEmbeddedProvider(): UseEmbeddedProviderResult {
   useLayoutEffect(() => {
     let disposed = false;
     let resizeTimer = 0;
-    let resizeErrorReported = false;
-    // The message about a refused request, until one succeeds.
-    let refusal: number | null = null;
 
     // Until the state of the window is known, the pane stays as it is: the
     // native side may have opened it already, and a hidden page loads slowly.
@@ -117,19 +116,25 @@ export function useEmbeddedProvider(): UseEmbeddedProviderResult {
       return;
     }
 
+    const showRefusal = (error: unknown) => {
+      if (disposed) return;
+      refusalRef.current = publishNotice("error", placementErrorMessage(error));
+    };
+
     const showProvider = async () => {
       try {
         await ensureProvider();
         const activeProvider = currentProviderRef.current;
         await providerGateway.setVisibility(activeProvider, visibleRef.current);
-        if (!disposed && activeProvider === provider) {
-          useProviderStore.setState({ panelOpen: visibleRef.current });
+        if (disposed || activeProvider !== provider) return;
+
+        useProviderStore.setState({ panelOpen: visibleRef.current });
+        if (refusalRef.current !== null) {
+          publishNoticeIfCurrent(refusalRef.current, "info", "Ready");
+          refusalRef.current = null;
         }
-        if (refusal !== null) publishNoticeIfCurrent(refusal, "info", "Ready");
-        refusal = null;
       } catch (error) {
-        if (disposed) return;
-        refusal = publishNotice("error", placementErrorMessage(error));
+        showRefusal(error);
       }
     };
 
@@ -141,18 +146,13 @@ export function useEmbeddedProvider(): UseEmbeddedProviderResult {
       window.clearTimeout(resizeTimer);
       resizeTimer = window.setTimeout(() => {
         // There was no room for the pane. In the new layout there may be.
-        if (refusal !== null) {
+        if (refusalRef.current !== null) {
           void showProvider();
           return;
         }
         const insets = readInsets();
         if (!insets) return;
-        void providerGateway.resize(provider, insets).catch((error) => {
-          if (!disposed && !resizeErrorReported) {
-            resizeErrorReported = true;
-            publishNotice("error", placementErrorMessage(error));
-          }
-        });
+        void providerGateway.resize(provider, insets).catch(showRefusal);
       }, RESIZE_COALESCE_MS);
     };
 

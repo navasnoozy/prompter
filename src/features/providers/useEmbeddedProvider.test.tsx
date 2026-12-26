@@ -5,6 +5,7 @@ import { closeDialog, openDialog, type Dialog } from "../../shared/dialog";
 import { useNoticeStore } from "../../shared/notices";
 import { useLifecycleStore } from "../lifecycle/store";
 import { providerGateway } from "./gateway";
+import type { Provider } from "./model";
 import { placePrompt } from "./placement";
 import { initializeProviderStore, useProviderStore } from "./store";
 import { useEmbeddedProvider } from "./useEmbeddedProvider";
@@ -61,6 +62,10 @@ function setRoom(left: number, top: number, width: number, height: number) {
 function setPageSize(width: number, height: number) {
   vi.stubGlobal("innerWidth", width);
   vi.stubGlobal("innerHeight", height);
+}
+
+function setProvider(provider: Provider) {
+  useProviderStore.setState({ provider, panelOpen: false });
 }
 
 function setWindowVisible(mainWindowVisible: boolean) {
@@ -313,6 +318,64 @@ describe("useEmbeddedProvider", () => {
     );
     await finishPane();
     await waitFor(() => expect(paneIsOpen()).toBe(true));
+    view.unmount();
+  });
+
+  it.each<[string, () => void, () => void]>([
+    ["a dialog", () => openDialog({ kind: "settings" }), closeDialog],
+    [
+      "closing the window",
+      () => setWindowVisible(false),
+      () => setWindowVisible(true),
+    ],
+    [
+      "another provider",
+      () => setProvider("gemini"),
+      () => setProvider("chatgpt"),
+    ],
+  ])("takes its message back once the pane opens after %s", async (_, away, back) => {
+    vi.mocked(providerGateway.show).mockRejectedValueOnce(
+      new Error("Not ready yet."),
+    );
+    const view = render(<Harness />);
+    await waitFor(() => expect(message()).toBe("Not ready yet."));
+
+    act(away);
+    act(back);
+
+    await waitFor(() => expect(paneIsOpen()).toBe(true));
+    expect(message()).toBe("Ready");
+    view.unmount();
+  });
+
+  it("keeps its message when the pane of an earlier provider opens", async () => {
+    const finishPane = delayPane();
+    const view = render(<Harness />);
+    vi.mocked(providerGateway.show).mockRejectedValueOnce(
+      new Error("Not ready yet."),
+    );
+    act(() => setProvider("gemini"));
+    await waitFor(() => expect(message()).toBe("Not ready yet."));
+
+    await finishPane();
+
+    expect(message()).toBe("Not ready yet.");
+    expect(paneIsOpen()).toBe(false);
+    view.unmount();
+  });
+
+  it("takes the message about a refused layout back with the next one", async () => {
+    const view = render(<Harness />);
+    await waitFor(() => expect(paneIsOpen()).toBe(true));
+    vi.mocked(providerGateway.resize).mockRejectedValueOnce(
+      new Error("Refused."),
+    );
+    FakeResizeObserver.changeSizeOf(view.container.firstElementChild);
+    await waitFor(() => expect(message()).toBe("Refused."));
+
+    FakeResizeObserver.changeSizeOf(view.container.firstElementChild);
+
+    await waitFor(() => expect(message()).toBe("Ready"));
     view.unmount();
   });
 
