@@ -76,6 +76,27 @@ describe("application lifecycle store", () => {
     );
   });
 
+  it("asks again when the window opens before the first answer", async () => {
+    useLifecycleStore.setState({ status: null });
+    let resolveRefresh: (value: AppLifecycleStatus) => void = () => {};
+    vi.mocked(appLifecycleGateway.getStatus)
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveRefresh = resolve;
+        }),
+      )
+      .mockResolvedValueOnce(lifecycleStatus("enabled", true));
+
+    const refresh = useLifecycleStore.getState().refreshStatus();
+    useLifecycleStore.getState().applyVisibility(true);
+    resolveRefresh(lifecycleStatus("enabled", false));
+    await refresh;
+
+    expect(useLifecycleStore.getState().status).toEqual(
+      lifecycleStatus("enabled", true),
+    );
+  });
+
   it("preserves a newer visibility event when a mutation response arrives", async () => {
     let resolveUpdate: (value: AppLifecycleStatus) => void = () => {};
     vi.mocked(appLifecycleGateway.setLaunchAtLogin).mockReturnValueOnce(

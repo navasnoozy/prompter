@@ -71,11 +71,13 @@ export const useLifecycleStore = create<LifecycleState>()((set, get) => ({
 
   applyVisibility: (visible) => {
     visibilityGeneration += 1;
+    const { status, refreshStatus } = get();
+    if (!status) {
+      // The first answer is still on its way and may be older than this change.
+      void refreshStatus();
+      return;
+    }
     invalidateStatusRequests();
-    set((state) => ({
-      status: state.status
-        ? { ...state.status, mainWindowVisible: visible }
-        : state.status,
-    }));
+    set({ status: { ...status, mainWindowVisible: visible } });
   },
 }));
