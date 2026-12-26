@@ -10,16 +10,15 @@
 //! So the frontend reports what the layout wants, once, whenever it changes;
 //! the backend remembers it as edge insets and re-derives the native rect from
 //! the live surface whenever the window's own geometry moves. A rect is never
-//! kept or handed on, because the window may have another size by the time it
-//! is used.
+//! kept, because the window may have another size by the time it is used.
 //!
-//! Most callers are on a worker thread, where measuring the window and placing
-//! a pane in it are separate requests to the main thread. The window can change
-//! between the two: a restored-maximized launch dispatches its zoom
-//! asynchronously, so this is not a rare case. The pane then lands off by the
-//! difference, which is how a pane ends up drawn over the title bar. So a
-//! refresh follows every placement and every change of the window. It runs on
-//! the main thread, where nothing can come between measuring and placing.
+//! A new layout is taken over on the main thread, where nothing can come between
+//! measuring the window and placing a pane in it. A pane that is created or
+//! shown is placed from a worker thread, and there the two are separate requests
+//! to the main thread. The window can change between them: a restored-maximized
+//! launch dispatches its zoom asynchronously, so this is not a rare case. The
+//! pane then ends short of its room or beyond it. So a refresh on the main
+//! thread follows every such placement, and every change of the window.
 
 use std::{
     collections::HashMap,
@@ -40,9 +39,9 @@ use super::{
 };
 use crate::MAIN_WINDOW_LABEL;
 
-/// A live window drag emits a resize event per frame. One correction pass after
-/// the burst settles is enough, because the pane's autoresizing mask already
-/// tracked the window natively for every frame in between.
+/// A live window drag emits a resize event per frame. One correction pass for
+/// all events of this time is enough, because the pane's autoresizing mask
+/// tracks the window natively for every frame.
 const REFRESH_COALESCE: Duration = Duration::from_millis(32);
 
 /// The layout each provider pane was last asked for, in a form that outlives
@@ -65,8 +64,13 @@ impl ProviderPlacement {
         self.lock().insert(provider, insets);
     }
 
-    fn recall(&self, provider: Provider) -> Option<PaneInsets> {
-        self.lock().get(&provider).copied()
+    /// Where a pane belongs on a surface: in the room that the interface leaves
+    /// for it, or out of sight until the interface has reported that room.
+    fn rect(&self, provider: Provider, surface: HostSurface) -> Result<Rect, ProviderCommandError> {
+        match self.lock().get(&provider) {
+            Some(insets) => insets.resolve(surface),
+            None => surface.out_of_sight(),
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<Provider, PaneInsets>> {
@@ -100,8 +104,8 @@ impl ProviderPlacement {
     }
 }
 
-/// Remembers the room that the interface leaves for a pane. A pane that is
-/// still being created goes there as well when it is ready.
+/// Takes over the room that the interface leaves for a pane. A pane that is
+/// still being created goes there when it is ready. Runs on the main thread.
 pub(crate) fn adopt<R: Runtime>(
     app: &AppHandle<R>,
     provider: Provider,
@@ -109,24 +113,21 @@ pub(crate) fn adopt<R: Runtime>(
 ) -> Result<(), ProviderCommandError> {
     let insets = insets.checked()?;
     app.state::<ProviderPlacement>().remember(provider, insets);
+    refresh(app);
     Ok(())
 }
 
-/// Where a pane belongs in the window as it is now: in the room that the
-/// interface leaves for it, or out of sight until the interface has reported it.
+/// Where a pane belongs in the window as it is now.
 pub(super) fn current<R: Runtime>(
     app: &AppHandle<R>,
     provider: Provider,
 ) -> Result<Rect, ProviderCommandError> {
     let surface = host_surface(app)?;
-    match app.state::<ProviderPlacement>().recall(provider) {
-        Some(insets) => insets.resolve(surface),
-        None => surface.out_of_sight(),
-    }
+    app.state::<ProviderPlacement>().rect(provider, surface)
 }
 
-/// Places a pane where it belongs. The refresh that follows catches up with
-/// whatever changes meanwhile.
+/// Places a pane where it belongs, from any thread. The refresh that follows
+/// catches up with whatever changes meanwhile.
 pub(crate) fn apply<R: Runtime>(
     app: &AppHandle<R>,
     provider: Provider,
@@ -234,4 +235,34 @@ fn host_surface<R: Runtime>(app: &AppHandle<R>) -> Result<HostSurface, ProviderC
     let surface = geometry::measure_host_surface(&main)?;
     app.state::<ProviderPlacement>().note_origin(surface);
     Ok(surface)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::provider::geometry::tests::SURFACE;
+
+    fn insets(top: f64) -> PaneInsets {
+        serde_json::from_value(json!({ "left": 283, "top": top, "right": 13, "bottom": 164 }))
+            .expect("the insets should be readable")
+    }
+
+    #[test]
+    fn a_pane_goes_to_the_room_that_was_reported_last() {
+        let placement = ProviderPlacement::default();
+        let place = |provider| {
+            let rect = placement.rect(provider, SURFACE);
+            geometry::describe(rect.expect("a pane should fit"), 1.0)
+        };
+        let out_of_sight = "-20000.0,0.0 1084.0x641.0";
+        assert_eq!(place(Provider::Chatgpt), out_of_sight);
+
+        placement.remember(Provider::Chatgpt, insets(75.0));
+        placement.remember(Provider::Chatgpt, insets(13.0));
+        assert_eq!(place(Provider::Chatgpt), "283.0,13.0 1084.0x641.0");
+        // The interface has not reported any room for this one yet.
+        assert_eq!(place(Provider::Gemini), out_of_sight);
+    }
 }

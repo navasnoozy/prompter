@@ -69,10 +69,6 @@ export function useEmbeddedProvider(): UseEmbeddedProviderResult {
     },
     [],
   );
-  const pendingShowRef = useRef<{
-    provider: Provider;
-    promise: Promise<void>;
-  } | null>(null);
 
   const readInsets = useCallback((): PaneInsets | null => {
     const host = hostRef.current;
@@ -91,24 +87,14 @@ export function useEmbeddedProvider(): UseEmbeddedProviderResult {
     };
   }, []);
 
-  const ensureProvider = useCallback((): Promise<void> => {
+  const ensureProvider = useCallback(async (): Promise<void> => {
     const insets = readInsets();
-    if (!insets) {
-      return Promise.reject(
-        new Error("The embedded browser area is not ready yet."),
-      );
-    }
+    if (!insets) throw new Error("The embedded browser area is not ready yet.");
 
-    const pending = pendingShowRef.current;
-    if (pending?.provider === provider) return pending.promise;
-
-    const promise = providerGateway.show(provider, insets).finally(() => {
-      if (pendingShowRef.current?.promise === promise) {
-        pendingShowRef.current = null;
-      }
-    });
-    pendingShowRef.current = { provider, promise };
-    return promise;
+    await Promise.all([
+      providerGateway.resize(provider, insets),
+      providerGateway.show(provider),
+    ]);
   }, [provider, readInsets]);
 
   useLayoutEffect(() => {

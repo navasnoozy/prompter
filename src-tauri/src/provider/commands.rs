@@ -76,10 +76,7 @@ pub(crate) async fn show_provider_webview(
     app: AppHandle,
     panes: State<'_, ProviderPanes>,
     provider: Provider,
-    insets: PaneInsets,
 ) -> Result<(), ProviderCommandError> {
-    // Before the wait, which a newer layout can overtake.
-    placement::adopt(&app, provider, insets)?;
     let _operation = panes.begin_operation().await;
     let config = provider.config();
 
@@ -129,17 +126,15 @@ pub(crate) async fn show_provider_webview(
     Ok(())
 }
 
+/// Takes over the layout of the interface. Not `async`, so that it runs at once
+/// on the main thread: from a task, an older layout could arrive last.
 #[tauri::command]
 pub(crate) fn resize_provider_webview(
     app: AppHandle,
     provider: Provider,
     insets: PaneInsets,
 ) -> Result<(), ProviderCommandError> {
-    placement::adopt(&app, provider, insets)?;
-    match app.get_webview(provider.config().webview_label) {
-        Some(webview) => placement::apply(&app, provider, &webview),
-        None => Ok(()),
-    }
+    placement::adopt(&app, provider, insets)
 }
 
 #[tauri::command]

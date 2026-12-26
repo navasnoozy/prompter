@@ -223,11 +223,11 @@ pub(crate) fn describe(rect: Rect, scale: f64) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::contract;
 
-    const SURFACE: HostSurface = HostSurface {
+    pub(crate) const SURFACE: HostSurface = HostSurface {
         origin_x: 0.0,
         origin_y: 0.0,
         width: 1380.0,
@@ -243,7 +243,7 @@ mod tests {
 
     #[test]
     fn the_frontend_reports_the_room_as_agreed() {
-        let call = contract::entry("commands", "show_provider_webview");
+        let call = contract::entry("commands", "resize_provider_webview");
         let insets: PaneInsets = serde_json::from_value(call["insets"].clone())
             .expect("the frontend's measurement should be readable");
 

@@ -87,7 +87,7 @@ describe("App", () => {
       },
     );
     const { left, top, right, bottom } =
-      contract.commands.show_provider_webview.insets;
+      contract.commands.resize_provider_webview.insets;
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
       new DOMRect(
         left,
@@ -123,6 +123,9 @@ describe("App", () => {
 
     expect(argumentsOf("show_provider_webview")).toEqual([
       contract.commands.show_provider_webview,
+    ]);
+    expect(argumentsOf("resize_provider_webview")).toEqual([
+      contract.commands.resize_provider_webview,
     ]);
   });
 

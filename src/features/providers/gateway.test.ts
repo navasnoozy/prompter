@@ -46,6 +46,46 @@ describe("provider gateway", () => {
     });
   });
 
+  // WebKit can let a call pass an earlier one.
+  it("reports the next layout only when the native side has the last one", async () => {
+    const insets = { left: 283, top: 13, right: 13, bottom: 164 };
+    let takeOver = () => {};
+    vi.mocked(invoke).mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        takeOver = resolve;
+      }),
+    );
+
+    const older = providerGateway.resize("chatgpt", insets);
+    const newer = providerGateway.resize("chatgpt", { ...insets, top: 75 });
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalled());
+    await Promise.resolve();
+    expect(invoke).toHaveBeenCalledOnce();
+
+    takeOver();
+    await Promise.all([older, newer]);
+
+    expect(vi.mocked(invoke).mock.calls).toEqual([
+      [TAURI_COMMANDS.resizeProviderWebview, { provider: "chatgpt", insets }],
+      [
+        TAURI_COMMANDS.resizeProviderWebview,
+        { provider: "chatgpt", insets: { ...insets, top: 75 } },
+      ],
+    ]);
+  });
+
+  it("reports the next layout even if the last one was refused", async () => {
+    const insets = { left: 283, top: 13, right: 13, bottom: 164 };
+    vi.mocked(invoke).mockRejectedValueOnce(new Error("Refused."));
+
+    const refused = providerGateway.resize("chatgpt", insets);
+    const next = providerGateway.resize("chatgpt", insets);
+
+    await expect(refused).rejects.toThrow("Refused.");
+    await next;
+    expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
   it.each(["back", "forward", "reload", "stop"] as const)(
     "sends the %s action with the provider generation",
     async (action) => {

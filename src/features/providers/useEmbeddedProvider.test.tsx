@@ -88,6 +88,10 @@ function paneIsOpen() {
   return useProviderStore.getState().panelOpen;
 }
 
+function message() {
+  return useNoticeStore.getState().notice.message;
+}
+
 describe("useEmbeddedProvider", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -227,14 +231,14 @@ describe("useEmbeddedProvider", () => {
 
   it("reports how far the room for the pane is from the edges of the page", async () => {
     const view = render(<Harness />);
-    await waitFor(() =>
-      expect(providerGateway.show).toHaveBeenCalledWith("chatgpt", {
-        left: 283,
-        top: 13,
-        right: 13,
-        bottom: 164,
-      }),
-    );
+    await waitFor(() => expect(paneIsOpen()).toBe(true));
+    expect(providerGateway.show).toHaveBeenCalledWith("chatgpt");
+    expect(providerGateway.resize).toHaveBeenLastCalledWith("chatgpt", {
+      left: 283,
+      top: 13,
+      right: 13,
+      bottom: 164,
+    });
 
     setRoom(283, 75, 1084, 611);
     FakeResizeObserver.changeSizeOf(view.container.firstElementChild);
@@ -276,35 +280,62 @@ describe("useEmbeddedProvider", () => {
       new Error("Not ready yet."),
     );
     const view = render(<Harness />);
-    const notice = () => useNoticeStore.getState().notice.message;
-    await waitFor(() => expect(notice()).toBe("Not ready yet."));
+    await waitFor(() => expect(message()).toBe("Not ready yet."));
     expect(paneIsOpen()).toBe(false);
 
     FakeResizeObserver.changeSizeOf(view.container.firstElementChild);
 
     await waitFor(() => expect(paneIsOpen()).toBe(true));
-    expect(notice()).toBe("Ready");
+    expect(message()).toBe("Ready");
+    view.unmount();
+  });
+
+  it("reports a layout that changes while it asks again", async () => {
+    vi.mocked(providerGateway.show).mockRejectedValueOnce(
+      new Error("Not ready yet."),
+    );
+    const view = render(<Harness />);
+    await waitFor(() => expect(message()).toBe("Not ready yet."));
+    const finishPane = delayPane();
+    FakeResizeObserver.changeSizeOf(view.container.firstElementChild);
+    await waitFor(() => expect(providerGateway.show).toHaveBeenCalledTimes(2));
+
+    setRoom(283, 75, 1084, 611);
+    FakeResizeObserver.changeSizeOf(view.container.firstElementChild);
+
+    await waitFor(() =>
+      expect(providerGateway.resize).toHaveBeenLastCalledWith("chatgpt", {
+        left: 283,
+        top: 75,
+        right: 13,
+        bottom: 164,
+      }),
+    );
+    await finishPane();
+    await waitFor(() => expect(paneIsOpen()).toBe(true));
     view.unmount();
   });
 
   it("opens the pane as soon as there is room for it", async () => {
     setRoom(283, 13, 1084, 200);
     const view = render(<Harness />);
-    const notice = () => useNoticeStore.getState().notice;
-    await waitFor(() => expect(notice().kind).toBe("error"));
+    await waitFor(() =>
+      expect(useNoticeStore.getState().notice.kind).toBe("error"),
+    );
     expect(providerGateway.show).not.toHaveBeenCalled();
 
     setRoom(283, 13, 1084, 673);
     FakeResizeObserver.changeSizeOf(view.container.firstElementChild);
 
     await waitFor(() => expect(paneIsOpen()).toBe(true));
-    expect(notice().message).toBe("Ready");
+    expect(message()).toBe("Ready");
     view.unmount();
   });
 
   it("reports layout changes even when animation frames are never served", async () => {
     const view = render(<Harness />);
-    await waitFor(() => expect(providerGateway.show).toHaveBeenCalledOnce());
+    await waitFor(() => expect(paneIsOpen()).toBe(true));
+    vi.mocked(providerGateway.resize).mockClear();
 
     setPageSize(1024, 673);
     setRoom(283, 13, 728, 496);
@@ -324,7 +355,8 @@ describe("useEmbeddedProvider", () => {
 
   it("collapses a burst of layout notifications into one report", async () => {
     const view = render(<Harness />);
-    await waitFor(() => expect(providerGateway.show).toHaveBeenCalledOnce());
+    await waitFor(() => expect(paneIsOpen()).toBe(true));
+    vi.mocked(providerGateway.resize).mockClear();
 
     for (let frame = 0; frame < 20; frame += 1) {
       window.dispatchEvent(new Event("resize"));

@@ -9,8 +9,7 @@
       "action": "reload"
     },
     "show_provider_webview": {
-      "provider": "chatgpt",
-      "insets": { "left": 270, "top": 48.5, "right": 13, "bottom": 164 }
+      "provider": "chatgpt"
     },
     "resize_provider_webview": {
       "provider": "chatgpt",

@@ -106,8 +106,8 @@ function parsed(
 // `src-tauri/src/contract.rs`.
 describe("contracts/ipc.json", () => {
   it("holds every command with the arguments the frontend sends", async () => {
-    const { place_prompt, show_provider_webview } = contract.commands;
-    const { insets } = show_provider_webview;
+    const { place_prompt, resize_provider_webview } = contract.commands;
+    const { insets } = resize_provider_webview;
     const { composition, newChat } = place_prompt;
     // The type check compares these two, not the test run.
     expectTypeOf(insets).toEqualTypeOf<PaneInsets>();
@@ -128,7 +128,7 @@ describe("contracts/ipc.json", () => {
       settingsGateway.write("theme", "dark"),
       providerGateway.getNavigationState("chatgpt"),
       providerGateway.controlNavigation("chatgpt", 1, "reload"),
-      providerGateway.show("chatgpt", insets),
+      providerGateway.show("chatgpt"),
       providerGateway.resize("chatgpt", insets),
       providerGateway.setVisibility("chatgpt", true),
       providerGateway.placePrompt("chatgpt", composition, "request-1", {

@@ -74,10 +74,10 @@ contract test finds it. Removing a command means undoing the same steps.
   `src/features/providers/useEmbeddedProvider.ts`.
 - `provider/placement.rs` is the only place that sets pane bounds. The frontend reports the room for the
   pane as insets, its distances from the edges of the page, and the backend works out the frame from the
-  window as it is at that moment. Never hand on a rect: the page can still have its old size when the
+  window as it is at that moment. Never report a rect: the page can still have its old size when the
   window has a new one already. Do not position a pane from anywhere else.
 - Convert units once, with the window's scale factor. Do not estimate the title bar height;
-  `provider/geometry.rs` measures the surface. wry rounds a pane's width and height to whole points
+  `provider/geometry.rs` measures the surface. wry rounds a pane's position and size to whole points
   **(version)**, so compare bounds with a tolerance.
 - `element.focus()` moves the focus only inside its own page. AppKit decides which view gets the keys,
   and `place_prompt` gives them to the pane. When the user should type in Prompter's own page, call
