@@ -82,8 +82,8 @@ jobs:
           test "${#dmgs[@]}" -eq 1
           hdiutil verify "${dmgs[0]}"
 
-      - name: Start the app and capture from other apps
-        run: scripts/check-app.sh src-tauri/target/universal-apple-darwin/release/bundle/macos/Prompter.app --quick-capture
+      - name: Start the app and use it like a person
+        run: scripts/check-app.sh src-tauri/target/universal-apple-darwin/release/bundle/macos/Prompter.app --hands-on
 
       - name: Measure what the app needs
         run: scripts/measure-app.sh src-tauri/target/universal-apple-darwin/release/bundle/macos/Prompter.app

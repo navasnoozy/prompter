@@ -11,13 +11,14 @@
 # Quit Prompter before you run it, because only one instance can be open. The
 # app gets its own home folder, so it does not touch your settings.
 #
-# With --quick-capture, it also captures text from other apps, as a person
-# would. That takes over the keyboard and replaces what you copied, so use it
-# where nobody is working. The program that runs it needs the Accessibility
-# permission, which GitHub's machines have, and hands it down to the app.
+# With --hands-on, it also uses the app as a person would: it closes a message
+# and captures text from other apps. That takes over the keyboard and replaces
+# what you copied, so use it where nobody is working. The program that runs it
+# needs the Accessibility permission, which GitHub's machines have, and hands it
+# down to the app.
 set -euo pipefail
 
-APP="${1:?Usage: check-app.sh <path to Prompter.app> [--quick-capture]}"
+APP="${1:?Usage: check-app.sh <path to Prompter.app> [--hands-on]}"
 PART="${2:-}"
 SECONDS_TO_START=120
 SECONDS_TO_SETTLE=5
@@ -66,6 +67,7 @@ if ! [[ "$signature" =~ flags=[^[:space:]]*runtime ]]; then
   fail "The app is not signed with the hardened runtime: $signature"
 fi
 
+# The New chat setting cannot be read, so the interface starts with a message.
 settings="$home/Library/Application Support/app.prompter.desktop"
 mkdir -p "$settings"
 cat >"$settings/settings.json" <<'JSON'
@@ -73,7 +75,8 @@ cat >"$settings/settings.json" <<'JSON'
   "theme": "dark",
   "provider": "gemini",
   "windowFrame": "1100x800@40,60",
-  "quickCaptureShortcut": "alt+super+KeyJ"
+  "quickCaptureShortcut": "alt+super+KeyJ",
+  "newChatOverrides": "damaged"
 }
 JSON
 
@@ -122,11 +125,7 @@ check_running "right after it started"
 expect_pages 1 "at its start"
 
 echo "The app started, used its saved settings and showed the saved provider."
-[[ "$PART" == "--quick-capture" ]] || exit 0
-
-SELECTED="Selected in another app"
-COPIED="Copied before the capture"
-captures=0
+[[ "$PART" == "--hands-on" ]] || exit 0
 
 # Runs a line of AppleScript. What goes wrong shows up when the check fails.
 tell() {
@@ -204,6 +203,27 @@ expect_capture() {
   nothing_is_left_behind
 }
 
+# The provider's page is a view of its own above the interface, which leaves room
+# for it. This is how macOS describes both to a screen reader.
+window="window 1 of (first process whose unix id is $pid)"
+page="group 2 of $window"
+beside_the_sidebar="group 2 of UI element 1 of scroll area 1 of group 1 of group 1 of $window"
+room="group 2 of group \"Gemini browser\" of $beside_the_sidebar"
+message="group 3 of $beside_the_sidebar"
+
+place_of() {
+  tell "System Events" "get {position, size} of $1"
+}
+
+page_fills_its_room() {
+  local place
+  place="$(place_of "$page")" && [[ "$place" == "$(place_of "$room")" ]]
+}
+
+page_has_moved_and_fills_its_room() {
+  [[ "$(place_of "$page")" != "$1" ]] && page_fills_its_room
+}
+
 prompter_is_in_front() {
   [[ "$(tell "System Events" 'get unix id of first process whose frontmost is true')" == "$pid" ]]
 }
@@ -221,6 +241,18 @@ expect_text() {
   wait_until "Prompter's text box has the keyboard and holds '$1'" text_box_holds "$1"
   printf '%s' "$COPIED" | pbcopy
 }
+
+# Closing the message changes the layout, but not the window.
+wait_until "the page fills its room" page_fills_its_room
+place="$(place_of "$page")"
+press "click button \"Close message\" of $message" ||
+  fail "The message could not be closed: $(cat "$script_error")"
+wait_until "the page has taken over the room of the message" page_has_moved_and_fills_its_room "$place"
+echo "The page followed the layout of the interface, from $place to $(place_of "$page")."
+
+SELECTED="Selected in another app"
+COPIED="Copied before the capture"
+captures=0
 
 [[ "$(grep "event=shortcut_registration" "$output")" == *"state=Registered "*"permission=Granted accessibility=Granted"* ]] ||
   fail "Quick Capture has no shortcut or no permission."
