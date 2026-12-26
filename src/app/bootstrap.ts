@@ -1,6 +1,5 @@
 import { decodeStoredInstructions } from "../features/instructions/storage";
 import { initializeInstructionStore } from "../features/instructions/store";
-import { useLifecycleStore } from "../features/lifecycle/store";
 import { ProviderSchema } from "../features/providers/model";
 import {
   decodeStoredNewChatMode,
@@ -24,12 +23,10 @@ function describeRecovery({ keptAs, restoredFrom }: SettingsRecovery): string {
 }
 
 /**
- * Fills the stores before the first render: with the saved settings, and with
- * the state of the window, so that this render already opens the provider page.
- * Returns what the user should know about settings that could not be read.
+ * Fills the stores with the saved settings, before the first render. Returns
+ * what the user should know about settings that could not be read.
  */
 export async function bootstrapStores(): Promise<string[]> {
-  const windowStatus = useLifecycleStore.getState().refreshStatus();
   const problems: string[] = [];
   let entries: SettingsDocument = {};
   try {
@@ -64,6 +61,5 @@ export async function bootstrapStores(): Promise<string[]> {
     newChat.overrides,
     newChat.unreadable,
   );
-  await windowStatus;
   return problems;
 }

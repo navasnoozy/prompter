@@ -2,13 +2,11 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import contract from "../../contracts/ipc.json";
-import { useLifecycleStore } from "../features/lifecycle/store";
 import { useCaptureStore } from "../features/quickCapture/store";
 import { closeDialog } from "../shared/dialog";
 import { ErrorBoundary } from "../shared/ErrorBoundary";
 import { publishNotice } from "../shared/notices";
 import App from "./App";
-import { bootstrapStores } from "./bootstrap";
 
 type NativeEvent = keyof typeof contract.events;
 type NativeCommand = keyof typeof contract.commands;
@@ -92,7 +90,6 @@ describe("App", () => {
       DOMRect.fromRect(contract.commands.show_provider_webview.bounds),
     );
     useCaptureStore.setState({ sourceText: "" });
-    useLifecycleStore.setState({ status: null });
     closeDialog();
   });
 
@@ -100,22 +97,6 @@ describe("App", () => {
     cleanup();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
-  });
-
-  it("opens the provider page with the first render", async () => {
-    await bootstrapStores();
-
-    render(<App startProblems={[]} />);
-
-    // Without waiting for an answer or for the first picture.
-    expect(argumentsOf("show_provider_webview")).toEqual([
-      contract.commands.show_provider_webview,
-    ]);
-    await vi.waitFor(() =>
-      expect(argumentsOf("set_provider_visibility")).toEqual([
-        contract.commands.set_provider_visibility,
-      ]),
-    );
   });
 
   it("opens the provider page only when the window appears", async () => {

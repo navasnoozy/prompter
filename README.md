@@ -70,7 +70,7 @@ The code is organized by responsibility. Frontend state lives in per-feature zus
 
 Frontend modules depend in one direction, and ESLint enforces it. `app` may import everything. Among the features, `settings` may import all others, `providers` may import `instructions`, `lifecycle` and `quickCapture`, and those three import no other feature. `shared` imports neither `app` nor a feature.
 
-- `src/app` puts the features together: `App.tsx` mounts the binder hooks and lays out the shell, `bootstrap.ts` fills the stores with the saved settings and the state of the window before the first render, and the sidebar and the menu shortcuts live here because they concern several features.
+- `src/app` puts the features together: `App.tsx` mounts the binder hooks and lays out the shell, `bootstrap.ts` fills the stores with the saved settings before the first render, and the sidebar and the menu shortcuts live here because they concern several features.
 - `src/features/instructions` owns instruction models, the tolerant payload decoder, collection rules, the instruction store, and instruction UI.
 - `src/features/lifecycle` owns the Zod schemas of the lifecycle messages, the lifecycle store, and window-visibility binding.
 - `src/features/providers` owns provider metadata, the typed Tauri gateway with structured `{version, code, message}` errors, the provider store, the placement request machine (`placement.ts`), and WebView lifecycle.
