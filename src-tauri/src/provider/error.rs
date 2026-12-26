@@ -42,6 +42,10 @@ impl ProviderCommandError {
     }
 }
 
+pub(super) fn operation_failed(message: impl Into<String>) -> ProviderCommandError {
+    ProviderCommandError::new(ProviderErrorCode::WebviewOperationFailed, message)
+}
+
 impl ProviderErrorCode {
     pub(crate) fn from_bridge_value(value: &str) -> Option<Self> {
         match value {

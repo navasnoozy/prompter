@@ -5,7 +5,7 @@ import {
   type RefObject,
 } from "react";
 import { useDialogStore } from "../../shared/dialog";
-import { publishNotice } from "../../shared/notices";
+import { publishNotice, publishNoticeIfCurrent } from "../../shared/notices";
 import { useLifecycleStore } from "../lifecycle/store";
 import { providerGateway } from "./gateway";
 import { type Provider, type ProviderBounds } from "./model";
@@ -32,9 +32,10 @@ function hidePane(provider: Provider): void {
     .catch((error) => publishNotice("error", placementErrorMessage(error)));
 }
 
-// Owns the native child-webview lifecycle: creation, visibility, and layout
-// tracking against the host element. The pane is visible only while the window
-// is presented and no dialog covers it.
+// Shows the provider's pane over the host element and follows the layout. The
+// pane is visible only while the window is presented and no dialog covers it.
+// The first request creates it, unless the native side has loaded the page
+// already while the interface was starting.
 //
 // Layout is all this hook reports. Where the pane ends up is decided natively:
 // the backend records each report as insets from the window's content edges and
@@ -45,10 +46,10 @@ function hidePane(provider: Provider): void {
 export function useEmbeddedProvider(): UseEmbeddedProviderResult {
   const provider = useProviderStore((state) => state.provider);
   const mainWindowVisible = useLifecycleStore(
-    (state) => state.status?.mainWindowVisible === true,
+    (state) => state.status?.mainWindowVisible,
   );
   const dialogOpen = useDialogStore((state) => state.dialog !== null);
-  const visible = mainWindowVisible && !dialogOpen;
+  const visible = mainWindowVisible === true && !dialogOpen;
 
   const hostRef = useRef<HTMLDivElement | null>(null);
   const currentProviderRef = useRef(provider);
@@ -119,7 +120,12 @@ export function useEmbeddedProvider(): UseEmbeddedProviderResult {
     let disposed = false;
     let resizeTimer = 0;
     let resizeErrorReported = false;
+    // The message about a refused request, until one succeeds.
+    let refusal: number | null = null;
 
+    // Until the state of the window is known, the pane stays as it is: the
+    // native side may have opened it already, and a hidden page loads slowly.
+    if (mainWindowVisible === undefined) return;
     if (!visible) {
       hidePane(provider);
       return;
@@ -133,8 +139,11 @@ export function useEmbeddedProvider(): UseEmbeddedProviderResult {
         if (!disposed && activeProvider === provider) {
           useProviderStore.setState({ panelOpen: visibleRef.current });
         }
+        if (refusal !== null) publishNoticeIfCurrent(refusal, "info", "Ready");
+        refusal = null;
       } catch (error) {
-        if (!disposed) publishNotice("error", placementErrorMessage(error));
+        if (disposed) return;
+        refusal = publishNotice("error", placementErrorMessage(error));
       }
     };
 
@@ -145,6 +154,12 @@ export function useEmbeddedProvider(): UseEmbeddedProviderResult {
     const resizeProvider = () => {
       window.clearTimeout(resizeTimer);
       resizeTimer = window.setTimeout(() => {
+        // The native side refuses a place that does not fit the window, for
+        // example while its size changes. The new layout may fit.
+        if (refusal !== null) {
+          void showProvider();
+          return;
+        }
         const bounds = readBounds();
         if (!bounds) return;
         void providerGateway.resize(provider, bounds).catch((error) => {
@@ -167,7 +182,7 @@ export function useEmbeddedProvider(): UseEmbeddedProviderResult {
       window.removeEventListener("resize", resizeProvider);
       window.clearTimeout(resizeTimer);
     };
-  }, [ensureProvider, provider, readBounds, visible]);
+  }, [ensureProvider, mainWindowVisible, provider, readBounds, visible]);
 
   return { hostRef };
 }

@@ -6,16 +6,12 @@ use tauri::{AppHandle, Emitter, Manager, State, Webview};
 
 use super::{
     config::Provider,
-    error::{ProviderCommandError, ProviderErrorCode},
+    error::{operation_failed, ProviderCommandError, ProviderErrorCode},
     panes::{ProviderNavigationState, ProviderPanes},
 };
 use crate::{platform, MAIN_WINDOW_LABEL};
 
 pub(super) const PROVIDER_NAVIGATION_EVENT: &str = "prompter://provider-navigation-state";
-
-fn operation_failed(message: impl Into<String>) -> ProviderCommandError {
-    ProviderCommandError::new(ProviderErrorCode::WebviewOperationFailed, message)
-}
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]

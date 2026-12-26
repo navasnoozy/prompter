@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { settingsGateway, SETTINGS_KEYS } from "../../shared/settingsGateway";
 import {
+  DEFAULT_PROVIDER,
   unavailableProviderNavigationState,
   type Provider,
   type ProviderNavigationState,
@@ -41,7 +42,7 @@ function initialNavigationState(): Record<Provider, ProviderNavigationState> {
 }
 
 export const useProviderStore = create<ProviderState>()((set, get) => ({
-  provider: "chatgpt",
+  provider: DEFAULT_PROVIDER,
   isPlacing: false,
   navigationByProvider: initialNavigationState(),
   placementBridgeReady: false,

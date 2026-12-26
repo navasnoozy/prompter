@@ -35,6 +35,16 @@ const MAX_PROVIDER_COORDINATE: f64 = 20_000.0;
 /// to backing pixels, not drift.
 const PLACEMENT_TOLERANCE: f64 = 1.0;
 
+/// What the interface leaves around a pane, as measured with its style sheets.
+/// The interface reports the real place on every start. If this is no longer
+/// it, the page that waits for the interface is laid out twice, no more.
+const LIKELY_INSETS: PaneInsets = PaneInsets {
+    left: 283.0,
+    top: 13.0,
+    right: 13.0,
+    bottom: 164.0,
+};
+
 /// Every rejection here means the same thing to the caller: the layout that was
 /// measured is not one the pane can be placed against yet. It is never fatal —
 /// the next layout change or window event produces another measurement.
@@ -174,6 +184,20 @@ impl HostSurface {
     /// placed in — the number this module exists to stop guessing.
     pub(crate) fn origin(self) -> (f64, f64) {
         (self.origin_x, self.origin_y)
+    }
+
+    /// Where a pane waits until the interface has a place for it: in the size
+    /// it will most likely get, but far left of what the window shows.
+    ///
+    /// WebKit slows down a view that is hidden or whose window is covered, and
+    /// does not ask where in the window the view is. So a page loads and draws
+    /// here at full speed, and covers nothing.
+    pub(crate) fn out_of_sight(self) -> Result<Rect, ProviderCommandError> {
+        let likely = LIKELY_INSETS.resolve(self)?;
+        Ok(Rect {
+            position: LogicalPosition::new(-MAX_PROVIDER_COORDINATE, 0.0).into(),
+            size: likely.size,
+        })
     }
 
     fn validate(self) -> Result<(), ProviderCommandError> {
@@ -369,6 +393,18 @@ mod tests {
             ..SURFACE
         };
         assert!(insets.resolve(collapsed).is_err());
+    }
+
+    #[test]
+    fn a_waiting_pane_has_its_likely_size_and_stays_out_of_sight() {
+        let rect = SURFACE.out_of_sight().expect("a pane should fit");
+
+        assert_eq!(logical(rect), (-20_000.0, 0.0, 1084.0, 641.0));
+
+        // AppKit stretches the pane by as much as the window grows meanwhile.
+        let (left, _, width, _) = logical(rect);
+        let largest_growth = MAX_PROVIDER_SIZE - SURFACE.width;
+        assert!(left + width + largest_growth <= 0.0);
     }
 
     #[test]

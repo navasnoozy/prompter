@@ -112,6 +112,14 @@ pub(crate) fn adopt<R: Runtime>(
     Ok(rect)
 }
 
+/// Where a pane waits until the interface has a place for it.
+///
+/// This is not remembered. A refresh skips the pane until then, instead of
+/// moving it over an interface that is not ready.
+pub(super) fn out_of_sight<R: Runtime>(app: &AppHandle<R>) -> Result<Rect, ProviderCommandError> {
+    host_surface(app)?.out_of_sight()
+}
+
 /// Places a pane and confirms the platform put it there.
 pub(crate) fn apply<R: Runtime>(
     app: &AppHandle<R>,

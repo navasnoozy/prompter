@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 #
 # Starts the built app and checks that it works: the native side applies the
-# saved settings, the interface loads them through a native command, and a
-# provider pane is created.
+# saved settings and loads the page of the saved provider, and the interface
+# loads the settings through a native command and shows that page. After a quiet
+# start, as at login, the page has to wait until the window is opened.
 #
 # Nothing else finds a build that cannot start. The tests never load the
 # interface into the app, and only a signed app has the hardened runtime.
@@ -29,17 +30,22 @@ pid=""
 textedit=""
 
 stop_app() {
-  if [[ -n "$textedit" ]]; then
-    kill -CONT "$textedit" 2>/dev/null || true
-  fi
   if [[ -n "$pid" ]]; then
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
+    pid=""
   fi
+}
+
+clean_up() {
+  if [[ -n "$textedit" ]]; then
+    kill -CONT "$textedit" 2>/dev/null || true
+  fi
+  stop_app
   # WebKit can still be writing to the home folder, which is no reason to fail.
   rm -rf "$output" "$script_error" "$home" || true
 }
-trap stop_app EXIT
+trap clean_up EXIT
 
 fail() {
   echo "$1" >&2
@@ -65,31 +71,57 @@ mkdir -p "$settings"
 cat >"$settings/settings.json" <<'JSON'
 {
   "theme": "dark",
+  "provider": "gemini",
   "windowFrame": "1100x800@40,60",
   "quickCaptureShortcut": "alt+super+KeyJ"
 }
 JSON
 
-HOME="$home" "$APP/Contents/MacOS/prompter" >"$output" 2>&1 &
-pid=$!
+start_app() {
+  # Emptied here, because the app does it too late for the first look into it.
+  : >"$output"
+  HOME="$home" "$APP/Contents/MacOS/prompter" "$@" >"$output" 2>&1 &
+  pid=$!
+}
 
-for entry in \
-  "event=appearance_applied theme=Some(Dark)" \
-  "event=window_frame_restore outcome=success" \
-  "accelerator=alt+super+KeyJ" \
-  "event=settings_loaded session_id=1 recovered=false" \
-  "event=provider_pane_created"; do
-  until grep -qF "$entry" "$output"; do
-    check_running "before it logged '$entry'"
-    ((SECONDS < SECONDS_TO_START)) || fail "The app did not log '$entry' in time."
+expect_entry() {
+  local deadline=$((SECONDS + SECONDS_TO_START))
+  until grep -qF "$1" "$output"; do
+    check_running "before it logged '$1'"
+    ((SECONDS < deadline)) || fail "The app did not log '$1' in time."
     sleep 1
   done
-done
+}
 
+expect_pages() {
+  local pages
+  pages="$(grep -c "event=provider_pane_created" "$output" || true)"
+  [[ "$pages" == "$1" ]] || fail "The app loaded $pages provider pages $2, and not $1."
+}
+
+start_app --prompter-background
+expect_entry "event=startup mode=background window=hidden"
+expect_entry "event=settings_loaded session_id=1 recovered=false"
+sleep "$SECONDS_TO_SETTLE"
+# If it had ended, the next line would start one that uses your own settings.
+check_running "during its quiet start"
+expect_pages 0 "before anybody opened its window"
+open "$APP" # like a click in the Dock
+expect_entry "event=provider_pane_shown provider=gemini"
+stop_app
+
+start_app
+expect_entry "event=appearance_applied theme=Some(Dark)"
+expect_entry "event=window_frame_restore outcome=success"
+expect_entry "accelerator=alt+super+KeyJ"
+expect_entry "event=provider_preloaded provider=gemini"
+expect_entry "event=settings_loaded session_id=1 recovered=false"
+expect_entry "event=provider_pane_shown provider=gemini"
 sleep "$SECONDS_TO_SETTLE"
 check_running "right after it started"
+expect_pages 1 "at its start"
 
-echo "The app started, used its saved settings and opened a provider pane."
+echo "The app started, used its saved settings and showed the saved provider."
 [[ "$PART" == "--quick-capture" ]] || exit 0
 
 SELECTED="Selected in another app"

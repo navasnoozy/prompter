@@ -2,6 +2,7 @@
 import { act, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeDialog, openDialog, type Dialog } from "../../shared/dialog";
+import { useNoticeStore } from "../../shared/notices";
 import { useLifecycleStore } from "../lifecycle/store";
 import { providerGateway } from "./gateway";
 import { placePrompt } from "./placement";
@@ -112,6 +113,17 @@ describe("useEmbeddedProvider", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it("leaves the pane alone until it knows whether the window is shown", async () => {
+    useLifecycleStore.setState({ status: null });
+    const view = render(<Harness />);
+    expect(providerGateway.show).not.toHaveBeenCalled();
+    expect(providerGateway.setVisibility).not.toHaveBeenCalled();
+
+    act(() => setWindowVisible(true));
+    await waitFor(() => expect(paneIsOpen()).toBe(true));
+    view.unmount();
   });
 
   it.each<Dialog>([
@@ -226,6 +238,22 @@ describe("useEmbeddedProvider", () => {
     );
     view.unmount();
     expect(FakeResizeObserver.active.size).toBe(0);
+  });
+
+  it("asks again with the next layout after one was refused", async () => {
+    vi.mocked(providerGateway.show).mockRejectedValueOnce(
+      new Error("Not ready yet."),
+    );
+    const view = render(<Harness />);
+    const notice = () => useNoticeStore.getState().notice.message;
+    await waitFor(() => expect(notice()).toBe("Not ready yet."));
+    expect(paneIsOpen()).toBe(false);
+
+    FakeResizeObserver.changeSizeOf(view.container.firstElementChild);
+
+    await waitFor(() => expect(paneIsOpen()).toBe(true));
+    expect(notice()).toBe("Ready");
+    view.unmount();
   });
 
   it("reports layout changes even when animation frames are never served", async () => {

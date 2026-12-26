@@ -59,7 +59,7 @@ const GEMINI_FRESH_CHAT_PATHS: &[&str] = &["/app", "/app/new", "/"];
 /// separate so one provider never inherits another's credential origins.
 ///
 /// This does not restrict what a pane may load — see `on_navigation` in
-/// `commands.rs` for why no such restriction is possible.
+/// `webview.rs` for why no such restriction is possible.
 const CHATGPT_IN_PANE_WINDOW_HOSTS: &[&str] = &[
     "chatgpt.com",
     "auth.openai.com",
@@ -70,15 +70,23 @@ const CHATGPT_IN_PANE_WINDOW_HOSTS: &[&str] = &[
 ];
 const GEMINI_IN_PANE_WINDOW_HOSTS: &[&str] = &["gemini.google.com", "accounts.google.com"];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Provider {
+    #[default]
     Chatgpt,
     Gemini,
 }
 
 impl Provider {
     pub(crate) const ALL: [Self; 2] = [Self::Chatgpt, Self::Gemini];
+
+    /// The provider that the interface will ask for, given the saved setting.
+    pub(crate) fn from_setting(stored: Option<String>) -> Self {
+        stored
+            .and_then(|provider| provider.parse().ok())
+            .unwrap_or_default()
+    }
 
     pub(crate) fn config(self) -> ProviderConfig {
         match self {
@@ -185,6 +193,16 @@ mod tests {
                 json!({ "host": config.expected_fill_host, "newChatUrl": config.new_chat_url }),
                 contract::entry("providers", config.id)
             );
+        }
+    }
+
+    #[test]
+    fn a_start_opens_the_saved_provider_or_the_agreed_default() {
+        let saved = |setting: &str| Provider::from_setting(Some(setting.into()));
+
+        assert_eq!(saved("gemini"), Provider::Gemini);
+        for provider in [Provider::from_setting(None), saved("Gemini"), saved("")] {
+            assert_eq!(json!(provider), contract::entry("defaults", "provider"));
         }
     }
 

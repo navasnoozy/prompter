@@ -41,8 +41,9 @@ pub(crate) struct ProviderNavigationState {
 
 #[derive(Default)]
 pub(crate) struct ProviderPanes {
-    /// Held by a command for as long as it creates, replaces, shows or fills a
-    /// pane. Only such a command opens or retires one.
+    /// Held for as long as a command, or the task that loads a page early,
+    /// creates, replaces, shows or fills a pane. Only then may a pane be opened
+    /// or retired.
     operation: AsyncMutex<()>,
     registry: Mutex<Registry>,
 }
@@ -89,7 +90,7 @@ impl Registry {
 }
 
 impl ProviderPanes {
-    /// Waits until no other command works on a pane.
+    /// Waits until nobody else works on a pane.
     pub(super) async fn begin_operation(&self) -> AsyncMutexGuard<'_, ()> {
         self.operation.lock().await
     }

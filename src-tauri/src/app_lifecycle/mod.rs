@@ -218,6 +218,7 @@ pub(crate) fn initialize<R: Runtime>(app: &AppHandle<R>, autostart_available: bo
             );
         }
     } else {
+        // `scripts/check-app.sh` waits for this event.
         info!(
             target: "prompter::lifecycle",
             "event=startup mode=background window=hidden"
@@ -410,6 +411,15 @@ impl AppLifecycleCommandError {
             message: "Prompter could not update Launch at Login. Please try again.",
         }
     }
+}
+
+/// Whether the main window was shown and not closed since.
+pub(crate) fn is_main_window_shown<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app.state::<AppLifecycleCoordinator>()
+        .state
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .visible
 }
 
 fn lifecycle_status<R: Runtime>(

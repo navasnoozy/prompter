@@ -126,6 +126,10 @@
     "captureWarningCode": ["clipboard_restore_failed", "window_unavailable"]
   },
 
+  "defaults": {
+    "provider": "chatgpt"
+  },
+
   "limits": {
     "promptBytes": 1048576,
     "providerPaneSize": 240,

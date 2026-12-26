@@ -67,7 +67,7 @@ contract test finds it. Removing a command means undoing the same steps.
 
 - Use `get_window` and `get_webview`. `get_webview_window` returns `None`, and a `WebviewWindow`
   command argument is rejected, as soon as a window holds a second webview **(version)**. It works
-  until the first pane opens, so a quick test misses it.
+  until the first pane opens, which after a quiet start at login can take hours.
 - A pane is a native view that always covers the HTML, and no `z-index` changes that. Open a dialog
   with `openDialog` from `src/shared/dialog.ts`, because the pane is hidden while that store holds
   one. Any other overlay above the pane must be part of `visible` in
@@ -86,8 +86,11 @@ contract test finds it. Removing a command means undoing the same steps.
   observer for page state and `on_new_window` for links that open a window.
 - Record the state of a page only from the KVO observer. One that a command brings back to its worker
   thread can be recorded after a newer one, and nothing corrects it any more.
-- Close a pane in the order `close_provider_webview` uses: retire the generation, remove the KVO
-  observer, then close.
+- Close a pane in the order `webview::close` uses: retire the generation, remove the KVO observer, then
+  close.
+- `provider/preload.rs` creates the pane of the saved provider before the interface asks for it. It
+  waits far left of what the window shows. WebKit slows down a view that is hidden or whose window is
+  covered, but does not look at the view's place, so do not hide a pane that has to load quickly.
 - Each `with_webview` call keeps one reference to the native view for good **(version)**, so a closed
   pane is never freed. Prompter closes one only when its setup failed. Do not release the reference by
   hand: Tauri 2.12 no longer keeps it, and your release would then crash the app.

@@ -7,6 +7,9 @@ export type Provider = z.infer<typeof ProviderSchema>;
 
 export const PROVIDER_ORDER = ProviderSchema.options;
 
+/** The native side opens the same one while this page is still loading. */
+export const DEFAULT_PROVIDER: Provider = "chatgpt";
+
 type ProviderInfo = {
   label: string;
   logo: IconName;

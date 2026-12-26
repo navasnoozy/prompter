@@ -55,7 +55,7 @@ xcrun stapler validate src-tauri/target/universal-apple-darwin/release/bundle/ma
 
 Confirm that `codesign -dv --verbose=4` reports the expected TeamIdentifier, hardened-runtime flag, final bundle identifier, and Developer ID identity.
 
-Quit Prompter, then check that the signed app starts, loads its settings and opens a provider pane. CI does the same with an ad hoc signature:
+Quit Prompter, then check that the signed app starts, quietly as at login and as usual, loads its settings and opens a provider pane. CI does the same with an ad hoc signature:
 
 ```bash
 scripts/check-app.sh src-tauri/target/universal-apple-darwin/release/bundle/macos/Prompter.app

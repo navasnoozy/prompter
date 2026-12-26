@@ -1,9 +1,10 @@
-//! Lets a page in a real Tauri application ask for new windows, before and
-//! after Prompter prepares its pane.
+//! Checks two things about a pane that only WebKit can tell, with a page in a
+//! real Tauri application.
 //!
-//! On macOS, WebKit lets a page open windows at any time. Prompter changes that
-//! on a view that exists already, so only WebKit can tell whether it works, and
-//! whether a click still opens a window.
+//! - WebKit lets a page open windows at any time. Prompter changes that on a
+//!   view that exists already. A click must still open a window.
+//! - Prompter loads a page out of sight, beside what the window shows. WebKit
+//!   must not treat it as hidden, or it would slow the page down.
 //!
 //! AppKit needs the main thread, which the standard test harness does not give
 //! to a test, so this target has its own `main`.
@@ -62,9 +63,9 @@ fn main() -> Outcome<()> {
 
             let app = app.handle().clone();
             thread::spawn(move || {
-                sender
-                    .send(new_windows_need_a_click(&pane, &requests))
-                    .expect("`main` waits for the outcome");
+                let outcome = new_windows_need_a_click(&pane, &requests)
+                    .and_then(|()| a_page_beside_the_window_is_not_hidden(&pane, &requests));
+                sender.send(outcome).expect("`main` waits for the outcome");
                 app.exit(0);
             });
             Ok(())
@@ -76,6 +77,7 @@ fn main() -> Outcome<()> {
 
     outcome.recv()??;
     println!("provider pane: a page opens a new window only after a click");
+    println!("provider pane: WebKit does not hide a page beside the window");
     Ok(())
 }
 
@@ -110,6 +112,40 @@ fn new_windows_need_a_click(pane: &Webview, requests: &Receiver<Url>) -> Outcome
         return Err(format!("the page stopped asking between {latest} and {asked}").into());
     }
     Ok(())
+}
+
+fn a_page_beside_the_window_is_not_hidden(pane: &Webview, requests: &Receiver<Url>) -> Outcome<()> {
+    // WebKit also hides a page whose window is covered by others. This test
+    // could then tell nothing about the place, so it ends here.
+    wait_for_visibility(pane, requests, "in the window", "visible")?;
+
+    // Hidden in between, so that WebKit has to look at the pane again in its
+    // new place, and to see that the page does learn about it.
+    pane.hide()?;
+    wait_for_visibility(pane, requests, "in the window", "hidden")?;
+    pane.set_position(LogicalPosition::new(-20_000.0, 0.0))?;
+    pane.show()?;
+    wait_for_visibility(pane, requests, "beside the window", "visible")
+}
+
+fn wait_for_visibility(
+    pane: &Webview,
+    requests: &Receiver<Url>,
+    place: &str,
+    expected: &str,
+) -> Outcome<()> {
+    let deadline = Instant::now() + TIME_LIMIT;
+    while Instant::now() < deadline {
+        pane.eval("ask(document.visibilityState)")?;
+        let answer = requests
+            .recv_timeout(TIME_LIMIT)
+            .map_err(|_| "the page does not answer any more")?;
+        if answer.path().trim_start_matches('/') == expected {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    Err(format!("the page {place} never became {expected}").into())
 }
 
 fn attempts(url: &Url) -> Outcome<u32> {

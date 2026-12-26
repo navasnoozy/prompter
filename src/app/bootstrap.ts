@@ -1,6 +1,6 @@
 import { decodeStoredInstructions } from "../features/instructions/storage";
 import { initializeInstructionStore } from "../features/instructions/store";
-import { ProviderSchema } from "../features/providers/model";
+import { DEFAULT_PROVIDER, ProviderSchema } from "../features/providers/model";
 import {
   decodeStoredNewChatMode,
   decodeStoredNewChatOverrides,
@@ -56,7 +56,7 @@ export async function bootstrapStores(): Promise<string[]> {
   initializeInstructionStore(instructions, entries.selectedInstructionId);
   initializeSettingsStore(entries.theme);
   initializeProviderStore(
-    ProviderSchema.safeParse(entries.provider).data ?? "chatgpt",
+    ProviderSchema.safeParse(entries.provider).data ?? DEFAULT_PROVIDER,
     decodeStoredNewChatMode(entries.newChatMode),
     newChat.overrides,
     newChat.unreadable,

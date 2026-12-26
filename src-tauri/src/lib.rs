@@ -76,6 +76,10 @@ pub fn run() {
             app_lifecycle::install_tray(app.handle());
             app_lifecycle::install_quit_guard(app.handle());
             quick_capture::initialize(app.handle());
+            // After a quiet start at login, nobody may want the page for hours.
+            if app_lifecycle::is_main_window_shown(app.handle()) {
+                provider::preload(app.handle());
+            }
             Ok(())
         })
         .build(tauri::generate_context!())

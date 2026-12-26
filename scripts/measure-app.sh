@@ -90,15 +90,17 @@ processes() {
     done
 }
 
-settings=""
 page=""
+settings=""
+shown=""
 for ((start = 1; start <= STARTS; start++)); do
   stop_app
   sleep 2
   start_app
-  wait_for "event=provider_pane_created"
-  settings+="$(milliseconds_until "event=settings_loaded")"$'\n'
+  wait_for "event=provider_pane_shown"
   page+="$(milliseconds_until "event=provider_pane_created")"$'\n'
+  settings+="$(milliseconds_until "event=settings_loaded")"$'\n'
+  shown+="$(milliseconds_until "event=provider_pane_shown")"$'\n'
   sleep 2
 done
 
@@ -111,18 +113,20 @@ sleep "$SECONDS_TO_SETTLE"
 closed="$(processes "Window closed")"
 machine="macOS $(sw_vers -productVersion), $(sysctl -n machdep.cpu.brand_string), $(sysctl -n hw.physicalcpu) cores"
 size="$(du -sk "$APP" | awk '{ printf "%.1f", $1 / 1024 }')"
-settings="$(median <<<"$settings")"
 page="$(median <<<"$page")"
+settings="$(median <<<"$settings")"
+shown="$(median <<<"$shown")"
 
 # GitHub shows this file on the page of the run.
 tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}" <<REPORT
 ### What the app needs
 
 - Disk space: $size MB, at most $LARGEST_SIZE_MB MB
-- Time until the settings are loaded: $settings ms
-- Time until the provider page opens: $page ms
+- Time until the provider page starts to load: $page ms
+- Time until the interface has its settings: $settings ms
+- Time until the provider page is in its place: $shown ms
 
-Both times are the median of $STARTS starts. Machine: $machine.
+Each time is the median of $STARTS starts. Machine: $machine.
 
 $open
 

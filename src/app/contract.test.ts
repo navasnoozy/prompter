@@ -19,6 +19,7 @@ import {
   TAURI_EVENTS,
 } from "../features/providers/gateway";
 import {
+  DEFAULT_PROVIDER,
   PROVIDER_NAVIGATION_ACTIONS,
   PROVIDERS,
   PromptFilledEventSchema,
@@ -172,6 +173,10 @@ describe("contracts/ipc.json", () => {
         captureWarningCode: CaptureWarningCodeSchema.options,
       }),
     ).toEqual(sorted(contract.values));
+  });
+
+  it("holds the provider that opens unless another one was saved", () => {
+    expect({ provider: DEFAULT_PROVIDER }).toEqual(contract.defaults);
   });
 
   it("holds the limits and addresses the frontend checks", () => {
