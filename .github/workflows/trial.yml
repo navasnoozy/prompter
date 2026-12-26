@@ -32,31 +32,39 @@ jobs:
         run: |
           git log -1 --format="built from %H" && npm ci
           CARGO_TARGET_DIR="$RUNNER_TEMP/target" npm run tauri build -- --target "$TARGET" --bundles app
-          mkdir -p "$RUNNER_TEMP/out/apps/last" && mv "$RUNNER_TEMP/target/$TARGET/release/bundle/macos/Prompter.app" "$RUNNER_TEMP/out/apps/last/"
-          tar -czf "$RUNNER_TEMP/last.tgz" -C "$RUNNER_TEMP/out" apps
+          mkdir -p "$RUNNER_TEMP/out/apps/last" "$RUNNER_TEMP/out/apps/broken" && mv "$RUNNER_TEMP/target/$TARGET/release/bundle/macos/Prompter.app" "$RUNNER_TEMP/out/apps/last/"
+          perl -0pi -e 's/(remember\(provider, insets\);\n)    refresh\(app\);\n/$1/ or die "the line is not there"' src-tauri/src/provider/placement.rs && git diff | grep "^[-+]"
+          CARGO_TARGET_DIR="$RUNNER_TEMP/target" npm run tauri build -- --target "$TARGET" --bundles app
+          mv "$RUNNER_TEMP/target/$TARGET/release/bundle/macos/Prompter.app" "$RUNNER_TEMP/out/apps/broken/" && cp scripts/check-app.sh "$RUNNER_TEMP/out/"
+          tar -czf "$RUNNER_TEMP/last.tgz" -C "$RUNNER_TEMP/out" apps check-app.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: last-intel
           path: ${{ runner.temp }}/last.tgz
           retention-days: 3
-      - env:
-          TARGET: x86_64-apple-darwin
-        run: |
+
+  hands-on:
+    needs: build-intel
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: last-intel
+      - run: |
           cat >hands-on.sh <<'END_OF_FILE'
           #!/usr/bin/env bash
-          # hands-on.sh <target>: the check that uses the app like a person, once with the pushed version and once with one in which the page does
-          # not follow a new layout. The second one has to be found out.
+          # hands-on.sh: the check that uses the app like a person, once with the pushed version and once with one in which the page does not follow a
+          # new layout. The first one has to pass, and the second one has to be found out.
           set -uo pipefail
-          built="$RUNNER_TEMP/target/$1/release/bundle/macos/Prompter.app"
-          check() { bash scripts/check-app.sh "$1" --hands-on >"$2.txt" 2>&1; echo "== $2: exit code $?"; grep -v "event=\(navigation\|provider_navigation\|accessibility\)" "$2.txt" | cut -c1-400 | tail -"$3"; }
-          check "$RUNNER_TEMP/out/apps/last/Prompter.app" "the pushed version" 9
-          grep -c "    refresh(app);" src-tauri/src/provider/placement.rs
-          perl -0pi -e 's/(remember\(provider, insets\);\n)    refresh\(app\);\n/$1/ or die "the line is not there"' src-tauri/src/provider/placement.rs && git diff --stat && git diff | grep "^[-+]"
-          CARGO_TARGET_DIR="$RUNNER_TEMP/target" npm run tauri build -- --target "$1" --bundles app >build.txt 2>&1 || tail -30 build.txt
-          check "$built" "without following" 14
+          sw_vers -productVersion
+          for way in last broken; do
+            bash check-app.sh "apps/$way/Prompter.app" --hands-on >"$way.txt" 2>&1; echo "== $way: exit code $?"
+            sed '/^Output of the app:/,$d' "$way.txt" | cut -c1-600; echo "-- the last lines:"; tail -4 "$way.txt" | cut -c1-300
+          done
           END_OF_FILE
 
-          bash hands-on.sh "$TARGET"
+          tar -xzf last.tgz && bash hands-on.sh
 
   start-intel:
     needs: build-intel
