@@ -220,12 +220,13 @@ What only a real app can show goes in `src-tauri/tests/` with `harness = false`,
 and `appearance.rs`. Judge the outcome after `run_return`: Tauri drops the status passed to
 `AppHandle::exit`, so a process that ends through it always counts as a success **(version)**.
 
-`scripts/check-app.sh` tries the packaged app. With `--quick-capture`, as CI runs it, it captures from
-TextEdit, the Finder and Prompter itself, once with nothing selected and once from an app that hangs.
+`scripts/check-app.sh` tries the packaged app. With `--hands-on`, as CI runs it, it looks where the pane
+is after a new layout, behind a dialog, after a switch of the provider and in a reopened window. And it
+captures from TextEdit, the Finder and Prompter itself, once with nothing selected and once from an app
+that hangs.
 
 Then tell the owner what still needs trying on a Mac. Name only what the change could affect:
 
-- **Panes:** switch provider, drag-resize, maximise, move between two displays, open Settings over
-  the pane, close and reopen the window.
+- **Panes:** drag-resize, maximise, move between two displays.
 - **Quick Capture:** select text in a browser, start with an image or rich text on the clipboard, turn
   the permission off, quit during a capture.

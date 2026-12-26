@@ -331,7 +331,7 @@ is safe.
 5. **Change or remove:** `ci.yml`, `settings/mod.rs` (one log line), `RELEASING.md`.
 6. **Do:** sign ad hoc in CI, confirm that the hardened runtime is on, start the app with saved settings,
    and wait until its log shows that it used them and created a provider pane. Fail on a panic or after a
-   time limit, and print the log. Added after the review: with `--quick-capture`, the script goes on and
+   time limit, and print the log. Added after the review: with `--hands-on`, the script goes on and
    captures text from other apps, as a person would.
 7. **Needs:** slices 1 (pane log line) and 5.
 8. **Contracts:** the script depends on seven log lines. A comment at each says so.

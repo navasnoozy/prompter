@@ -11,15 +11,20 @@
 # Quit Prompter before you run it, because only one instance can be open. The
 # app gets its own home folder, so it does not touch your settings.
 #
-# With --hands-on, it also uses the app as a person would: it closes a message
-# and captures text from other apps. That takes over the keyboard and replaces
-# what you copied, so use it where nobody is working. The program that runs it
-# needs the Accessibility permission, which GitHub's machines have, and hands it
-# down to the app.
+# With --hands-on, it also uses the app as a person would: it closes a message,
+# opens a dialog, switches the provider and captures text from other apps. That
+# takes over the keyboard and replaces what you copied, so use it where nobody
+# is working. The program that runs it needs the Accessibility permission, which
+# GitHub's machines have, and hands it down to the app.
 set -euo pipefail
 
-APP="${1:?Usage: check-app.sh <path to Prompter.app> [--hands-on]}"
+USAGE="Usage: check-app.sh <path to Prompter.app> [--hands-on]"
+APP="${1:?$USAGE}"
 PART="${2:-}"
+if [[ -n "$PART" && "$PART" != "--hands-on" ]]; then
+  echo "$USAGE" >&2
+  exit 2
+fi
 SECONDS_TO_START=120
 SECONDS_TO_SETTLE=5
 SECONDS_TO_REACT=60
@@ -147,7 +152,7 @@ wait_until() {
 }
 
 situation() {
-  echo "AppleScript: $(cat "$script_error") In front: $(in_front). Clipboard: $(pbpaste). Keys held: $(held_keys)"
+  echo "AppleScript: $(cat "$script_error") In front: $(in_front). Clipboard: $(pbpaste). Keys held: $(held_keys). Interface and pages: $(place_of "every group of $window"). Room for a page: $(place_of "$room")"
 }
 
 in_front() {
@@ -207,21 +212,30 @@ expect_capture() {
 # for it. This is how macOS describes both to a screen reader.
 window="window 1 of (first process whose unix id is $pid)"
 page="group 2 of $window"
-beside_the_sidebar="group 2 of UI element 1 of scroll area 1 of group 1 of group 1 of $window"
-room="group 2 of group \"Gemini browser\" of $beside_the_sidebar"
-message="group 3 of $beside_the_sidebar"
+interface="UI element 1 of scroll area 1 of group 1 of group 1 of $window"
+sidebar="group 1 of $interface"
+workspace="group 2 of $interface"
+room="group 2 of group 1 of $workspace"
+message="group 3 of $workspace"
 
 place_of() {
   tell "System Events" "get {position, size} of $1"
 }
 
-page_fills_its_room() {
-  local place
-  place="$(place_of "$page")" && [[ "$place" == "$(place_of "$room")" ]]
+pages_shown() {
+  local views
+  views="$(tell "System Events" "count groups of $window")" && echo $((views - 1))
 }
 
-page_has_moved_and_fills_its_room() {
-  [[ "$(place_of "$page")" != "$1" ]] && page_fills_its_room
+no_page_is_shown() {
+  [[ "$(pages_shown)" == 0 ]]
+}
+
+# Only one page may be there, and not in the place given.
+page_fills_its_room() {
+  local place
+  [[ "$(pages_shown)" == 1 ]] && place="$(place_of "$page")" &&
+    [[ "$place" != "${1:-}" && "$place" == "$(place_of "$room")" ]]
 }
 
 prompter_is_in_front() {
@@ -242,13 +256,29 @@ expect_text() {
   printf '%s' "$COPIED" | pbcopy
 }
 
-# Closing the message changes the layout, but not the window.
 wait_until "the page fills its room" page_fills_its_room
-place="$(place_of "$page")"
+place="$(place_of "$page")" ||
+  fail "The place of the page is unknown: $(cat "$script_error")"
+
+# Closing the message changes the layout, but not the window.
 press "click button \"Close message\" of $message" ||
   fail "The message could not be closed: $(cat "$script_error")"
-wait_until "the page has taken over the room of the message" page_has_moved_and_fills_its_room "$place"
+wait_until "the page has taken over the room of the message" page_fills_its_room "$place"
 echo "The page followed the layout of the interface, from $place to $(place_of "$page")."
+
+# The page would cover the dialog, because it always lies above the interface.
+press "click button \"Settings\" of $sidebar" ||
+  fail "The settings could not be opened: $(cat "$script_error")"
+wait_until "the page has made way for a dialog" no_page_is_shown
+wait_until "Prompter is in front" prompter_is_in_front
+press 'key code 53' # Escape
+wait_until "the page is back after the dialog" page_fills_its_room
+
+press 'keystroke "1" using command down'
+expect_entry "event=provider_pane_shown provider=chatgpt"
+wait_until "ChatGPT's page has taken the place of Gemini's" page_fills_its_room
+echo "The page made way for a dialog and for the page of another provider."
+sleep "$SECONDS_TO_SETTLE"
 
 SELECTED="Selected in another app"
 COPIED="Copied before the capture"
@@ -280,6 +310,7 @@ open -R "$home/note.txt"
 wait_until "the Finder has selected the file" finder_selects_the_file
 expect_capture "outcome=success"
 expect_text "note.txt"
+wait_until "the page is back in the window" page_fills_its_room
 
 # Prompter is in front now, with the text in its own text box selected.
 expect_capture "outcome=success"
