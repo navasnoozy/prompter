@@ -86,8 +86,15 @@ describe("App", () => {
         disconnect() {}
       },
     );
+    const { left, top, right, bottom } =
+      contract.commands.show_provider_webview.insets;
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
-      DOMRect.fromRect(contract.commands.show_provider_webview.bounds),
+      new DOMRect(
+        left,
+        top,
+        window.innerWidth - left - right,
+        window.innerHeight - top - bottom,
+      ),
     );
     useCaptureStore.setState({ sourceText: "" });
     closeDialog();

@@ -4,7 +4,7 @@
 use log::{debug, info, warn};
 use tauri::{
     webview::{NewWindowResponse, WebviewBuilder},
-    AppHandle, Manager, Rect, Url, Webview, WebviewUrl,
+    AppHandle, Manager, Url, Webview, WebviewUrl,
 };
 
 use super::{
@@ -15,11 +15,10 @@ use super::{
 };
 use crate::{platform, MAIN_WINDOW_LABEL};
 
-/// Opens the provider's page in a new pane at `rect`.
+/// Opens the provider's page in a new pane, where that pane belongs.
 pub(super) async fn create(
     app: &AppHandle,
     provider: Provider,
-    rect: Rect,
 ) -> Result<(), ProviderCommandError> {
     let config = provider.config();
     let window = app.get_window(MAIN_WINDOW_LABEL).ok_or_else(|| {
@@ -88,12 +87,13 @@ pub(super) async fn create(
             NewWindowResponse::Deny
         });
 
+    let place = placement::current(app, provider)?;
     let webview = window
-        .add_child(builder, rect.position, rect.size)
+        .add_child(builder, place.position, place.size)
         .map_err(|error| {
             operation_failed(format!("Could not embed the provider browser: {error}"))
         })?;
-    if let Err(error) = set_up(app, provider, &webview, rect).await {
+    if let Err(error) = set_up(app, provider, &webview).await {
         discard(app, provider, &webview).await;
         return Err(error);
     }
@@ -112,14 +112,14 @@ async fn set_up(
     app: &AppHandle,
     provider: Provider,
     webview: &Webview,
-    rect: Rect,
 ) -> Result<(), ProviderCommandError> {
     platform::prepare_provider_pane(webview).map_err(operation_failed)?;
     // `add_child` seeds the pane's frame through a different code path than
-    // every later placement takes. Re-applying the same rect here makes
-    // `set_bounds` the single authority for where a pane sits, and confirms the
-    // platform agreed before the pane is ever shown.
-    placement::apply(app, provider, webview, rect)?;
+    // every later placement takes. Placing the pane again here makes
+    // `set_bounds` the single authority for where a pane sits. It also catches
+    // up with a window that changed its size while the pane was being created,
+    // when nothing could move the pane yet.
+    placement::apply(app, provider, webview)?;
     navigation::open(app, webview, provider).await
 }
 

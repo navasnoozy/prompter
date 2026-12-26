@@ -5,10 +5,10 @@ import {
   ProviderCommandErrorSchema,
   ProviderErrorEventSchema,
   ProviderNavigationStateSchema,
+  type PaneInsets,
   type PromptComposition,
   type PromptFilledEvent,
   type Provider,
-  type ProviderBounds,
   type ProviderCommandError,
   type ProviderErrorEvent,
   type ProviderNavigationAction,
@@ -80,12 +80,12 @@ export const providerGateway = {
     return requireProviderNavigationState(value, provider);
   },
 
-  show(provider: Provider, bounds: ProviderBounds): Promise<void> {
-    return invoke(TAURI_COMMANDS.showProviderWebview, { provider, bounds });
+  show(provider: Provider, insets: PaneInsets): Promise<void> {
+    return invoke(TAURI_COMMANDS.showProviderWebview, { provider, insets });
   },
 
-  resize(provider: Provider, bounds: ProviderBounds): Promise<void> {
-    return invoke(TAURI_COMMANDS.resizeProviderWebview, { provider, bounds });
+  resize(provider: Provider, insets: PaneInsets): Promise<void> {
+    return invoke(TAURI_COMMANDS.resizeProviderWebview, { provider, insets });
   },
 
   setVisibility(provider: Provider, visible: boolean): Promise<void> {

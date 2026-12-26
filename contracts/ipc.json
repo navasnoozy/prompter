@@ -10,11 +10,11 @@
     },
     "show_provider_webview": {
       "provider": "chatgpt",
-      "bounds": { "x": 270, "y": 48.5, "width": 910, "height": 590 }
+      "insets": { "left": 270, "top": 48.5, "right": 13, "bottom": 164 }
     },
     "resize_provider_webview": {
       "provider": "chatgpt",
-      "bounds": { "x": 270, "y": 48.5, "width": 910, "height": 590 }
+      "insets": { "left": 270, "top": 48.5, "right": 13, "bottom": 164 }
     },
     "set_provider_visibility": {
       "provider": "chatgpt",

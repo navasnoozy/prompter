@@ -8,7 +8,7 @@ import { useDialogStore } from "../../shared/dialog";
 import { publishNotice, publishNoticeIfCurrent } from "../../shared/notices";
 import { useLifecycleStore } from "../lifecycle/store";
 import { providerGateway } from "./gateway";
-import { type Provider, type ProviderBounds } from "./model";
+import type { PaneInsets, Provider } from "./model";
 import {
   cancelCurrentPlacement,
   placementErrorMessage,
@@ -37,12 +37,12 @@ function hidePane(provider: Provider): void {
 // The first request creates it, unless the native side has loaded the page
 // already while the interface was starting.
 //
-// Layout is all this hook reports. Where the pane ends up is decided natively:
-// the backend records each report as insets from the window's content edges and
-// re-derives the pane's frame whenever the window itself moves or resizes.
-// That split matters because the DOM cannot see a window resize that AppKit has
-// already applied, and this hook stops running altogether while the window is
-// hidden to the tray.
+// Layout is all this hook reports: the distances of the host element from the
+// edges of the page. Where the pane ends up is decided natively, because the
+// backend re-derives the pane's frame from them whenever the window itself moves
+// or resizes. That split matters because the DOM cannot see a window resize that
+// AppKit has already applied, and this hook stops running altogether while the
+// window is hidden to the tray.
 export function useEmbeddedProvider(): UseEmbeddedProviderResult {
   const provider = useProviderStore((state) => state.provider);
   const mainWindowVisible = useLifecycleStore(
@@ -74,7 +74,7 @@ export function useEmbeddedProvider(): UseEmbeddedProviderResult {
     promise: Promise<void>;
   } | null>(null);
 
-  const readBounds = useCallback((): ProviderBounds | null => {
+  const readInsets = useCallback((): PaneInsets | null => {
     const host = hostRef.current;
     if (!host) return null;
 
@@ -84,16 +84,16 @@ export function useEmbeddedProvider(): UseEmbeddedProviderResult {
     }
 
     return {
-      x: rect.left,
-      y: rect.top,
-      width: rect.width,
-      height: rect.height,
+      left: rect.left,
+      top: rect.top,
+      right: window.innerWidth - rect.right,
+      bottom: window.innerHeight - rect.bottom,
     };
   }, []);
 
   const ensureProvider = useCallback((): Promise<void> => {
-    const bounds = readBounds();
-    if (!bounds) {
+    const insets = readInsets();
+    if (!insets) {
       return Promise.reject(
         new Error("The embedded browser area is not ready yet."),
       );
@@ -102,14 +102,14 @@ export function useEmbeddedProvider(): UseEmbeddedProviderResult {
     const pending = pendingShowRef.current;
     if (pending?.provider === provider) return pending.promise;
 
-    const promise = providerGateway.show(provider, bounds).finally(() => {
+    const promise = providerGateway.show(provider, insets).finally(() => {
       if (pendingShowRef.current?.promise === promise) {
         pendingShowRef.current = null;
       }
     });
     pendingShowRef.current = { provider, promise };
     return promise;
-  }, [provider, readBounds]);
+  }, [provider, readInsets]);
 
   useLayoutEffect(() => {
     registerEnsureProvider(ensureProvider);
@@ -154,15 +154,14 @@ export function useEmbeddedProvider(): UseEmbeddedProviderResult {
     const resizeProvider = () => {
       window.clearTimeout(resizeTimer);
       resizeTimer = window.setTimeout(() => {
-        // The native side refuses a place that does not fit the window, for
-        // example while its size changes. The new layout may fit.
+        // There was no room for the pane. In the new layout there may be.
         if (refusal !== null) {
           void showProvider();
           return;
         }
-        const bounds = readBounds();
-        if (!bounds) return;
-        void providerGateway.resize(provider, bounds).catch((error) => {
+        const insets = readInsets();
+        if (!insets) return;
+        void providerGateway.resize(provider, insets).catch((error) => {
           if (!disposed && !resizeErrorReported) {
             resizeErrorReported = true;
             publishNotice("error", placementErrorMessage(error));
@@ -182,7 +181,7 @@ export function useEmbeddedProvider(): UseEmbeddedProviderResult {
       window.removeEventListener("resize", resizeProvider);
       window.clearTimeout(resizeTimer);
     };
-  }, [ensureProvider, mainWindowVisible, provider, readBounds, visible]);
+  }, [ensureProvider, mainWindowVisible, provider, readInsets, visible]);
 
   return { hostRef };
 }

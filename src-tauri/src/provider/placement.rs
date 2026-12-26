@@ -9,7 +9,9 @@
 //!
 //! So the frontend reports what the layout wants, once, whenever it changes;
 //! the backend remembers it as edge insets and re-derives the native rect from
-//! the live surface whenever the window's own geometry moves.
+//! the live surface whenever the window's own geometry moves. A rect is never
+//! kept or handed on, because the window may have another size by the time it
+//! is used.
 //!
 //! Every placement is confirmed. `set_bounds` converts a top-left origin into
 //! AppKit's bottom-left coordinates by subtracting from the host view's height
@@ -34,7 +36,7 @@ use tauri::{AppHandle, Manager, Rect, Runtime, Webview};
 use super::{
     config::Provider,
     error::{ProviderCommandError, ProviderErrorCode},
-    geometry::{self, HostSurface, PaneInsets, ProviderBounds},
+    geometry::{self, HostSurface, PaneInsets},
 };
 use crate::MAIN_WINDOW_LABEL;
 
@@ -98,35 +100,38 @@ impl ProviderPlacement {
     }
 }
 
-/// Translates a frontend measurement into the rect to place `provider` at, and
-/// remembers the layout it implies.
+/// Remembers the room that the interface leaves for a pane. A pane that is
+/// still being created goes there as well when it is ready.
 pub(crate) fn adopt<R: Runtime>(
     app: &AppHandle<R>,
     provider: Provider,
-    bounds: ProviderBounds,
+    insets: PaneInsets,
+) -> Result<(), ProviderCommandError> {
+    let insets = insets.checked()?;
+    app.state::<ProviderPlacement>().remember(provider, insets);
+    Ok(())
+}
+
+/// Where a pane belongs in the window as it is now: in the room that the
+/// interface leaves for it, or out of sight until the interface has reported it.
+pub(super) fn current<R: Runtime>(
+    app: &AppHandle<R>,
+    provider: Provider,
 ) -> Result<Rect, ProviderCommandError> {
     let surface = host_surface(app)?;
-    let insets = bounds.into_insets(surface)?;
-    let rect = insets.resolve(surface)?;
-    app.state::<ProviderPlacement>().remember(provider, insets);
-    Ok(rect)
+    match app.state::<ProviderPlacement>().recall(provider) {
+        Some(insets) => insets.resolve(surface),
+        None => surface.out_of_sight(),
+    }
 }
 
-/// Where a pane waits until the interface has a place for it.
-///
-/// This is not remembered. A refresh skips the pane until then, instead of
-/// moving it over an interface that is not ready.
-pub(super) fn out_of_sight<R: Runtime>(app: &AppHandle<R>) -> Result<Rect, ProviderCommandError> {
-    host_surface(app)?.out_of_sight()
-}
-
-/// Places a pane and confirms the platform put it there.
+/// Places a pane where it belongs and confirms the platform put it there.
 pub(crate) fn apply<R: Runtime>(
     app: &AppHandle<R>,
     provider: Provider,
     webview: &Webview<R>,
-    requested: Rect,
 ) -> Result<(), ProviderCommandError> {
+    let requested = current(app, provider)?;
     set_bounds(webview, requested)?;
     confirm(app, provider, webview, requested);
     Ok(())
@@ -135,7 +140,8 @@ pub(crate) fn apply<R: Runtime>(
 /// Re-derives and re-applies every live pane against the surface as it is now.
 ///
 /// Called after the window's geometry changes, where the frontend's own
-/// measurements are either late or unavailable.
+/// measurements are either late or unavailable. A pane that waits out of sight
+/// stays there, instead of moving over an interface that is not ready.
 pub(crate) fn refresh<R: Runtime>(app: &AppHandle<R>) {
     let surface = match host_surface(app) {
         Ok(surface) => surface,
@@ -218,11 +224,7 @@ fn confirm<R: Runtime>(
         return;
     }
 
-    let Some(corrected) = host_surface(app)
-        .ok()
-        .zip(app.state::<ProviderPlacement>().recall(provider))
-        .and_then(|(surface, insets)| insets.resolve(surface).ok())
-    else {
+    let Ok(corrected) = current(app, provider) else {
         return;
     };
 

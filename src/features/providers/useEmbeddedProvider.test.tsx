@@ -51,6 +51,18 @@ class FakeResizeObserver {
   }
 }
 
+/** The room for the pane that every element claims to be. */
+function setRoom(left: number, top: number, width: number, height: number) {
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(left, top, width, height),
+  );
+}
+
+function setPageSize(width: number, height: number) {
+  vi.stubGlobal("innerWidth", width);
+  vi.stubGlobal("innerHeight", height);
+}
+
 function setWindowVisible(mainWindowVisible: boolean) {
   useLifecycleStore.setState({
     status: { version: 1, launchAtLogin: "disabled", mainWindowVisible },
@@ -83,17 +95,8 @@ describe("useEmbeddedProvider", () => {
     vi.mocked(providerGateway.resize).mockResolvedValue(undefined);
     vi.mocked(providerGateway.setVisibility).mockResolvedValue(undefined);
     vi.mocked(providerGateway.placePrompt).mockResolvedValue(undefined);
-    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
-      bottom: 520,
-      height: 500,
-      left: 10,
-      right: 610,
-      top: 20,
-      width: 600,
-      x: 10,
-      y: 20,
-      toJSON: () => ({}),
-    });
+    setPageSize(1380, 850);
+    setRoom(283, 13, 1084, 673);
     FakeResizeObserver.active.clear();
     vi.stubGlobal("ResizeObserver", FakeResizeObserver);
     // An occluded or tray-hidden window stops being served animation frames.
@@ -222,22 +225,50 @@ describe("useEmbeddedProvider", () => {
     );
   });
 
-  it("reports the new place when the space for the pane changes its size", async () => {
+  it("reports how far the room for the pane is from the edges of the page", async () => {
     const view = render(<Harness />);
-    await waitFor(() => expect(providerGateway.show).toHaveBeenCalledOnce());
+    await waitFor(() =>
+      expect(providerGateway.show).toHaveBeenCalledWith("chatgpt", {
+        left: 283,
+        top: 13,
+        right: 13,
+        bottom: 164,
+      }),
+    );
 
+    setRoom(283, 75, 1084, 611);
     FakeResizeObserver.changeSizeOf(view.container.firstElementChild);
 
     await waitFor(() =>
       expect(providerGateway.resize).toHaveBeenCalledWith("chatgpt", {
-        x: 10,
-        y: 20,
-        width: 600,
-        height: 500,
+        left: 283,
+        top: 75,
+        right: 13,
+        bottom: 164,
       }),
     );
     view.unmount();
     expect(FakeResizeObserver.active.size).toBe(0);
+  });
+
+  it("reports a layout that changes while the pane is being created", async () => {
+    const finishPane = delayPane();
+    const view = render(<Harness />);
+
+    setRoom(283, 75, 1084, 611);
+    FakeResizeObserver.changeSizeOf(view.container.firstElementChild);
+
+    await waitFor(() =>
+      expect(providerGateway.resize).toHaveBeenCalledWith("chatgpt", {
+        left: 283,
+        top: 75,
+        right: 13,
+        bottom: 164,
+      }),
+    );
+    await finishPane();
+    expect(paneIsOpen()).toBe(true);
+    view.unmount();
   });
 
   it("asks again with the next layout after one was refused", async () => {
@@ -256,29 +287,35 @@ describe("useEmbeddedProvider", () => {
     view.unmount();
   });
 
+  it("opens the pane as soon as there is room for it", async () => {
+    setRoom(283, 13, 1084, 200);
+    const view = render(<Harness />);
+    const notice = () => useNoticeStore.getState().notice;
+    await waitFor(() => expect(notice().kind).toBe("error"));
+    expect(providerGateway.show).not.toHaveBeenCalled();
+
+    setRoom(283, 13, 1084, 673);
+    FakeResizeObserver.changeSizeOf(view.container.firstElementChild);
+
+    await waitFor(() => expect(paneIsOpen()).toBe(true));
+    expect(notice().message).toBe("Ready");
+    view.unmount();
+  });
+
   it("reports layout changes even when animation frames are never served", async () => {
     const view = render(<Harness />);
     await waitFor(() => expect(providerGateway.show).toHaveBeenCalledOnce());
 
-    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
-      bottom: 800,
-      height: 700,
-      left: 10,
-      right: 1210,
-      top: 20,
-      width: 1200,
-      x: 10,
-      y: 20,
-      toJSON: () => ({}),
-    });
+    setPageSize(1024, 673);
+    setRoom(283, 13, 728, 496);
     window.dispatchEvent(new Event("resize"));
 
     await waitFor(() =>
       expect(providerGateway.resize).toHaveBeenCalledWith("chatgpt", {
-        x: 10,
-        y: 20,
-        width: 1200,
-        height: 700,
+        left: 283,
+        top: 13,
+        right: 13,
+        bottom: 164,
       }),
     );
     expect(window.requestAnimationFrame).not.toHaveBeenCalled();

@@ -4,11 +4,11 @@
 use log::{info, warn};
 use tauri::{AppHandle, Manager};
 
-use super::{config::Provider, panes::ProviderPanes, placement, webview};
+use super::{config::Provider, panes::ProviderPanes, webview};
 use crate::settings;
 
 /// Opens the provider that was used last, out of sight until the interface has
-/// a place for it.
+/// room for it.
 ///
 /// Nothing depends on this pane. If it is missing, the interface creates one
 /// and reports what goes wrong then.
@@ -23,11 +23,7 @@ pub(crate) fn preload(app: &AppHandle) {
             return;
         }
 
-        let created = match placement::out_of_sight(&app) {
-            Ok(rect) => webview::create(&app, provider, rect).await,
-            Err(error) => Err(error),
-        };
-        match created {
+        match webview::create(&app, provider).await {
             // `scripts/check-app.sh` waits for this event. Without it, nobody
             // would notice that the interface has to open the page itself.
             Ok(()) => info!(

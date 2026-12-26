@@ -41,11 +41,12 @@ export function getProviderLabel(provider: Provider): string {
   return PROVIDERS[provider].label;
 }
 
-export type ProviderBounds = {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
+/** The room for the pane, as distances from the edges of Prompter's page. */
+export type PaneInsets = {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
 };
 
 export const PROVIDER_NAVIGATION_ACTIONS = [

@@ -6,7 +6,7 @@ use super::{
     bridge::is_valid_request_id,
     config::Provider,
     error::{operation_failed, ProviderCommandError, ProviderErrorCode},
-    geometry::ProviderBounds,
+    geometry::PaneInsets,
     new_chat::{self, NewChatMatcher},
     panes::ProviderPanes,
     placement, webview,
@@ -76,11 +76,12 @@ pub(crate) async fn show_provider_webview(
     app: AppHandle,
     panes: State<'_, ProviderPanes>,
     provider: Provider,
-    bounds: ProviderBounds,
+    insets: PaneInsets,
 ) -> Result<(), ProviderCommandError> {
+    // Before the wait, which a newer layout can overtake.
+    placement::adopt(&app, provider, insets)?;
     let _operation = panes.begin_operation().await;
     let config = provider.config();
-    let rect = placement::adopt(&app, provider, bounds)?;
 
     for inactive in Provider::ALL
         .into_iter()
@@ -98,7 +99,7 @@ pub(crate) async fn show_provider_webview(
     match app.get_webview(config.webview_label) {
         Some(webview) if panes.open_generation(provider).is_some() => {
             platform::prepare_provider_pane(&webview).map_err(operation_failed)?;
-            placement::apply(&app, provider, &webview, rect)?;
+            placement::apply(&app, provider, &webview)?;
             webview.show().map_err(|error| {
                 operation_failed(format!("Could not show the embedded browser: {error}"))
             })?;
@@ -115,7 +116,7 @@ pub(crate) async fn show_provider_webview(
                 )
                 .await?;
             }
-            webview::create(&app, provider, rect).await?;
+            webview::create(&app, provider).await?;
         }
     }
 
@@ -132,14 +133,13 @@ pub(crate) async fn show_provider_webview(
 pub(crate) fn resize_provider_webview(
     app: AppHandle,
     provider: Provider,
-    bounds: ProviderBounds,
+    insets: PaneInsets,
 ) -> Result<(), ProviderCommandError> {
-    let Some(webview) = app.get_webview(provider.config().webview_label) else {
-        return Ok(());
-    };
-    let rect = placement::adopt(&app, provider, bounds)?;
-    placement::apply(&app, provider, &webview, rect)?;
-    Ok(())
+    placement::adopt(&app, provider, insets)?;
+    match app.get_webview(provider.config().webview_label) {
+        Some(webview) => placement::apply(&app, provider, &webview),
+        None => Ok(()),
+    }
 }
 
 #[tauri::command]

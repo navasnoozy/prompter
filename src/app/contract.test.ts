@@ -28,8 +28,8 @@ import {
   ProviderErrorEventSchema,
   ProviderNavigationStateSchema,
   ProviderSchema,
+  type PaneInsets,
   type PromptComposition,
-  type ProviderBounds,
 } from "../features/providers/model";
 import {
   ALLOWED_PLAIN_ATTRIBUTES,
@@ -107,10 +107,10 @@ function parsed(
 describe("contracts/ipc.json", () => {
   it("holds every command with the arguments the frontend sends", async () => {
     const { place_prompt, show_provider_webview } = contract.commands;
-    const { bounds } = show_provider_webview;
+    const { insets } = show_provider_webview;
     const { composition, newChat } = place_prompt;
     // The type check compares these two, not the test run.
-    expectTypeOf(bounds).toEqualTypeOf<ProviderBounds>();
+    expectTypeOf(insets).toEqualTypeOf<PaneInsets>();
     expectTypeOf(composition).toEqualTypeOf<PromptComposition>();
 
     const sent: Record<string, unknown> = {};
@@ -128,8 +128,8 @@ describe("contracts/ipc.json", () => {
       settingsGateway.write("theme", "dark"),
       providerGateway.getNavigationState("chatgpt"),
       providerGateway.controlNavigation("chatgpt", 1, "reload"),
-      providerGateway.show("chatgpt", bounds),
-      providerGateway.resize("chatgpt", bounds),
+      providerGateway.show("chatgpt", insets),
+      providerGateway.resize("chatgpt", insets),
       providerGateway.setVisibility("chatgpt", true),
       providerGateway.placePrompt("chatgpt", composition, "request-1", {
         matcher: NewChatMatcherSchema.parse(newChat.matcher),

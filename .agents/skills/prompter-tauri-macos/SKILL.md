@@ -72,8 +72,10 @@ contract test finds it. Removing a command means undoing the same steps.
   with `openDialog` from `src/shared/dialog.ts`, because the pane is hidden while that store holds
   one. Any other overlay above the pane must be part of `visible` in
   `src/features/providers/useEmbeddedProvider.ts`.
-- `provider/placement.rs` is the only place that sets pane bounds. The frontend reports the layout,
-  and the backend stores it as insets. Do not position a pane from anywhere else.
+- `provider/placement.rs` is the only place that sets pane bounds. The frontend reports the room for the
+  pane as insets, its distances from the edges of the page, and the backend works out the frame from the
+  window as it is at that moment. Never hand on a rect: the page can still have its old size when the
+  window has a new one already. Do not position a pane from anywhere else.
 - Convert units once, with the window's scale factor. Do not estimate the title bar height;
   `provider/geometry.rs` measures the surface. wry rounds a pane's width and height to whole points
   **(version)**, so compare bounds with a tolerance.
