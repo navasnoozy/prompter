@@ -1,0 +1,81 @@
+# Temporary: finds out how the measuring script can recognise the app's own processes. Removed again afterwards.
+name: Probe
+
+permissions:
+  actions: read
+  contents: read
+
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/probe.yml]
+
+jobs:
+  probe:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-latest]
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: app-3-drawn
+          run-id: 51911177766
+          github-token: ${{ github.token }}
+      - run: |
+          mkdir apps && tar -xzf app.tgz -C apps
+          cat >other.swift <<'END_OF_FILE'
+          // other.swift: another program that shows a web page.
+          import AppKit
+          import WebKit
+          let app = NSApplication.shared
+          app.setActivationPolicy(.accessory)
+          let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 200, height: 100), configuration: WKWebViewConfiguration())
+          let window = NSWindow(contentRect: view.frame, styleMask: [.titled, .closable], backing: .buffered, defer: false)
+          window.contentView = view; window.orderFrontRegardless(); view.loadHTMLString("<p>other</p>", baseURL: nil)
+          app.run()
+
+          END_OF_FILE
+          cat >probe.sh <<'END_OF_FILE'
+          # probe.sh <app>: which WebKit processes belong to the app, and how its window can be closed from outside.
+          set -uo pipefail
+          APP="$1"; home="$(mktemp -d)"; output="$home/out.txt"
+          swiftc -O other.swift -o other || exit 1
+          ./other & before=$!; sleep 6
+          HOME="$home" "$APP/Contents/MacOS/prompter" >"$output" 2>&1 & pid=$!
+          until grep -q provider_pane_created "$output"; do sleep .2; done; sleep 5
+          ./other & after=$!; sleep 6
+          echo "== prompter $pid, other before $before, other after $after"
+          web="$(pgrep -f 'com\.apple\.WebKit\.')"
+          ps -o pid,ppid,pgid,user,comm -p "$(echo $web | tr ' ' ',')"
+          echo "== launchctl print pid/$pid"; launchctl print "pid/$pid" 2>&1 | head -70
+          echo "== launchctl print pid/$after"; launchctl print "pid/$after" 2>&1 | grep -i webkit
+          echo "== responsible, asked by python"
+          for p in $web; do python3 -c 'import ctypes, sys; f = ctypes.CDLL(None).responsibility_get_pid_responsible_for_pid; print(sys.argv[1], "belongs to", f(int(sys.argv[1])))' "$p"; done
+          echo "== responsible, asked as root"
+          for p in $web; do echo "$p $(sudo -n launchctl procinfo "$p" 2>/dev/null | grep -i responsible | tr '\n' ' ')"; done
+          echo "== lsappinfo"
+          for p in $web; do echo "$p $(lsappinfo info -only pid,name,parentASN "$p" 2>&1 | tr '\n' ' ')"; done
+          tell() { osascript -e "tell application \"System Events\" to $1" 2>&1; }
+          echo "== close the window while TextEdit is in front"
+          echo hello >"$home/note.txt"; open -a TextEdit "$home/note.txt"; sleep 6
+          echo "in front: $(tell 'get name of first process whose frontmost is true'), windows of TextEdit: $(tell 'count windows of process "TextEdit"')"
+          echo "close buttons: $(tell "get subrole of buttons of window 1 of (first process whose unix id is $pid)")"
+          time tell "click (first button of window 1 of (first process whose unix id is $pid) whose subrole is \"AXCloseButton\")"
+          sleep 2; grep red_close "$output" || echo "!! not closed"
+          echo "in front: $(tell 'get name of first process whose frontmost is true'), windows of TextEdit: $(tell 'count windows of process "TextEdit"')"
+          echo "== without the permission"
+          echo "enabled: $(tell 'get UI elements enabled')"
+          sudo -n tccutil reset Accessibility; echo "reset: $?"
+          echo "enabled: $(tell 'get UI elements enabled')"
+          kill "$pid"; wait "$pid" 2>/dev/null; HOME="$home" "$APP/Contents/MacOS/prompter" >"$output" 2>&1 & pid=$!
+          until grep -q provider_pane_created "$output"; do sleep .2; done; sleep 3
+          time tell "click (first button of window 1 of (first process whose unix id is $pid) whose subrole is \"AXCloseButton\")"; echo "ended with $?"
+          time tell 'keystroke "w" using command down'; echo "ended with $?"
+          grep red_close "$output" || echo "not closed"
+          kill "$pid" "$before" "$after"
+
+          END_OF_FILE
+          bash probe.sh apps/3-drawn/Prompter.app

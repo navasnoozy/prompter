@@ -18,8 +18,7 @@ jobs:
       matrix:
         include:
           - { name: 1-before, ref: 60f0b419741fceebb2646955bb942700641e16fb }
-          - { name: 2-typed, ref: 3d60c544eaa6f4f9c7177516ce03fab252ed4601 }
-          - { name: 3-drawn, ref: 2231411610e5fc7de5fcb3ccd3007701234af453 }
+          - { name: 2-now, ref: eda9fad51f2a4f495247540107cfd7b298cb24f9 }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -117,55 +116,5 @@ jobs:
           done
 
           END_OF_FILE
-          bash compare.sh 22 apps
+          bash compare.sh 24 apps
 
-  names:
-    runs-on: macos-latest
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 22.23.1
-          cache: npm
-      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
-        with:
-          toolchain: 1.88.0
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
-      - run: npm ci
-      - name: Build
-        env:
-          APPLE_SIGNING_IDENTITY: "-"
-        run: npm run tauri build -- --target universal-apple-darwin --bundles app
-      - name: Follow RELEASING.md and read a crash report
-        run: |
-          cat >read-report.sh <<'END_OF_FILE'
-          # read-report.sh: follows RELEASING.md word for word, then crashes the app and translates its report the same way.
-          set -euo pipefail
-          python3 - RELEASING.md >steps.sh <<'END'
-          import re, sys
-          blocks = re.findall(r"```bash\n(.*?)```", open(sys.argv[1]).read(), re.S)
-          print(next(b for b in blocks if "crash-names\n" in b)); open("atos.txt", "w").write(next(b for b in blocks if b.startswith("atos")))
-          END
-          echo "== the documented steps"; cat steps.sh; bash -e steps.sh; du -sk src-tauri/target/universal-apple-darwin/release/bundle/crash-names/*
-          binary="$PWD/src-tauri/target/universal-apple-darwin/release/bundle/macos/Prompter.app/Contents/MacOS/prompter"
-          HOME="$(mktemp -d)" "$binary" >/dev/null 2>&1 & pid=$!
-          sleep 8; kill -ABRT "$pid"; wait "$pid" || echo "ended with $?"
-          for _ in $(seq 60); do report="$(ls -t ~/Library/Logs/DiagnosticReports/prompter-*.ips 2>/dev/null | head -1 || true)"; [[ -n "$report" ]] && break; sleep 1; done
-          sleep 2; echo "report: $report"
-          cat >lines.py <<'END'
-          import json, sys
-          text = open(sys.argv[1]).read(); report = json.loads(text[text.index("\n") :]); images = report["usedImages"]; main = report["threads"][report.get("faultingThread", 0)]
-          for f in main["frames"]:
-              image = images[f["imageIndex"]]
-              if image.get("name") == "prompter": print(hex(image["base"] + f["imageOffset"]), hex(image["base"]))
-          END
-          cd src-tauri/target/universal-apple-darwin/release/bundle
-          python3 "$OLDPWD/lines.py" "$report" | head -8 | while read -r address base; do
-            command="$(sed "s/0x104a50000/$base/; s/0x104a5c3f4/$address/" "$OLDPWD/atos.txt")"; echo "\$ $command"; eval "$command" </dev/null
-          done
-
-          END_OF_FILE
-          bash read-report.sh
