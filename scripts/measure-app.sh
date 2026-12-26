@@ -2,7 +2,7 @@
 #
 # Reports what the built app needs on a Mac: disk space, the time to start and
 # what it is spent on, and the memory and processor time of its processes while
-# its window is open, after it is closed and when the Mac runs out of memory.
+# its window is open and after it is closed.
 #
 # It takes over the keyboard and starts the app with a home folder of its own.
 # Use it where nobody is working, and quit Prompter first.
@@ -66,13 +66,11 @@ report() {
 
 press() { osascript -e "tell application \"System Events\" to $1" 2>&1; }
 
-# The branches of a call graph from `sample` that hold at least `$2` samples.
-call_graph() {
-  awk -v least="$2" '
-    /^Call graph:/ { on = 1; next } /^Total number in stack/ { on = 0 }
-    on && match($0, /[0-9]+ /) && substr($0, RSTART, RLENGTH) + 0 >= least { print "  " substr($0, 5, 170) }' "$1" | head -"$3"
-  echo "  -- by function"
-  awk '/^Sort by top of stack/ { on = 1; next } on && NF' "$1" | head -14 | cut -c1-130
+# A file that is too long to read in the log of a run, packed into a few lines.
+pack() {
+  echo "== packed $1 ($(wc -c <"$2" | tr -d ' ') bytes)"
+  gzip -9c "$2" | base64 | tr -d '\n' | fold -w 4000
+  echo; echo "== end of $1"
 }
 
 echo "== Machine"
@@ -94,41 +92,42 @@ for _ in 1 2 3 4 5; do
   sleep 3; stop_app
 done
 
-echo "== What the app does during a start (3 s, one sample per millisecond)"
-sudo -n sample prompter 3 1 -wait -mayDie -file "$home/start.txt" >/dev/null 2>&1 &
-sleep 1
-start_app
-wait_for "event=provider_pane_created"
-sleep 5
-call_graph "$home/start.txt" 60 150
-stop_app
-
-echo "== What a start consists of (time since the start, process, message)"
-sudo -n log stream --level debug --style compact \
-  --predicate 'subsystem == "com.apple.WebKit" AND category IN {"Loading", "Process", "ProcessSuspension", "ProcessSwapping", "PerformanceLogging", "Layout", "MemoryPressure"}' >"$system_log" 2>&1 &
+echo "== One start in detail"
+sudo -n log stream --level debug --style compact --predicate 'subsystem == "com.apple.WebKit"' >"$system_log" 2>&1 &
 log_pid=$!
+sudo -n spindump -notarget 8 10 -timeline -o "$home/spindump.txt" >"$home/spindump.log" 2>&1 &
+recorder=$!
 sleep 2
 start_app
+echo "  started at $LAUNCHED"
 wait_for "event=provider_pane_created"
-sleep 14
+wait "$recorder"
+cat "$home/spindump.log"; ls -l "$home" | awk '{ print "  " $5, $9 }'
+sed -n '1,30p' "$home/spindump.txt"; grep '^Process:' "$home/spindump.txt" | wc -l
+awk '/^Process: / { on = /prompter|WebKit|WindowServer|tccd|launchservicesd|runningboardd|coreservicesd/; seen = 1 } on || !seen' "$home/spindump.txt" >"$home/threads.txt"
+pack threads "$home/threads.txt"
 {
   awk '{ printf "%6d  %-22s %s\n", $1, "Prompter", substr($0, index($0, "][INFO] ") + 8, 150) }' "$output"
   perl -MPOSIX=mktime -ne '
     next unless /^(\d+)-(\d+)-(\d+) (\d+):(\d+):(\d+)\.(\d+)\s+\S+\s+(\S+?)\[(\d+):\w+\]\s+(.*)/;
     my $time = mktime($6, $5, $4, $3, $2 - 1, $1 - 1900) + "0.$7"; my $since = ($time - $ENV{LAUNCHED}) * 1000;
-    next if $since < 0 or $since > 15000;
+    next if $since < 0 or $since > 7000;
     my ($name, $id, $text) = ($8, $9, $10); $name =~ s/com\.apple\.//; $text =~ s/0x[0-9a-f]+ - //; $text =~ s/com\.apple\.WebKit://;
-    next unless $text =~ /isMainFrame=1|[Ll]aunch|constructor|loadRequest|FinishLaunching|prewarm|Milestone|firstPaint|LoadTiming/;
-    printf "%6d  %-22s %.190s\n", $since, "$name $id", $text;' "$system_log"
-} | sort -n | head -170
-grep -oE '\[com\.apple\.WebKit:[A-Za-z]+\]' "$system_log" | sort | uniq -c | sort -rn | head -8
+    printf "%6d  %-22s %.260s\n", $since, "$name $id", $text;' "$system_log"
+} | sort -n >"$home/events.txt"
+pack events "$home/events.txt"
+stop_app
+
+echo "== The app's own process during a start, one sample per millisecond"
+start_app
+sudo -n sample "$pid" 4 1 -mayDie -file "$home/start.txt" 2>&1 | tail -2
+grep -E "event=(activation source=startup|settings_loaded|provider_pane_created)" "$output" | cut -c1-110
+pack start "$home/start.txt"
+sleep 10
 
 report "Window open, ChatGPT" 15
-echo "== What the app's own process does while nobody touches it (10 s, 2000 samples)"
 sudo -n sample "$pid" 10 5 -mayDie -file "$home/idle.txt" >/dev/null 2>&1
-call_graph "$home/idle.txt" 25 70
-echo "== What its memory holds"
-sudo -n heap -s "$pid" 2>/dev/null | sed -n '1,60p' | cut -c1-150
+pack idle "$home/idle.txt"
 
 press 'keystroke "2" using command down'
 wait_for "provider_pane_created provider=gemini"
@@ -137,19 +136,3 @@ press 'keystroke "w" using command down'
 wait_for "event=red_close action=hide outcome=success"
 sleep 25
 report "Window closed for 25 s, ChatGPT and Gemini hidden" 10
-for p in $(pages); do
-  echo "  $p: $(sudo -n launchctl procinfo "$p" 2>/dev/null | grep -iE 'jetsam|suspend|role|priority' | tr -s '\t ' ' ' | tr '\n' ';' | cut -c1-300)"
-done
-echo "== What WebKit says about hidden pages"
-grep -E 'ProcessSuspension|MemoryPressure' "$system_log" | tail -40 | cut -c12-250
-
-echo "== When the Mac runs out of memory"
-lines="$(wc -l <"$system_log")"
-echo "  a warning, without a real shortage:"; sudo -n memory_pressure -S -l critical -s 5 2>&1 | tail -2
-report "after the warning" 3
-echo "  a real shortage:"; (sudo -n memory_pressure -l critical -s 15 2>&1 | tail -3) &
-for _ in 1 2 3 4 5 6 7 8; do sleep 5; echo "  pages: $(pages | tr '\n' ' ') $(memory_pressure -Q 2>/dev/null | tail -1)"; done
-report "after the shortage" 3
-echo "  settings loaded $(grep -c event=settings_loaded "$output") times"
-tail -n +"$lines" "$system_log" | grep -iE 'terminat|crash|jetsam|reload|pressure|memory' | head -60 | cut -c12-260
-sudo -n log show --last 3m --style compact --predicate 'process == "kernel" AND eventMessage CONTAINS "memorystatus"' 2>/dev/null | tail -25 | cut -c1-230
