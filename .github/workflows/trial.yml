@@ -11,77 +11,10 @@ on:
     paths: [.github/workflows/trial.yml]
 
 jobs:
-  test:
-    name: test ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, macos-15-intel, macos-26-intel]
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 22.23.1
-      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
-        with:
-          toolchain: 1.88.0
-      - run: |
-          set +e
-          npm ci >/dev/null && npm run build >/dev/null && cargo test --locked --manifest-path src-tauri/Cargo.toml --test hidden_app --no-run 2>&1 | tail -3
-          try() { # <name> <rounds>
-            for ((i = 1; i <= $2; i++)); do
-              start=$SECONDS; cargo test --locked --manifest-path src-tauri/Cargo.toml --test hidden_app >out.txt 2>&1; echo "TEST $1 $i: exit code $? after $((SECONDS - start)) s: $(grep -vE "^ *(Compiling|Finished|Running|Blocking)|^warning|^$|^error: test failed|^Caused by|process didn't exit" out.txt | grep -E "hidden app:|Error:|error|panicked" | head -3 | tr '\n' ' ' | cut -c1-300)"
-            done
-          }
-          sw_vers -productVersion; sysctl -n machdep.cpu.brand_string; git log -1 --format="testing %H"
-          try fixed 4
-          perl -0pi -e 's/if app\.keyWindow\(\)\.as_ref\(\) == Some\(&window\)/if false/' src-tauri/src/platform/hidden_app.rs; try nothing 2; git checkout -q src-tauri/src/platform/hidden_app.rs
-          perl -0pi -e 's/app\.keyWindow\(\)\.as_ref\(\) == Some\(&window\)/window.isKeyWindow()/' src-tauri/src/platform/hidden_app.rs; try wrong-moment 2; git checkout -q src-tauri/src/platform/hidden_app.rs
-          perl -0pi -e 's/ else if taken\.take\(\) \{\n\s+window\.makeKeyAndOrderFront\(None\);\n\s+\}//' src-tauri/src/platform/hidden_app.rs; try never-back 1; git checkout -q src-tauri/src/platform/hidden_app.rs
-          perl -0pi -e 's/else if taken\.take\(\)/else if { taken.take(); true }/' src-tauri/src/platform/hidden_app.rs; try always-back 1; git checkout -q src-tauri/src/platform/hidden_app.rs
-          exit 0
-
-
-  build:
-    name: build ${{ matrix.target }}
-    runs-on: macos-26-intel
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [x86_64-apple-darwin, aarch64-apple-darwin]
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 22.23.1
-      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
-        with:
-          toolchain: 1.88.0
-          targets: ${{ matrix.target }}
-      - env:
-          APPLE_SIGNING_IDENTITY: "-"
-          TARGET: ${{ matrix.target }}
-        run: |
-          git log -1 --format="built from %H" && npm ci && npm run tauri build -- --target "$TARGET" --bundles app
-          mkdir -p apps/fix && mv "src-tauri/target/$TARGET/release/bundle/macos/Prompter.app" apps/fix/ && tar -czf fix.tgz apps
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: fix-${{ matrix.target }}
-          path: fix.tgz
-          retention-days: 3
-
-  look:
-    needs: [build]
-    name: look ${{ matrix.mac.os }}
+  moving:
+    name: moving ${{ matrix.mac.os }}
     runs-on: ${{ matrix.mac.os }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -98,6 +31,8 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: ${{ matrix.mac.fix }}
+          run-id: 52030608135
+          github-token: ${{ github.token }}
       - run: |
           set +e
           cat >trial.m <<'END_OF_FILE'
@@ -179,12 +114,23 @@ jobs:
                   else if ([order isEqualToString:@"tell"]) [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidResignKeyNotification object:window];
               }
           }
+          static NSString *hide_at; static double hide_later; // Hides the app so many ms after the next announcement of this name.
+          // Posts to the main thread and says when it took more than a second to get there.
+          static void watchMainThread(void) {
+              [NSThread detachNewThreadWithBlock:^{
+                  dispatch_semaphore_t done = dispatch_semaphore_create(0);
+                  for (;;) {
+                      double asked = now(); dispatch_async(dispatch_get_main_queue(), ^{ double took = now() - asked; if (took > 1000) say([NSString stringWithFormat:@"stood_still %.0f", took], asked); dispatch_semaphore_signal(done); });
+                      dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER); usleep(50000);
+                  }
+              }];
+          }
           static NSString *windowState(void) {
               NSWindow *window = all.count ? all[0].window : nil; if (!window) return @"no window";
               NSString *keyboard = window.firstResponder == window ? @"window" : NSStringFromClass(window.firstResponder.class);
               for (NSUInteger i = 0; i < all.count; i++) if ([window.firstResponder isKindOfClass:NSView.class] && [(NSView *)window.firstResponder isDescendantOf:all[i]]) keyboard = [NSString stringWithFormat:@"view%lu", (unsigned long)i];
               NSWindow *sheet = window.attachedSheet, *key = NSApp.keyWindow;
-              return [NSString stringWithFormat:@"sheet=%d sheet.visible=%d modal=%d named=%@ key=%d main=%d app.key=%d active=%d hidden=%d visible=%d seen=%d mini=%d keyboard=%@", sheet != nil, sheet.visible, NSApp.modalWindow != nil, key ? NSStringFromClass(key.class) : @"none", window.keyWindow, window.mainWindow, NSApp.keyWindow == window, NSApp.active, NSApp.hidden, window.visible, (window.occlusionState & NSWindowOcclusionStateVisible) != 0, window.miniaturized, keyboard];
+              return [NSString stringWithFormat:@"sheet=%d sheet.visible=%d modal=%d named=%@ key=%d main=%d app.key=%d active=%d hidden=%d visible=%d seen=%d mini=%d full=%d keyboard=%@", sheet != nil, sheet.visible, NSApp.modalWindow != nil, key ? NSStringFromClass(key.class) : @"none", window.keyWindow, window.mainWindow, NSApp.keyWindow == window, NSApp.active, NSApp.hidden, window.visible, (window.occlusionState & NSWindowOcclusionStateVisible) != 0, window.miniaturized, (window.styleMask & NSWindowStyleMaskFullScreen) != 0, keyboard];
           }
           static void listLayers(CALayer *layer, NSMutableArray<NSString *> *rows, double *sum) {
               if (layer.contents) {
@@ -222,7 +168,8 @@ jobs:
               }
               else if ([order isEqualToString:@"canhide no"]) window.canHide = NO;
               else if ([order isEqualToString:@"canhide yes"]) window.canHide = YES;
-              else if ([order isEqualToString:@"no plans"]) [plans removeAllObjects];
+              else if ([order isEqualToString:@"no plans"]) { [plans removeAllObjects]; hide_at = nil; }
+              else if ([order hasPrefix:@"hide after "]) { NSArray<NSString *> *words = [order componentsSeparatedByString:@" "]; hide_at = words[2]; hide_later = words[3].doubleValue; }
               else if ([order hasPrefix:@"when "]) { NSArray<NSString *> *words = [order componentsSeparatedByString:@" "]; if (!plans) plans = [NSMutableDictionary new]; plans[words[1]] = [[words subarrayWithRange:NSMakeRange(2, words.count - 2)] componentsJoinedByString:@" "]; }
               else if ([order isEqualToString:@"orderout"]) [window orderOut:nil];
               else if ([order isEqualToString:@"orderin"]) [window makeKeyAndOrderFront:nil];
@@ -303,16 +250,20 @@ jobs:
           }
           __attribute__((constructor)) static void prepare(void) {
               for (NSString *name in @[NSApplicationWillHideNotification, NSApplicationDidHideNotification, NSApplicationWillUnhideNotification, NSApplicationDidUnhideNotification, NSApplicationDidBecomeActiveNotification, NSApplicationDidResignActiveNotification,
-                  NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification, NSWindowDidBecomeMainNotification, NSWindowDidResignMainNotification, NSWindowDidMiniaturizeNotification, NSWindowDidDeminiaturizeNotification, @"NSWindowDidOrderOffScreenNotification", @"NSWindowDidOrderOnScreenNotification"])
+                  NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification, NSWindowDidBecomeMainNotification, NSWindowDidResignMainNotification, NSWindowDidMiniaturizeNotification, NSWindowDidDeminiaturizeNotification, @"NSWindowDidOrderOffScreenNotification", @"NSWindowDidOrderOnScreenNotification",
+                  NSWindowWillEnterFullScreenNotification, NSWindowDidEnterFullScreenNotification, NSWindowWillExitFullScreenNotification, NSWindowDidExitFullScreenNotification])
                   [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {
                       if ([note.object isKindOfClass:NSWindow.class] && (!all.count || note.object != all[0].window)) return;
                       say([NSString stringWithFormat:@"note %@ %@", [[name stringByReplacingOccurrencesOfString:@"Notification" withString:@""] stringByReplacingOccurrencesOfString:@"NS" withString:@""], windowState()], now());
+                      if (hide_at && [name isEqualToString:[NSString stringWithFormat:@"NS%@Notification", hide_at]]) {
+                          hide_at = nil; dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(hide_later * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{ say(@"note hiding", now()); [NSApp hide:nil]; });
+                      }
                       NSDictionary<NSString *, NSString *> *moments = @{ NSApplicationWillHideNotification: @"will-hide", NSApplicationDidHideNotification: @"did-hide", NSApplicationDidUnhideNotification: @"did-unhide", NSApplicationDidResignActiveNotification: @"did-resign" };
                       NSString *plan = moments[note.name] ? plans[moments[note.name]] : nil;
                       if (plan) { follow(plan); say([NSString stringWithFormat:@"note followed %@ %@", plan, windowState()], now()); }
                   }];
               launched = atof(getenv("LAUNCHED") ?: "0") * 1000;
-              if (getenv("TRIAL_COMMANDS")) listenTo(getenv("TRIAL_COMMANDS"));
+              if (getenv("TRIAL_COMMANDS")) { listenTo(getenv("TRIAL_COMMANDS")); watchMainThread(); }
               if (getenv("TRIAL_SMALL")) method_setImplementation(class_getInstanceMethod(NSWindow.class, @selector(constrainFrameRect:toScreen:)), (IMP)fitIntoSmallScreen);
               Method method = class_getInstanceMethod(WKWebView.class, @selector(initWithFrame:configuration:));
               original = method_setImplementation(method, (IMP)replacement);
@@ -457,7 +408,7 @@ jobs:
               except (ValueError, IndexError): out.append(name + "=" + text[:40]); continue
               out.append(f"{name}={'FOCUS' if d['focus'] else '-'},{'hidden' if d['hidden'] else 'seen'},{str(d['caret']).split(' ')[0]}")
           s = dict(re.findall(r"([\w.]+)=(\S+)", sys.argv[3]))
-          print(*out, "window=" + ",".join(n for k, n in (("key", "KEY"), ("app.key", "APPKEY"), ("active", "active"), ("hidden", "hidden"), ("visible", "visible"), ("mini", "MINI")) if s.get(k) == "1") + ("" if s.get("seen") == "1" else ",unseen"), "keyboard=" + s.get("keyboard", "?"))
+          print(*out, "window=" + ",".join(n for k, n in (("key", "KEY"), ("app.key", "APPKEY"), ("active", "active"), ("hidden", "hidden"), ("visible", "visible"), ("mini", "MINI"), ("full", "FULL")) if s.get(k) == "1") + ("" if s.get("seen") == "1" else ",unseen"), "keyboard=" + s.get("keyboard", "?"))
           END_OF_PYTHON
           )"
           }
@@ -484,7 +435,7 @@ jobs:
               second) env HOME="$home" "$app/Contents/MacOS/prompter" & sleep 1 ;;
             esac >/dev/null 2>&1
           }
-          notes() { tail -n +"$1" "$output" | awk '$2 == "trial" && ($4 == "note" || $4 ~ /^page_(now|drawn)/) { if (!t) t = $3; printf "%s%s@%.0f", (n++ ? " " : ""), ($4 == "note" ? $5 : $4), $3 - t }'; }
+          notes() { tail -n +"$1" "$output" | awk '$2 == "trial" && ($4 == "note" || $4 ~ /^page_(now|drawn)/ || $4 == "stood_still") { if (!t) t = $3; printf "%s%s@%.0f", (n++ ? " " : ""), ($4 == "note" ? $5 : $4 == "stood_still" ? "STOOD_STILL_" $5 : $4), $3 - t }'; }
           picture() { # <name>: the screen as a small picture, written as text
             screencapture -x -t jpg "$work/shot.jpg"; sips -Z 560 -s formatOptions 45 "$work/shot.jpg" --out "$work/small.jpg" >/dev/null 2>&1; echo "SHOT $1 $(base64 <"$work/small.jpg" | tr -d '\n')"
           }
@@ -501,77 +452,35 @@ jobs:
           }
           finish() { kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; pid=""; [[ -n "$other" ]] && { kill "$other" 2>/dev/null; wait "$other" 2>/dev/null; other=""; }; sleep 2; }
           END_OF_FILE
-          cat >small.sh <<'END_OF_FILE'
+          cat >moving.sh <<'END_OF_FILE'
           #!/usr/bin/env bash
-          # small.sh <version ...>: ⌘M, and ⌘H while the window is still on its way into the Dock. Where is the window after coming back, and do the pages know that they
-          # can be seen?
+          # moving.sh <version ...>: hides the app while its window comes out of the Dock, goes into full screen or comes out of it. What is there after coming back, and
+          # does the app stand still?
           set -uo pipefail
           . ./common.sh
+          normal() { # brings the window back to where a round begins
+            tell "0 no plans"; open "$app"; sleep 1.5; state
+            if [[ "$now" == *FULL* ]]; then tell "0 send window toggleFullScreen:"; sleep 4; fi
+            front; place editor; sleep 0.5; state
+          }
           for next in "$@"; do
             begin "$next"; ./front window >"$work/front.txt" 2>&1 & other=$!; sleep 4
-            for wait in 0 0.05 0.1 0.2 0.3 0.5 1 3; do
-              for back in front dock show; do
-                front; place editor; sleep 0.5; state; first="$now"; lines="$(($(wc -l <"$output") + 1))"
-                osascript -e 'tell application "System Events"' -e 'keystroke "m" using command down' -e "delay $wait" -e 'keystroke "h" using command down' -e 'end tell' >/dev/null 2>&1; sleep 2.5; state; hidden="$now"
-                come_back_in_some_way "$back"; sleep 2; state; after="$now"; [[ "$after" == "$first" ]] && after="as before"
-                echo "SMALL $way after $wait s, $back | hidden: $hidden | back: $after | order $(./desk order "$pid") | $(notes "$lines")"
-                [[ "$back" == front ]] && [[ "$wait" == 0 || "$wait" == 0.2 || "$wait" == 0.5 ]] && picture "small-$way-$wait-$back"
-                # A click in the Dock brings back a window from there.
-                open "$app"; sleep 2; state; then="$now"; [[ "$then" == "$first" ]] && then="as before"; echo "SMALL $way after $wait s, $back | then the Dock: $then"
-                if [[ "$then" != "as before" ]]; then tell "0 restore"; sleep 1; tell "0 orderin"; sleep 1; fi
-              done
-            done
-            finish
-          done
-          exit 0
-          END_OF_FILE
-          cat >stage.sh <<'END_OF_FILE'
-          #!/usr/bin/env bash
-          # stage.sh <version ...>: closing and coming back with Stage Manager, which shows one app at a time and the others beside it.
-          set -uo pipefail
-          . ./common.sh
-          stage="${STAGE:-yes}"; [[ "$stage" == yes ]] && { defaults write com.apple.WindowManager GloballyEnabled -bool true; sleep 4; }; echo "STAGE Manager: $(defaults read com.apple.WindowManager GloballyEnabled 2>/dev/null || echo off)"
-          for next in "$@"; do
-            begin "$next"; ./front window >"$work/front.txt" 2>&1 & other=$!; sleep 4; front; sleep 1; picture "stage-$stage-$way-open"
-            backs=(front dock second); [[ "$system" == 15.* ]] && backs+=(tab)
-            for where in editor interface; do
-              front; place "$where"; sleep 1; state; first="$now"; echo "OPEN $way $where $now | order $(./desk order "$pid")"
-              for back in "${backs[@]}"; do
-                for hide in button hide-key others; do
-                  events "set frontmost of (first process whose unix id is $other) to true" >/dev/null; sleep 1; front
-                  lines="$(($(wc -l <"$output") + 1))"; hide_in_some_way "$hide"; sleep 1.5; state; closed="$now"
-                  [[ "$where $back $hide" == "editor dock button" ]] && picture "stage-$stage-$way-closed"
-                  come_back_in_some_way "$back"; sleep 2; state; after="$now"; [[ "$after" == "$first" ]] && after="as before"
-                  echo "STAGE $way $where | $hide | $back | closed: $closed | back: $after order $(./desk order "$pid")"
-                  [[ "$where $back $hide" == "editor dock button" ]] && picture "stage-$stage-$way-back"
-                  if [[ "$after" != "as before" ]]; then echo "   $(notes "$lines")"; front; place "$where"; sleep 1; fi
+            for move in undock enter leave; do
+              case "$move" in undock) waits=(0 100 200 300 400 500) signal=WindowDidBecomeKey ;; enter) waits=(0 200 400 700 1000 1500) signal=WindowWillEnterFullScreen ;; leave) waits=(0 200 400 700 1000 1500) signal=WindowWillExitFullScreen ;; esac
+              for wait in "${waits[@]}"; do
+                for back in front dock; do
+                  normal; first="$now"
+                  case "$move" in undock) events 'keystroke "m" using command down' >/dev/null; sleep 2 ;; leave) tell "0 send window toggleFullScreen:"; sleep 4 ;; esac
+                  state; before="$now"; lines="$(($(wc -l <"$output") + 1))"; tell "0 hide after $signal $wait"
+                  if [[ "$move" == undock ]]; then open "$app"; else tell "0 send window toggleFullScreen:"; fi
+                  sleep 4; state; closed="$now"; where="$(./desk look "$pid" | tr '\n' ' ')"
+                  come_back_in_some_way "$back"; sleep 3; state; after="$now"; [[ "$after" == "$first" ]] && after="as at first"
+                  echo "MOVING $way | $move | $wait | $back | first: $first | before: $before | closed: $closed, $where | back: $after, $(./desk look "$pid" | tr '\n' ' ') | $(notes "$lines")"
+                  [[ "$back" == dock && ("$wait" == 200 || "$wait" == 700) ]] && picture "moving-$way-$move-$wait"
                 done
               done
             done
-            finish
-          done
-          [[ "$stage" == yes ]] && defaults write com.apple.WindowManager GloballyEnabled -bool false
-          exit 0
-          END_OF_FILE
-          cat >full.sh <<'END_OF_FILE'
-          #!/usr/bin/env bash
-          # full.sh <version ...>: Prompter itself in full screen. Closes it in every way and comes back in every way. Is it in full screen again, and does nothing stay behind?
-          set -uo pipefail
-          . ./common.sh
-          backs=(front dock second); [[ "$system" == 15.* ]] && backs+=(tab)
-          for next in "$@"; do
-            begin "$next"; front; tell "0 send window toggleFullScreen:"; sleep 5; echo "FULLSCREEN $way open: $(./desk look "$pid")"; picture "full-$way-open"
-            for back in "${backs[@]}"; do
-              for hide in close-key hide-key button others; do
-                front; sleep 1.5; place editor; sleep 1; state; first="$now"; lines="$(($(wc -l <"$output") + 1))"
-                hide_in_some_way "$hide"; sleep 3; state; closed="$now"; where="$(./desk look "$pid")"; [[ "$back $hide" == "dock close-key" ]] && picture "full-$way-closed"
-                come_back_in_some_way "$back"; sleep 3; state; after="$now"; [[ "$after" == "$first" ]] && after="as before"
-                echo "FULLSCREEN $way | $hide | $back | open: $first | closed: $closed, $where | back: $after, $(./desk look "$pid") | $(notes "$lines")"; [[ "$back $hide" == "dock close-key" ]] && picture "full-$way-back"
-              done
-            done
-            front; sleep 1; tell "0 send window toggleFullScreen:"; sleep 5; state; echo "FULLSCREEN $way left full screen: $now, $(./desk look "$pid")"
-            # Leaves full screen while it is closed, if it can be closed at all then.
-            finish
+            normal; echo "MOVING $way at the end: $now"; finish
           done
           exit 0
           END_OF_FILE
@@ -581,5 +490,5 @@ jobs:
           for file in *.tgz; do tar -xzf "$file"; done; rm -rf apps/now; for app in apps/*/Prompter.app; do codesign --force --sign - "$app"; done; ls apps
           # WebKit draws in a process of its own if the Mac has four cores or more. GitHub's Apple silicon has three.
           [[ "$(uname -m)" == arm64 ]] && export DRAWING=separate
-          bash small.sh fix kept; bash full.sh kept fix; STAGE=no bash stage.sh fix; exit 0
+          bash moving.sh kept fix; exit 0
 
