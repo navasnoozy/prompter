@@ -479,7 +479,7 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
   back work as always, and AppKit has restored the normal frame itself. For ⌘H, macOS has a rule: in TextEdit and
   Safari, the command is off in full screen. It was on in Prompter only because Tauri's menu library tells
   AppKit not to check [37]. A window cannot be hidden in full screen or on its way there, where decision 17 has
-  to leave it alone. A window that macOS has lost can be. In 86 starts with this change, macOS lost the window 4
+  to leave it alone. A window that macOS has lost can be. In 257 starts with this change, macOS lost the window 4
   times, and it came back each time.
 - **Alternatives.** Hiding the app as soon as the window begins to leave: macOS 26 can lose the window then. A
   fixed delay: the way into full screen or back took about 0.7 seconds in most tries and 2.2 in one, so any
@@ -496,8 +496,12 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
   that had it, but a rich editor may have forgotten where its text cursor was. While the window is on its way
   into full screen or back, for less than a second, AppKit still allows ⌘H. The window and the keyboard came
   back in 96 tries at such moments on each of the two versions of macOS. If macOS loses the window and nobody
-  closes it, for example after a click on the green button, Prompter does not notice. On GitHub's Intel Macs
-  with macOS 26, the way into full screen often does not end, so nothing of this was tried there.
+  closes it, for example after a click on the green button, Prompter does not notice. If Prompter puts a lost
+  window back, the transparent window with which AppKit covers the screen during the animation comes back too.
+  In a trial with a similar window, it was behind Prompter's, and clicks reached Prompter. This
+  was not tried with AppKit's own. Nobody has looked at what can be seen beside the window on a larger screen.
+  On GitHub's Intel Macs with macOS 26, the way into full screen often does not end, so nothing of this was
+  tried there.
 - **Migration.** None.
 
 ### Considered and left alone

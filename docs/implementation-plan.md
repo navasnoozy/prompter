@@ -658,7 +658,7 @@ lets a page open windows only after a click, and quits properly. The rest needs 
 
 - **Panes:** drag an edge of the window, maximise it, move it to another display. Close it with the red
   button and come back with ⌘Tab, also in full screen. Is the text cursor in ChatGPT's text box still where it
-  was?
+  was? Is anything left on the desktop beside the window?
 - **Desktops:** close the window, go to another desktop and open it again. It should appear there. On GitHub's
   Intel Mac with macOS 26, macOS went back to the first desktop instead, also without decision 17.
 - **Processor time:** click into ChatGPT's text box, then close or minimise the window, and look at Prompter
