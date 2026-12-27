@@ -4,13 +4,20 @@
 //! through. As seen on macOS 15 and 26, a request that comes on the way is
 //! ignored if the window is going in. If it is coming out, the window goes back
 //! in.
+//!
+//! During the animation, a window of AppKit's own covers the screen. As seen on
+//! macOS 26, it can still be there when AppKit says that it is through. If the
+//! app is hidden then, AppKit goes on taking the covered window for a visible
+//! one, and does not put it back on the screen when it shows the app again.
 
-use std::{ptr::NonNull, rc::Rc};
+use std::{cell::Cell, ptr::NonNull, rc::Rc};
 
 use block2::RcBlock;
+use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSResponder, NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
-    NSWindowStyleMask,
+    NSResponder, NSWindow, NSWindowDidChangeOcclusionStateNotification,
+    NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
+    NSWindowOcclusionState, NSWindowStyleMask, NSWindowWillExitFullScreenNotification,
 };
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSOperationQueue};
 use tauri::{Runtime, Window};
@@ -32,55 +39,115 @@ pub(crate) fn leave_full_screen<R: Runtime>(window: &Window<R>) -> Result<(), St
     Ok(())
 }
 
-/// Calls `settled` on the main thread each time the window has arrived in full
-/// screen or is back from it.
-pub(crate) fn when_full_screen_settles<R: Runtime>(
+/// A step of the window on its way into full screen or back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FullScreenStep {
+    /// The window begins to leave full screen.
+    Leaving,
+    /// The window has arrived in full screen or is back from it, and can be seen.
+    Settled,
+}
+
+/// Calls `step` on the main thread each time the window takes one.
+pub(crate) fn follow_full_screen<R: Runtime>(
     window: &Window<R>,
-    settled: impl Fn() + 'static,
+    step: impl Fn(FullScreenStep) + 'static,
 ) -> Result<(), String> {
-    let window = native_window(window)?;
-    let observed = window.clone();
-    let settled = Rc::new(settled);
-    let follow = RcBlock::new(move |_: NonNull<NSNotification>| {
-        let keyboard = window.firstResponder();
-        let window = window.clone();
-        let settled = Rc::clone(&settled);
-        // tao hears of it in the same way and has to be through first. Until
-        // then, `is_fullscreen` can still be true. And after full screen, tao
-        // gives the keyboard to the view behind the pages, where typing does
-        // nothing.
-        let next = RcBlock::new(move || {
-            let behind_the_pages = window.contentView();
-            if window.firstResponder().as_deref()
-                == behind_the_pages
-                    .as_deref()
-                    .map(AsRef::<NSResponder>::as_ref)
-            {
-                window.makeFirstResponder(keyboard.as_deref());
-            }
-            settled();
-        });
-        // SAFETY: The main queue runs the block on the main thread, where it was
-        // made, so nothing it holds ever leaves that thread.
-        unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&next) };
+    let journey = Rc::new(Journey {
+        window: native_window(window)?,
+        ending: Cell::new(false),
+        step,
     });
+    let leaving = {
+        let journey = Rc::clone(&journey);
+        RcBlock::new(move |_: NonNull<NSNotification>| journey.leave())
+    };
+    let through = {
+        let journey = Rc::clone(&journey);
+        RcBlock::new(move |_: NonNull<NSNotification>| Journey::end(&journey))
+    };
+    let seen_or_covered = {
+        let journey = Rc::clone(&journey);
+        RcBlock::new(move |_: NonNull<NSNotification>| journey.settle_if_seen())
+    };
 
     let center = NSNotificationCenter::defaultCenter();
-    // SAFETY: Both names are constants of AppKit, which posts them on the main
-    // thread. Without a queue the block runs right there, so nothing it holds
-    // ever leaves the main thread. The center keeps it as long as the app runs.
+    // SAFETY: The names are constants of AppKit, which posts them on the main
+    // thread. Without a queue the blocks run right there, so nothing they hold
+    // ever leaves the main thread. The center keeps them as long as the app runs.
     unsafe {
-        for name in [
-            NSWindowDidEnterFullScreenNotification,
-            NSWindowDidExitFullScreenNotification,
+        for (name, follow) in [
+            (NSWindowWillExitFullScreenNotification, &leaving),
+            (NSWindowDidEnterFullScreenNotification, &through),
+            (NSWindowDidExitFullScreenNotification, &through),
+            (
+                NSWindowDidChangeOcclusionStateNotification,
+                &seen_or_covered,
+            ),
         ] {
             center.addObserverForName_object_queue_usingBlock(
                 Some(name),
-                Some(&observed),
+                Some(&journey.window),
                 None,
-                &follow,
+                follow,
             );
         }
     }
     Ok(())
+}
+
+/// The window on its way into full screen or back.
+struct Journey<F> {
+    window: Retained<NSWindow>,
+    /// AppKit is through, but the window may still be covered.
+    ending: Cell<bool>,
+    step: F,
+}
+
+impl<F: Fn(FullScreenStep) + 'static> Journey<F> {
+    /// The window turns back, even if nobody has seen it in full screen yet.
+    fn leave(&self) {
+        self.ending.set(false);
+        (self.step)(FullScreenStep::Leaving);
+    }
+
+    /// AppKit says that it is through.
+    fn end(journey: &Rc<Self>) {
+        let keyboard = journey.window.firstResponder();
+        let journey = Rc::clone(journey);
+        // tao hears of it in the same way and has to be through first. Until
+        // then, `is_fullscreen` can still be true.
+        let next = RcBlock::new(move || {
+            journey.give_the_keyboard_back(keyboard.as_deref());
+            journey.ending.set(true);
+            journey.settle_if_seen();
+        });
+        // SAFETY: The main queue runs the block on the main thread, where it was
+        // made, so nothing it holds ever leaves that thread.
+        unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&next) };
+    }
+
+    /// After full screen, tao gives the keyboard to the view behind the pages,
+    /// where typing does nothing.
+    fn give_the_keyboard_back(&self, keyboard: Option<&NSResponder>) {
+        let behind_the_pages = self.window.contentView();
+        if self.window.firstResponder().as_deref()
+            == behind_the_pages
+                .as_deref()
+                .map(AsRef::<NSResponder>::as_ref)
+        {
+            self.window.makeFirstResponder(keyboard);
+        }
+    }
+
+    /// `isVisible` would not do, because it is also true for a covered window.
+    fn settle_if_seen(&self) {
+        let seen = self
+            .window
+            .occlusionState()
+            .contains(NSWindowOcclusionState::Visible);
+        if seen && self.ending.take() {
+            (self.step)(FullScreenStep::Settled);
+        }
+    }
 }

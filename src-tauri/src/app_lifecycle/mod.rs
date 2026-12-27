@@ -5,7 +5,7 @@ mod tray;
 mod window_geometry;
 
 pub(crate) use appearance::apply_chosen as apply_chosen_appearance;
-pub(crate) use closing::PendingClose;
+pub(crate) use closing::Closing;
 pub(crate) use quit::install_quit_guard;
 pub(crate) use tray::{install_tray, set_tray_shortcut_text};
 pub(crate) use window_geometry::persist as persist_window_geometry;
@@ -233,7 +233,7 @@ fn configure_main_window<R: Runtime>(app: &AppHandle<R>) {
         .and_then(|window| {
             platform::configure_main_window_active_space(&window)?;
             platform::rest_while_hidden(&window)?;
-            closing::wait_for_full_screen(&window)?;
+            closing::follow_full_screen(&window)?;
             platform::let_appkit_check_the_app_menu()
         });
 

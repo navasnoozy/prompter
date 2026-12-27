@@ -21,7 +21,7 @@ mod main_window;
 
 /// What `closing` takes from the rest of Prompter.
 mod platform {
-    pub(crate) use crate::full_screen::{leave_full_screen, when_full_screen_settles};
+    pub(crate) use crate::full_screen::{follow_full_screen, leave_full_screen, FullScreenStep};
 }
 
 /// Stands in for the settings, where Prompter saves the frame at this moment.
@@ -126,7 +126,7 @@ fn main() -> Outcome<()> {
     let (sender, outcome) = mpsc::channel();
     tauri::Builder::default()
         .manage(Events::default())
-        .manage(closing::PendingClose::default())
+        .manage(closing::Closing::default())
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
@@ -145,7 +145,7 @@ fn main() -> Outcome<()> {
             )?;
             follow_the_user(&window)?;
             hidden_app::rest_while_hidden(&window)?;
-            closing::wait_for_full_screen(&window)?;
+            closing::follow_full_screen(&window)?;
             app_menu::let_appkit_check_the_app_menu()?;
             note_events(app.handle());
 

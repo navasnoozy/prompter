@@ -4,7 +4,7 @@
 //! this one on the screen and only gives the keyboard to that app. If the app is
 //! hidden while the window is on its way out, macOS 26 can lose the window. So a
 //! window that is closed in full screen leaves it first, and the app is hidden
-//! when macOS says that the window is back.
+//! when the window is back and can be seen.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -12,22 +12,28 @@ use log::{info, warn};
 use tauri::{AppHandle, Manager, Runtime, Window};
 
 use super::window_geometry;
-use crate::platform;
+use crate::platform::{self, FullScreenStep};
 
-/// Whether the window was closed in full screen and still has to come out of it.
+/// What a close in full screen has to wait for.
 #[derive(Debug, Default)]
-pub(crate) struct PendingClose(AtomicBool);
+pub(crate) struct Closing {
+    /// The window was closed in full screen and still has to come out of it.
+    pending: AtomicBool,
+    /// The window is on its way out. Tauri takes it for a normal one a moment
+    /// before it can be seen again, which is too soon to hide the app.
+    leaving: AtomicBool,
+}
 
 /// Finishes a close that has to wait for the window to come out of full screen.
-pub(crate) fn wait_for_full_screen<R: Runtime>(window: &Window<R>) -> Result<(), String> {
-    let closed = window.clone();
-    platform::when_full_screen_settles(window, move || {
-        if closed
-            .state::<PendingClose>()
-            .0
-            .swap(false, Ordering::AcqRel)
-        {
-            close(&closed);
+pub(crate) fn follow_full_screen<R: Runtime>(window: &Window<R>) -> Result<(), String> {
+    let followed = window.clone();
+    platform::follow_full_screen(window, move |step| {
+        let closing = followed.state::<Closing>();
+        closing
+            .leaving
+            .store(step == FullScreenStep::Leaving, Ordering::Release);
+        if step == FullScreenStep::Settled && closing.pending.swap(false, Ordering::AcqRel) {
+            close(&followed);
         }
     })
 }
@@ -36,10 +42,10 @@ pub(crate) fn wait_for_full_screen<R: Runtime>(window: &Window<R>) -> Result<(),
 /// main thread, and can be called again at any time.
 pub(crate) fn close<R: Runtime>(window: &Window<R>) {
     let app = window.app_handle();
-    let in_full_screen = window.is_fullscreen().unwrap_or(false);
-    app.state::<PendingClose>()
-        .0
-        .store(in_full_screen, Ordering::Release);
+    let closing = app.state::<Closing>();
+    let in_full_screen =
+        closing.leaving.load(Ordering::Acquire) || window.is_fullscreen().unwrap_or(false);
+    closing.pending.store(in_full_screen, Ordering::Release);
 
     if in_full_screen {
         match platform::leave_full_screen(window) {
@@ -74,7 +80,7 @@ pub(crate) fn close<R: Runtime>(window: &Window<R>) {
 
 /// Lets the window stay, because the user wants it back before it has gone.
 pub(crate) fn cancel<R: Runtime>(app: &AppHandle<R>) {
-    app.state::<PendingClose>()
-        .0
+    app.state::<Closing>()
+        .pending
         .store(false, Ordering::Release);
 }
