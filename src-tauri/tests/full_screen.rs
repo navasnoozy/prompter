@@ -47,9 +47,10 @@ use std::{
 use block2::RcBlock;
 use objc2::{sel, MainThreadMarker};
 use objc2_app_kit::{
-    NSApplication, NSApplicationDidHideNotification, NSApplicationDidUnhideNotification, NSWindow,
-    NSWindowCollectionBehavior, NSWindowDidEnterFullScreenNotification,
-    NSWindowDidExitFullScreenNotification, NSWindowWillEnterFullScreenNotification,
+    NSApplication, NSApplicationDidHideNotification, NSApplicationDidUnhideNotification,
+    NSApplicationWillHideNotification, NSWindow, NSWindowCollectionBehavior,
+    NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
+    NSWindowOcclusionState, NSWindowWillEnterFullScreenNotification,
     NSWindowWillExitFullScreenNotification,
 };
 use objc2_foundation::{NSNotification, NSNotificationCenter};
@@ -86,6 +87,7 @@ const GOING_IN: &str = "going into full screen";
 const ARRIVED: &str = "in full screen";
 const COMING_OUT: &str = "coming out of full screen";
 const BACK: &str = "back from full screen";
+const TOO_SOON: &str = "about to be hidden while the window cannot be seen";
 const HIDDEN: &str = "hidden";
 const SHOWN: &str = "shown";
 
@@ -148,6 +150,7 @@ fn main() -> Outcome<()> {
             closing::follow_full_screen(&window)?;
             app_menu::let_appkit_check_the_app_menu()?;
             note_events(app.handle());
+            note_a_hide_too_soon(app.handle(), &window)?;
 
             let app = app.handle().clone();
             thread::spawn(move || {
@@ -367,4 +370,29 @@ fn note_events(app: &AppHandle) {
             );
         }
     }
+}
+
+/// AppKit covers the window during its animation, and a moment longer. macOS 26
+/// can lose the window if the application is hidden then. That is rare, so this
+/// looks for the cause and does not wait for the loss.
+fn note_a_hide_too_soon(app: &AppHandle, window: &Window) -> Result<(), String> {
+    let window = main_window::native_window(window)?;
+    let app = app.clone();
+    let look = RcBlock::new(move |_: NonNull<NSNotification>| {
+        let state = window.occlusionState();
+        if !state.contains(NSWindowOcclusionState::Visible) {
+            app.state::<Events>().add(TOO_SOON);
+        }
+    });
+    // SAFETY: This is a constant of AppKit, which posts it on the main thread.
+    // Without a queue the block runs right there, so the window never leaves it.
+    unsafe {
+        NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+            Some(NSApplicationWillHideNotification),
+            None,
+            None,
+            &look,
+        );
+    }
+    Ok(())
 }

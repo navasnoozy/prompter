@@ -19,7 +19,9 @@ use objc2_app_kit::{
     NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
     NSWindowOcclusionState, NSWindowStyleMask, NSWindowWillExitFullScreenNotification,
 };
-use objc2_foundation::{NSNotification, NSNotificationCenter, NSOperationQueue};
+use objc2_foundation::{
+    NSNotification, NSNotificationCenter, NSNotificationName, NSOperationQueue,
+};
 use tauri::{Runtime, Window};
 
 use super::main_window::native_window;
@@ -44,7 +46,7 @@ pub(crate) fn leave_full_screen<R: Runtime>(window: &Window<R>) -> Result<(), St
 pub(crate) enum FullScreenStep {
     /// The window begins to leave full screen.
     Leaving,
-    /// The window has arrived in full screen or is back from it, and can be seen.
+    /// The window has arrived in full screen, or is back from it and can be seen.
     Settled,
 }
 
@@ -55,76 +57,85 @@ pub(crate) fn follow_full_screen<R: Runtime>(
 ) -> Result<(), String> {
     let journey = Rc::new(Journey {
         window: native_window(window)?,
-        ending: Cell::new(false),
+        covered: Cell::new(false),
         step,
     });
-    let leaving = {
-        let journey = Rc::clone(&journey);
-        RcBlock::new(move |_: NonNull<NSNotification>| journey.leave())
-    };
-    let through = {
-        let journey = Rc::clone(&journey);
-        RcBlock::new(move |_: NonNull<NSNotification>| Journey::end(&journey))
-    };
-    let seen_or_covered = {
-        let journey = Rc::clone(&journey);
-        RcBlock::new(move |_: NonNull<NSNotification>| journey.settle_if_seen())
-    };
-
     let center = NSNotificationCenter::defaultCenter();
-    // SAFETY: The names are constants of AppKit, which posts them on the main
-    // thread. Without a queue the blocks run right there, so nothing they hold
-    // ever leaves the main thread. The center keeps them as long as the app runs.
-    unsafe {
-        for (name, follow) in [
-            (NSWindowWillExitFullScreenNotification, &leaving),
-            (NSWindowDidEnterFullScreenNotification, &through),
-            (NSWindowDidExitFullScreenNotification, &through),
-            (
-                NSWindowDidChangeOcclusionStateNotification,
-                &seen_or_covered,
-            ),
-        ] {
+    let follow = |name: &NSNotificationName, react: fn(&Rc<Journey<_>>)| {
+        let traveller = Rc::clone(&journey);
+        let block = RcBlock::new(move |_: NonNull<NSNotification>| react(&traveller));
+        // SAFETY: AppKit posts these on the main thread. Without a queue the block
+        // runs right there, so nothing it holds ever leaves the main thread. The
+        // center keeps it as long as the app runs.
+        unsafe {
             center.addObserverForName_object_queue_usingBlock(
                 Some(name),
                 Some(&journey.window),
                 None,
-                follow,
+                &block,
             );
         }
+    };
+    // SAFETY: These are constants of AppKit.
+    unsafe {
+        follow(NSWindowDidEnterFullScreenNotification, Journey::arrive);
+        follow(NSWindowWillExitFullScreenNotification, Journey::leave);
+        follow(NSWindowDidExitFullScreenNotification, Journey::come_back);
+        follow(NSWindowDidChangeOcclusionStateNotification, Journey::look);
     }
     Ok(())
 }
 
-/// The window on its way into full screen or back.
+/// The window on its way into full screen and back.
 struct Journey<F> {
     window: Retained<NSWindow>,
-    /// AppKit is through, but the window may still be covered.
-    ending: Cell<bool>,
+    /// The window is back, but AppKit's own can still cover it.
+    covered: Cell<bool>,
     step: F,
 }
 
 impl<F: Fn(FullScreenStep) + 'static> Journey<F> {
-    /// The window turns back, even if nobody has seen it in full screen yet.
-    fn leave(&self) {
-        self.ending.set(false);
-        (self.step)(FullScreenStep::Leaving);
+    fn arrive(journey: &Rc<Self>) {
+        journey.next(|journey| (journey.step)(FullScreenStep::Settled));
     }
 
-    /// AppKit says that it is through.
-    fn end(journey: &Rc<Self>) {
+    fn leave(journey: &Rc<Self>) {
+        (journey.step)(FullScreenStep::Leaving);
+    }
+
+    fn come_back(journey: &Rc<Self>) {
         let keyboard = journey.window.firstResponder();
-        let journey = Rc::clone(journey);
-        // tao hears of it in the same way and has to be through first. Until
-        // then, `is_fullscreen` can still be true.
-        let next = RcBlock::new(move || {
+        journey.next(move |journey| {
             journey.give_the_keyboard_back(keyboard.as_deref());
-            journey.ending.set(true);
+            journey.covered.set(true);
             journey.settle_if_seen();
         });
+    }
+
+    fn look(journey: &Rc<Self>) {
+        journey.next(Self::settle_if_seen);
+    }
+
+    /// Leaves AppKit alone until it is through with what it has just announced.
+    /// tao, which hears of it in the same way, is through by then as well. Until
+    /// then, `is_fullscreen` can still be true.
+    fn next(self: &Rc<Self>, act: impl Fn(&Self) + 'static) {
+        let journey = Rc::clone(self);
+        let block = RcBlock::new(move || act(&journey));
         // SAFETY: The main queue runs the block on the main thread, where it was
         // made, so nothing it holds ever leaves that thread.
-        unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&next) };
+        unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&block) };
+    }
+
+    /// `isVisible` would not do, because it is also true for a covered window.
+    fn settle_if_seen(&self) {
+        let seen = self
+            .window
+            .occlusionState()
+            .contains(NSWindowOcclusionState::Visible);
+        if seen && self.covered.take() {
+            (self.step)(FullScreenStep::Settled);
+        }
     }
 
     /// After full screen, tao gives the keyboard to the view behind the pages,
@@ -137,17 +148,6 @@ impl<F: Fn(FullScreenStep) + 'static> Journey<F> {
                 .map(AsRef::<NSResponder>::as_ref)
         {
             self.window.makeFirstResponder(keyboard);
-        }
-    }
-
-    /// `isVisible` would not do, because it is also true for a covered window.
-    fn settle_if_seen(&self) {
-        let seen = self
-            .window
-            .occlusionState()
-            .contains(NSWindowOcclusionState::Visible);
-        if seen && self.ending.take() {
-            (self.step)(FullScreenStep::Settled);
         }
     }
 }
