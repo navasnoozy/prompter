@@ -398,6 +398,8 @@ jobs:
           bash real.sh all
       - name: Close and come back with a slow page
         if: matrix.mac.how != 'app'
+        env:
+          HOW: ${{ matrix.mac.how }}
         run: |
           cat >fix.patch <<'END_OF_FILE'
           diff --git a/src-tauri/src/platform/full_screen.rs b/src-tauri/src/platform/full_screen.rs
@@ -559,7 +561,7 @@ jobs:
           +    }
           +}
           END_OF_FILE
-          [[ '${{ matrix.mac.how }}' == old ]] || git apply fix.patch
+          [[ $HOW == old ]] || git apply fix.patch
           cat >src-tauri/tests/full_screen.rs <<'END_OF_FILE'
           #![allow(dead_code, unused_imports, clippy::all)]
           //! Closes a real window in full screen.
