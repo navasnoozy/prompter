@@ -333,11 +333,18 @@ fn wait_until(what: &str, mut reached: impl FnMut() -> Outcome<bool>) -> Outcome
     Err(format!("this never came: {what}").into())
 }
 
+/// Waits until the order is carried out, as macOS does with one key after the
+/// other. tao does nothing else while orders are waiting, so if they came faster
+/// than they are carried out, macOS could never hide the application.
 fn send(window: &Window, order: impl FnOnce(&NSWindow) + Send + 'static) -> Outcome<()> {
+    let (sender, done) = mpsc::channel();
     let addressed = window.clone();
     window.run_on_main_thread(move || {
         order(&main_window::native_window(&addressed).expect("the window is open"));
+        let _ = sender.send(());
     })?;
+    done.recv_timeout(TIME_LIMIT)
+        .map_err(|_| "the main thread has not carried out an order")?;
     Ok(())
 }
 
