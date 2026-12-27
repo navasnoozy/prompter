@@ -17,11 +17,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-15-intel, n: 1 }
-          - { os: macos-15-intel, n: 2 }
-          - { os: macos-15-intel, n: 3 }
-          - { os: macos-latest, n: 4 }
-          - { os: macos-latest, n: 5 }
+          - { os: macos-15-intel, stop: 1, n: 1 }
+          - { os: macos-15-intel, stop: 1, n: 2 }
+          - { os: macos-15-intel, stop: 0, n: 3 }
+          - { os: macos-15-intel, stop: 0, n: 4 }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -36,9 +35,18 @@ jobs:
         run: |
           cat >who.patch <<'END_OF_FILE'
           diff --git a/src-tauri/tests/full_screen.rs b/src-tauri/tests/full_screen.rs
-          index 5f1aa07..8d3f9ad 100644
+          index 5f1aa07..1b3a31d 100644
           --- a/src-tauri/tests/full_screen.rs
           +++ b/src-tauri/tests/full_screen.rs
+          @@ -94,7 +94,7 @@ const SHOWN: &str = "shown";
+           const TIME_LIMIT: Duration = Duration::from_secs(60);
+           const POLL_INTERVAL: Duration = Duration::from_millis(50);
+           /// Longer than any animation, so that whatever still follows is noticed.
+          -const SETTLE_TIME: Duration = Duration::from_secs(1);
+          +const SETTLE_TIME: Duration = Duration::from_millis(400);
+           
+           /// What has happened to the window since the last look, in this order.
+           #[derive(Default)]
           @@ -102,7 +102,9 @@ struct Events(Mutex<Vec<String>>);
            
            impl Events {
@@ -89,6 +97,15 @@ jobs:
                    send(window, |window| window.toggleFullScreen(None))?;
                    wait_for(app, ARRIVED)?;
                    expect(app, &[GOING_IN, ARRIVED])?;
+          @@ -325,7 +333,7 @@ fn ask(page: &Webview, question: &str) -> tauri::Result<String> {
+               page.eval_with_callback(question, move |state| {
+                   let _ = sender.send(state);
+               })?;
+          -    Ok(answer.recv_timeout(SETTLE_TIME).unwrap_or_default())
+          +    Ok(answer.recv_timeout(Duration::from_secs(1)).unwrap_or_default())
+           }
+           
+           fn wait_until(what: &str, mut reached: impl FnMut() -> Outcome<bool>) -> Outcome<()> {
           @@ -398,3 +406,158 @@ fn note_events(app: &AppHandle) {
                    }
                }
@@ -251,30 +268,30 @@ jobs:
           END_OF_FILE
           cat >who.sh <<'END_OF_FILE'
           #!/usr/bin/env bash
-          # Finds out which view changes while AppKit goes through it, and in which cases.
+          # Finds out which view changes while AppKit goes through it. $1 seconds; $2 = 1 also stops the helpers of macOS.
           sw_vers -productVersion; end=$((SECONDS + $1))
+          for _ in 1 2 3 4 5; do rustc --version && break; sleep 20; done
           cargo test --locked --manifest-path src-tauri/Cargo.toml --test full_screen --no-run 2>&1 | tee build.log | grep -E "^error"
-          program="$PWD/$(sed -nE "s/.*Executable tests\/full_screen.*\((.*)\).*/\1/p" build.log)"; [[ -x $program ]] || program="$PWD/src-tauri/${program#"$PWD"/}"; [[ -x $program ]] || { cat build.log; exit 1; }
-          echo "SELF CHECK"; THROW=1 MODE=quick ROUNDS=2 "$program" 2>&1 | cut -c1-260 | head -230; echo "SELF CHECK END"
-          told=0
-          : >sums
+          program="$PWD/$(sed -nE "s/.*Executable tests\/full_screen.*\((.*)\).*/\1/p" build.log)"; [[ -f $program ]] || program="$PWD/src-tauri/${program#"$PWD"/}"; [[ -f $program ]] || { cat build.log; exit 1; }
+          run=0 told=0; : >sums
           while ((SECONDS < end)); do
-            for kind in quick full plain; do
-              if [[ $kind == full ]]; then rounds=15; else rounds=80; fi
-              MODE=$kind ROUNDS=$rounds "$program" >out.log 2>&1 & pid=$!; limit=$((SECONDS + 420))
-              while kill -0 "$pid" 2>/dev/null && ((SECONDS < limit)); do sleep 0.5; done
-              kill -9 "$pid" 2>/dev/null && echo "  killed"; wait "$pid" 2>/dev/null; status=$?
-              n="$(grep -cE '^LOG [0-9]+ hidden' out.log)"; echo "$kind hides $n" >>sums
-              echo "RUN $kind $status, $n times hidden, $(grep -E '^Error' out.log | cut -c1-300)"
-              ((status == 0)) && continue
-              if ((status < 128)); then echo "$kind others 1" >>sums; continue; fi
-              echo "$kind crashes 1" >>sums; told=$((told + 1))
-              grep -E '^LOG' out.log | tail -8
-              if ((told < 4)); then sed -n '/^THROWN.*mutated/,/^THROWN end/p' out.log | cut -c1-260; else grep -E "^THROWN|THIS ONE|^WHO" out.log | cut -c1-260; fi
-            done
+            run=$((run + 1)); rounds=40
+            if (($2 == 1)); then rounds=15; killall Dock; sudo killall AppleSpell NSSpellServer cfprefsd TextInputMenuAgent 2>/dev/null; sudo purge; sleep 4; fi
+            MODE=full ROUNDS=$rounds "$program" >out.log 2>&1 & pid=$!; limit=$((SECONDS + 420))
+            while kill -0 "$pid" 2>/dev/null && ((SECONDS < limit)); do sleep 0.5; done
+            if kill -0 "$pid" 2>/dev/null; then echo "  hangs"; sudo sample "$pid" 2 -file s.txt >/dev/null 2>&1; sed -n '/^Call graph/,/^Total number/p' s.txt | cut -c1-200 | head -90; kill -9 "$pid"; fi
+            wait "$pid" 2>/dev/null; status=$?
+            n="$(grep -cE '^LOG [0-9]+ hidden' out.log)"; echo "hides $n" >>sums
+            echo "RUN $status, $n times hidden, $(grep -E '^Error' out.log | cut -c1-300)"
+            ((status == 0)) && continue
+            if ((status < 128)); then echo "others 1" >>sums; continue; fi
+            grep -E '^LOG' out.log | tail -8
+            if ! grep -q "^THROWN.*mutated" out.log; then echo "crashes-otherwise 1" >>sums; grep -A25 "^THROWN" out.log | cut -c1-200 | tail -26; continue; fi
+            echo "crashes 1" >>sums; told=$((told + 1))
+            if ((told < 5)); then sed -n '/^THROWN.*mutated/,/^THROWN end/p' out.log | cut -c1-260; else grep -E "^THROWN|THIS ONE|^WHO" out.log | cut -c1-260; fi
           done
-          echo "TOTAL on $(sw_vers -productVersion)"; awk '{n[$1" "$2]+=$3} END{for (k in n) print "TOTAL", k, n[k]}' sums | sort
+          echo "TOTAL on $(sw_vers -productVersion), stops the helpers: $2"; awk '{n[$1]+=$2} END{for (k in n) print "TOTAL", k, n[k]}' sums | sort
           exit 0
           END_OF_FILE
           git apply who.patch
-          bash who.sh 3300
+          bash who.sh 3400 ${{ matrix.stop }}
