@@ -10,7 +10,7 @@ on:
     paths: [.github/workflows/trial.yml]
 
 jobs:
-  hang:
+  pace:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
     strategy:
@@ -19,9 +19,7 @@ jobs:
         include:
           - { os: macos-latest, n: 1 }
           - { os: macos-latest, n: 2 }
-          - { os: macos-latest, n: 3 }
-          - { os: macos-15-intel, n: 4 }
-          - { os: macos-15-intel, n: 5 }
+          - { os: macos-15-intel, n: 3 }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -32,121 +30,215 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
-      - name: Hide the app after full screen, again and again
+      - name: Send orders one by one, and all at once
         run: |
-          cat >hang2.patch <<'END_OF_FILE'
-          diff --git a/src-tauri/src/app_lifecycle/closing.rs b/src-tauri/src/app_lifecycle/closing.rs
-          index d026959..069229d 100644
-          --- a/src-tauri/src/app_lifecycle/closing.rs
-          +++ b/src-tauri/src/app_lifecycle/closing.rs
-          @@ -58,7 +58,10 @@ pub(crate) fn close<R: Runtime>(window: &Window<R>) {
-               // Recorded before the app hides, so a hide that fails cannot also cost the
-               // user the frame they left the window at.
-               window_geometry::persist(app);
-          -    match app.hide() {
-          +    eprintln!("LOG {} calls hide", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 10_000_000);
-          +    let hiding = app.hide();
-          +    eprintln!("LOG {} hide returned", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 10_000_000);
-          +    match hiding {
-                   // `scripts/measure-app.sh` waits for this event.
-                   Ok(()) => info!(
-                       target: "prompter::lifecycle",
-          diff --git a/src-tauri/src/platform/hidden_app.rs b/src-tauri/src/platform/hidden_app.rs
-          index c0e33b7..f0e6886 100644
-          --- a/src-tauri/src/platform/hidden_app.rs
-          +++ b/src-tauri/src/platform/hidden_app.rs
-          @@ -44,7 +44,9 @@ pub(crate) fn rest_while_hidden<R: Runtime>(window: &Window<R>) -> Result<(), St
-                       // takes it for visible, and nobody else puts it back.
-                       let hidden_by_macos = window.canHide() && !window.isMiniaturized();
-                       if hidden_by_macos && app.keyWindow().as_ref() == Some(&window) {
-          +                eprintln!("LOG {} orders out", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 10_000_000);
-                           window.orderOut(None);
-          +                eprintln!("LOG {} ordered out", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 10_000_000);
-                           taken.set(true);
-                       }
-                   } else if taken.take() {
+          cat >both.patch <<'END_OF_FILE'
           diff --git a/src-tauri/tests/full_screen.rs b/src-tauri/tests/full_screen.rs
-          index b0f73e0..4ec2c60 100644
+          index b0f73e0..e8308ac 100644
           --- a/src-tauri/tests/full_screen.rs
           +++ b/src-tauri/tests/full_screen.rs
-          @@ -47,7 +47,7 @@ use std::{
-           use block2::RcBlock;
-           use objc2::{sel, MainThreadMarker};
-           use objc2_app_kit::{
-          -    NSApplication, NSApplicationDidHideNotification, NSApplicationDidUnhideNotification, NSWindow,
-          +    NSApplication, NSApplicationWillHideNotification, NSApplicationDidHideNotification, NSApplicationDidUnhideNotification, NSWindow,
-               NSWindowCollectionBehavior, NSWindowDidEnterFullScreenNotification,
-               NSWindowDidExitFullScreenNotification, NSWindowWillEnterFullScreenNotification,
-               NSWindowWillExitFullScreenNotification,
           @@ -101,7 +101,9 @@ struct Events(Mutex<Vec<String>>);
            
            impl Events {
                fn add(&self, event: impl Into<String>) {
           -        self.list().push(event.into());
           +        let event = event.into();
-          +        eprintln!("LOG {} {event}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 10_000_000);
+          +        if !event.starts_with("saved") { eprintln!("LOG {} {event}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 10_000_000); }
           +        self.list().push(event);
                }
            
                fn has(&self, event: &str) -> bool {
-          @@ -113,7 +115,7 @@ impl Events {
-               fn take(&self) -> Vec<String> {
-                   let mut known = HashSet::new();
-                   let mut events = std::mem::take(&mut *self.list());
-          -        events.retain(|event| known.insert(event.clone()));
-          +        events.retain(|event| event != "WILLHIDE" && known.insert(event.clone()));
-                   events
-               }
+          @@ -123,6 +125,7 @@ impl Events {
+           }
            
-          @@ -358,6 +360,7 @@ fn note_events(app: &AppHandle) {
-                       (NSWindowDidEnterFullScreenNotification, ARRIVED),
-                       (NSWindowWillExitFullScreenNotification, COMING_OUT),
-                       (NSWindowDidExitFullScreenNotification, BACK),
-          +            (NSApplicationWillHideNotification, "WILLHIDE"),
-                       (NSApplicationDidHideNotification, HIDDEN),
-                       (NSApplicationDidUnhideNotification, SHOWN),
-                   ] {
+           fn main() -> Outcome<()> {
+          +    count_orders();
+               let (sender, outcome) = mpsc::channel();
+               tauri::Builder::default()
+                   .manage(Events::default())
+          @@ -333,11 +336,23 @@ fn wait_until(what: &str, mut reached: impl FnMut() -> Outcome<bool>) -> Outcome
+               Err(format!("this never came: {what}").into())
+           }
+           
+          +/// Waits until the order is carried out, as macOS does with one key after the
+          +/// other. tao does nothing else while orders are waiting, so if they came faster
+          +/// than they are carried out, macOS could never hide the application.
+           fn send(window: &Window, order: impl FnOnce(&NSWindow) + Send + 'static) -> Outcome<()> {
+          +    let (sender, done) = mpsc::channel();
+               let addressed = window.clone();
+               window.run_on_main_thread(move || {
+          +        let began = Instant::now();
+                   order(&main_window::native_window(&addressed).expect("the window is open"));
+          +        TOOK.fetch_add(began.elapsed().as_micros() as usize, std::sync::atomic::Ordering::SeqCst);
+          +        DONE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+          +        let _ = sender.send(());
+               })?;
+          +    SENT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+          +    if std::env::var_os("FLOOD").is_some() { return Ok(()); }
+          +    done.recv_timeout(TIME_LIMIT)
+          +        .map_err(|_| "the main thread has not carried out an order")?;
+               Ok(())
+           }
+           
+          @@ -374,3 +389,23 @@ fn note_events(app: &AppHandle) {
+                   }
+               }
+           }
+          +
+          +static SENT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+          +static DONE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+          +static TOOK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+          +
+          +fn count_orders() {
+          +    thread::spawn(|| {
+          +        let mut last = (0, 0, 0);
+          +        loop {
+          +            thread::sleep(Duration::from_secs(1));
+          +            let all = std::sync::atomic::Ordering::SeqCst;
+          +            let new = (SENT.load(all), DONE.load(all), TOOK.load(all));
+          +            if new != last {
+          +                let done = new.1 - last.1;
+          +                eprintln!("ORDERS {} sent {} (+{}), done {} (+{done}), waiting {}, each took {} ms", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 10_000_000, new.0, new.0 - last.0, new.1, new.0 - new.1.min(new.0), (new.2 - last.2) / done.max(1) / 1000);
+          +                last = new;
+          +            }
+          +        }
+          +    });
+          +}
           END_OF_FILE
-          git apply hang2.patch
-          cat >hang.sh <<'END_OF_FILE'
+          git apply both.patch
+          cat >pace.sh <<'END_OF_FILE'
           #!/usr/bin/env bash
-          # Runs the full-screen test like CI does, and looks into it when it stands still.
+          # The test as it is to be, and as it was, in turn on the same Mac.
           sw_vers -productVersion; end=$((SECONDS + $1))
           cargo test --locked --manifest-path src-tauri/Cargo.toml --test appearance --test full_screen --no-run 2>&1 | tee build.log | grep -E "^error"
           of() { local p; p="$(sed -nE "s/.*Executable tests\/$1.*\((.*)\).*/\1/p" build.log)"; [[ $p == /* && -x $p ]] || p="$PWD/src-tauri/${p#"$PWD"/}"; [[ -x $p ]] || p="$PWD/${p#"$PWD"/src-tauri/}"; echo "$p"; }
           first="$(of appearance)" program="$(of full_screen)"; [[ -x $first && -x $program ]] || { cat build.log; exit 1; }
-          stack() { sudo sample "$1" 2 -file s.txt >/dev/null 2>&1; echo "SAMPLE of $2"; sudo cat s.txt | sed -n '/Call graph/,/Total number/p' | awk '/Thread_/{n++} n<=1' | cut -c1-260 | head -150; }
-          once() { # name
-            local pid waited=0 status began; began="$(date '+%Y-%m-%d %H:%M:%S')"
-            "$program" >out.log 2>&1 & pid=$!
-            while kill -0 $pid 2>/dev/null; do
-              sleep 1; waited=$((waited + 1))
-              if ((waited == 40 || waited == 60)); then
-                echo "HANG $1 after $waited s"; tail -4 out.log; stack $pid "the test"
-                if ((waited == 40)); then
-                  stack "$(pgrep -x WindowServer)" WindowServer; stack "$(pgrep -x Dock)" Dock
-                  screencapture -x shot.png && sips -Z 640 shot.png --setProperty format jpeg --setProperty formatOptions 50 --out shot.jpg >/dev/null; echo "SHOT hang $(base64 -i shot.jpg | tr -d '\n')"
-                fi
-              fi
-            done
-            wait $pid; status=$?; hides="$(grep -c 'calls hide' out.log)"
-            if ((status == 0)); then echo "STRESS $1: well, $waited s, longest hide $(awk '/calls hide/{a=$2} /hide returned/{if ($2-a>m) m=$2-a} END {print m}' out.log) ms"; return 0; fi
-            bad=$((bad + 1)); echo "STRESS $1: FAILED with $status after $waited s: $(grep -E '^Error' out.log | cut -c1-300)"; grep -E "^LOG|^Error" out.log | uniq -c -f 2 | head -70 | cut -c1-300
-            if ((bad < 3)); then echo "SYSTEM LOG"; sudo log show --start "$began" --style compact --predicate "processID == $pid OR (process IN {\"WindowServer\", \"Dock\", \"loginwindow\", \"launchservicesd\", \"talagentd\"} AND messageType IN {\"error\", \"fault\"})" 2>/dev/null | grep -vE "com.apple.(network|CFNetwork|xpc:connection|runningboard)" | tail -160 | cut -c1-260; fi
-            return 1
+          paced=0 paced_bad=0 flood=0 flood_bad=0 run=0
+          once() { # way, kind
+            local status began=$SECONDS; if [[ $1 == flood ]]; then FLOOD=1 "$program" >out.log 2>&1; else "$program" >out.log 2>&1; fi; status=$?
+            if ((status == 0)); then echo "STRESS $1 $2: well, $((SECONDS - began)) s, most waiting $(sed -nE 's/^ORDERS.*waiting ([0-9]+),.*/\1/p' out.log | sort -n | tail -1)"; return 0; fi
+            echo "STRESS $1 $2: FAILED with $status after $((SECONDS - began)) s: $(grep -E '^Error' out.log | cut -c1-300)"; grep -E "^(LOG|ORDERS|Error)" out.log | tail -110 | awk 'NR<=30 || NR%8==0' | cut -c1-200; return 1
           }
-          bad=0 run=0
-          "$first" >/dev/null 2>&1; once "cold"
-          while ((SECONDS < end && bad < 4)); do
+          "$first" >/dev/null 2>&1; paced=1; once paced cold || paced_bad=1
+          while ((SECONDS < end)); do
             run=$((run + 1)); load=()
             case $((run % 3)) in
               0) kind=warm ;;
               1) kind=busy; for ((n = 0; n < $(sysctl -n hw.ncpu) * 2; n++)); do yes >/dev/null & load+=($!); done ;;
-              2) kind=restarted; killall Dock; sudo killall AppleSpell NSSpellServer cfprefsd TextInputMenuAgent 2>/dev/null; sudo purge; sleep 4 ;;
+              2) kind=restarted; killall Dock; sudo purge; sleep 4 ;;
             esac
-            once "$kind $run"; [[ ${#load[@]} == 0 ]] || { kill "${load[@]}"; wait "${load[@]}" 2>/dev/null; }
+            paced=$((paced + 1)); once paced "$kind $run" || paced_bad=$((paced_bad + 1))
+            if ((flood_bad < 4)); then flood=$((flood + 1)); once flood "$kind $run" || flood_bad=$((flood_bad + 1)); fi
+            [[ ${#load[@]} == 0 ]] || { kill "${load[@]}"; wait "${load[@]}" 2>/dev/null; }
           done
-          echo "STRESS total: failed $bad of $((run + 1)) on $(sw_vers -productVersion)"
+          echo "STRESS total: paced failed $paced_bad of $paced, flood failed $flood_bad of $flood on $(sw_vers -productVersion)"
           exit 0
           END_OF_FILE
-          bash hang.sh 2700
+          bash pace.sh 2400
+
+  hold:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22.23.1
+          cache: npm
+      - run: npm ci
+      - name: Hold the keys down in the packaged app
+        env:
+          APPLE_SIGNING_IDENTITY: "-"
+        run: |
+          cat >hold.m <<'END_OF_FILE'
+          // hold <pid> <ms between repeats> <seconds>: holds ⌘W down, and says when macOS has hidden the app.
+          #import <AppKit/AppKit.h>
+          static void key(CGKeyCode code, bool down, CGEventFlags flags, bool again) {
+            CGEventRef event = CGEventCreateKeyboardEvent(NULL, code, down);
+            CGEventSetFlags(event, flags);
+            if (again) CGEventSetIntegerValueField(event, kCGKeyboardEventAutorepeat, 1);
+            CGEventPost(kCGHIDEventTap, event); CFRelease(event);
+          }
+          int main(int argc, char **argv) { @autoreleasepool {
+            NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:atoi(argv[1])];
+            double every = atof(argv[2]) / 1000, length = atof(argv[3]);
+            NSDate *began = [NSDate date], *next = began; double hidden = -1; int sent = 0; bool released = false;
+            key(55, true, kCGEventFlagMaskCommand, false);
+            while (-began.timeIntervalSinceNow < length + 90) {
+              double now = -began.timeIntervalSinceNow;
+              if (now < length) {
+                if (next.timeIntervalSinceNow <= 0) { key(13, true, kCGEventFlagMaskCommand, sent > 0); sent++; next = [NSDate dateWithTimeIntervalSinceNow:every]; }
+              } else if (!released) { key(13, false, kCGEventFlagMaskCommand, false); key(55, false, 0, false); released = true; }
+              CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, false);
+              if (hidden < 0 && app.isHidden) hidden = -began.timeIntervalSinceNow;
+              if (released && hidden >= 0) break;
+            }
+            printf("%d presses in %.1f s, hidden after %.2f s, hidden at the end: %d\n", sent, length, hidden, app.isHidden);
+            return hidden < 0;
+          } }
+          END_OF_FILE
+          cat >look.m <<'END_OF_FILE'
+          // look <pid>: where the windows of an app are, as the window server knows them.
+          #import <AppKit/AppKit.h>
+          #include <dlfcn.h>
+          static void *find(const char *name) { void *light = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY); return dlsym(light, name); }
+          int main(int argc, const char **argv) {
+            @autoreleasepool {
+              int (*connect)(void) = find("SLSMainConnectionID"); uint64_t (*active)(int) = find("SLSGetActiveSpace");
+              CFArrayRef (*spaces_of)(int, int, CFArrayRef) = find("SLSCopySpacesForWindows"); int c = connect();
+              printf("LOOK desktop %llu", active(c));
+              NSArray *all = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID));
+              for (NSDictionary *w in all) {
+                CGRect r; if ([w[(id)kCGWindowOwnerPID] intValue] != atoi(argv[1])) continue;
+                CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(id)kCGWindowBounds], &r); if (r.size.width < 300 || r.size.height < 200) continue;
+                NSArray *on = CFBridgingRelease(spaces_of(c, 7, (__bridge CFArrayRef) @[ w[(id)kCGWindowNumber] ]));
+                printf(" | %s %s layer %s alpha %s at %.0f,%.0f %.0fx%.0f on [%s]", [[w[(id)kCGWindowNumber] description] UTF8String], [w[(id)kCGWindowIsOnscreen] boolValue] ? "ONSCREEN" : "off", [[w[(id)kCGWindowLayer] description] UTF8String], [[w[(id)kCGWindowAlpha] description] UTF8String], r.origin.x, r.origin.y, r.size.width, r.size.height, [[on componentsJoinedByString:@","] UTF8String]);
+              }
+              printf("\n");
+            }
+            return 0;
+          }
+          END_OF_FILE
+          cat >hold.sh <<'END_OF_FILE'
+          #!/usr/bin/env bash
+          # Holds ⌘W down in the packaged app, like a person who does not let go.
+          clang -fobjc-arc -framework AppKit hold.m -o hold || exit 1
+          clang -fobjc-arc -framework AppKit look.m -o look || exit 1
+          python3 - "$1" <<'PY'
+          import sys
+          s = open('scripts/check-app.sh').read()
+          cut = '\ngo_into_full_screen\npress \'keystroke "h"'
+          assert s.count(cut) == 1
+          s = s[:s.index(cut)] + '''
+          end=$((SECONDS + ''' + sys.argv[1] + ''')) round=0 bad=0
+          while ((SECONDS < end)); do
+            for every in 90 30 15; do for how in window full; do
+              round=$((round + 1))
+              if [[ $how == full ]]; then go_into_full_screen; else wait_until "Prompter is in front" bring_prompter_to_front; sleep 1; fi
+              closes="$(grep -c "action=hide outcome=success" "$output" || true)"
+              result="$("$PWD/hold" "$pid" "$every" 4)" || { bad=$((bad + 1)); result="FAILED $result"; }
+              sleep 2; closes=$(($(grep -c "action=hide outcome=success" "$output" || true) - closes))
+              echo "STRESS $round $how, a key every $every ms: $result, Prompter hid $closes times, saved $(saved_frame)"
+              wait_until "Prompter is in front again" bring_prompter_to_front
+              wait_until "the window is back at $place" window_is_at "$place"
+              wait_until "the page is back in the window" page_fills_its_room
+            done; done
+          done
+          echo "STRESS total: failed $bad of $round on $(sw_vers -productVersion)"
+          exit 0
+          '''
+          open('scripts/real.sh', 'w').write(s)
+          PY
+          bash -n scripts/real.sh || exit 1
+          bash scripts/real.sh src-tauri/target/release/bundle/macos/Prompter.app --hands-on 2>&1 | cut -c1-3000 | tail -400
+          exit 0
+          END_OF_FILE
+          osascript -e 'tell application "System Events" to set autohide of dock preferences to true'
+          npm run tauri build -- --bundles app --config '{"bundle":{"targets":["app"]}}' >build.log 2>&1 || { tail -50 build.log; exit 1; }
+          bash hold.sh 1500
