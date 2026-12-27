@@ -428,13 +428,13 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
   the end of that. *Reproduced:* in all of 48 closings on macOS 15.8 and 26.7, AppKit named the hidden window,
   and in 22 of them the page went on. This was so before. But until decision 16, closing the window hid the
   provider's page too, and took the keyboard from it.
-- **Choice.** Once macOS has hidden the app, Prompter takes the window off the screen. When macOS shows the app
-  again, Prompter puts the window back.
+- **Choice.** Once macOS has hidden the app and its window, Prompter takes the window off the screen itself.
+  When macOS shows the app again, Prompter puts the window back.
 - **Why.** AppKit does not name a window that is off the screen, so WebKit gets the right answer whenever it
   asks. macOS announces both moments, for every way to close and to return. On GitHub's Intel and Apple-silicon
-  Macs, a page of Prompter went on in 123 of 344 closings before and in none of 493 now, and Prompter needs
+  Macs, a page of Prompter went on in 123 of 344 closings before and in none of 612 now, and Prompter needs
   about 0.5 % of one core with its window closed. On Apple silicon, WebKit was told to draw in a process of
-  its own, as for decision 13. In 457 returns with ⌘Tab, the Dock, a second start, a click or a command to
+  its own, as for decision 13. In 576 returns with ⌘Tab, the Dock, a second start, a click or a command to
   the app, the keyboard and the text cursor were where they had been. In the other 36, the trial had not made
   Prompter the active app, and the version before did the same. The window comes back all at once and to its
   place among the others. If it comes later than before, that could not be told from the spread.
@@ -445,13 +445,18 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
 - **Trade-offs.** Other programs do not see the window while the app is hidden, and before they did.
 - **Risks.** The window depends on a message of macOS to come back. It came each time: when a display was
   unplugged meanwhile, on another desktop, with Stage Manager, with an open question, and, tried on macOS 15
-  only, behind an app in full screen and with an open file dialog. A window that is still on its way into the
-  Dock is left to macOS. On GitHub's Intel Macs with macOS 26, minimising often does not end, and AppKit then
-  stands still for six seconds when the window is opened from the Dock. When Prompter took such a window off
-  the screen as well, this happened at every return. A page in it can go on as before, and no test looks at
-  it, because the window reaches the Dock on the Mac that runs the tests. When Prompter itself is in full
-  screen, macOS does not hide it for ⌘W or ⌘H, so this changes nothing there. macOS before 15 was not tried.
-  A test hides a real app, and looks for a key window at the last moment before the app is inactive.
+  only, behind an app in full screen and with an open file dialog. macOS before 15 was not tried. Prompter
+  leaves two kinds of windows to macOS, because taking them did harm in the trials:
+  - *On its way into full screen.* If the app is hidden just then, the window stays on the screen, and macOS
+    makes the app active again. When Prompter took such a window, its page had no keyboard after that. In full
+    screen itself, macOS does not hide the app for ⌘W or ⌘H.
+  - *On its way into the Dock.* On GitHub's Intel Macs with macOS 26, minimising often does not end, and AppKit
+    stands still for six seconds when the window is opened from the Dock then. When Prompter took such a
+    window, this happened at every return. A page in it can go on as before.
+
+  A test hides a real app. It looks for a key window at the last moment before the app is inactive, and
+  whether a window that stays on the screen is left there. No test looks at the way into the Dock, because
+  the window is there too soon on the Mac that runs the tests.
 - **Migration.** None.
 
 ### Considered and left alone

@@ -562,7 +562,7 @@ run the checks before changing anything.
 | 9 | Done | macOS CI passed (141 Rust tests). A real application there passed its appearance on to a visible page and to one that was hidden meanwhile, and on Linux the same test fails without the call. In all 17 states of the interface, the colours of every element were compared with the version before, in light and in dark. Measured against the pixels behind it, no text is below 4.5:1, except in disabled controls and in the ChatGPT and Gemini symbols. |
 | 10 | Done | 292 frontend tests. Eight planted mistakes, such as a forgotten promise, a function that is too new, or a misspelled test option, are each found by the compiler or ESLint, and a correct line as a control is accepted. Built without shortening, the app differs from the one before only in the functions that were changed on purpose. ESLint still judges the 36 trial imports correctly. Limiting the functions showed that the app could never open on macOS 10.15, which led to decision 12. macOS CI passed (141 Rust tests). |
 | 11 | Done | 320 frontend tests. The app takes 7.1 MB instead of 20.5 MB. On GitHub's Apple-silicon Macs, the interface is on the screen 0.3 seconds after its settings instead of 1.2, whichever way WebKit draws. The old and the new schemas agree on 500,000 generated messages. Two changes that showed no gain on a Mac were taken out again: asking for the state of the window before the settings are there, and a sidebar without a layer of its own. macOS CI passed (154 Rust tests), and it now reports the size, the time to start and the memory at every push. On GitHub's Intel Macs, tried once, the app opens ChatGPT on macOS 15 and 26. The Rust tests pass on macOS 26, and Quick Capture works on macOS 15. On 26 it could not be tried, because TextEdit opened no window there. |
-| 12 | In progress | 340 frontend tests. ChatGPT's text box can be used after 2.2 seconds instead of 2.7 on GitHub's Apple-silicon Macs, and after 1.9 instead of 2.1 on its Intel Macs, in 416 pairs of starts. The page opened in all 305 quiet starts. The check on a Mac finds the fault of decision 16, and three planted mistakes that no test notices: a page that does not follow the layout, one that stays over a dialog, and two pages at once. With its window closed, Prompter needs about 0.5 % of one core. Before, it could be 5 % for eight minutes. A new test hides a real app, and finds four planted mistakes. Ideas that showed no gain were taken out again, such as cheaper typing. macOS CI passed (155 Rust tests). |
+| 12 | Done | 340 frontend tests. ChatGPT's text box can be used after 2.2 seconds instead of 2.7 on GitHub's Apple-silicon Macs, and after 1.9 instead of 2.1 on its Intel Macs, in 416 pairs of starts. The page opened in all 305 quiet starts. The check on a Mac finds the fault of decision 16, and three planted mistakes that no test notices: a page that does not follow the layout, one that stays over a dialog, and two pages at once. With its window closed, Prompter needs about 0.5 % of one core. Before, it could be 5 % for eight minutes. A new test hides a real app, and finds five planted mistakes. Ideas that showed no gain were taken out again, such as cheaper typing. macOS CI passed (155 Rust tests). |
 
 Before the first change, at `d523ca6`: 173 frontend tests, ESLint, build, version check, `cargo fmt` and
 Clippy for macOS passed on Linux. The Rust tests, `cargo audit` and the universal build passed on macOS CI.
@@ -626,8 +626,11 @@ window for one that was back. All of this is corrected. Last, it read the change
 away while the window is closed, an open question, or an app that is hidden while its window is still being
 minimised. The last one showed a fault, on a Mac where minimising often does not end. There, the app stands
 still for six seconds when such a window is opened from the Dock. The change had spread this to every return,
-so now it leaves such a window alone. The reviewer also found closings that had been counted although the
-window had stayed open.
+so now it leaves such a window alone. It also asked for a window that comes out of the Dock. That was fine, but
+trying the same with full screen showed another fault: if the app was hidden while its window was on the way
+there, the page on the screen had lost the keyboard. So now the app takes only a window that macOS has taken
+off the screen. The reviewer also found closings that had been counted although the window had stayed open, and
+that the check for this fault could have passed by chance.
 
 **Quick Capture on a Mac.** On macOS 26.7.3 in CI, in two runs, the packaged app read the selected text in
 TextEdit within 26 ms, copied a file name from the Finder within 96 ms, and captured from its own window
@@ -676,7 +679,8 @@ Besides R4 to R6 in the review. All of it was so before this work.
   ⌘C, so only apps that publish the selected text work.
 - ⌘Q discards an instruction that is being edited, without asking.
 - In full screen, ⌘W and ⌘H do not hide Prompter. Its window stays on the screen, but the keyboard goes to
-  another app.
+  another app. If the app is hidden just when its window begins to leave full screen, macOS 26 can lose the
+  window. A click in the Dock brings it back.
 - If a prompt could not be placed, the keyboard stays in the provider page.
 - If the page is replaced while a prompt is being placed, Prompter waits for its time limit, up to 22 seconds,
   before it says so.
