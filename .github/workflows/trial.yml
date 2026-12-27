@@ -217,7 +217,7 @@ jobs:
           sw_vers -productVersion; sysctl -n hw.ncpu
           cargo test --locked --manifest-path src-tauri/Cargo.toml --test redraw_trial --no-run 2>&1 | tee build.log | grep -E "^error"
           program="$(sed -nE "s/.*Executable tests\/redraw_trial.*\((.*)\).*/\1/p" build.log)"
-          [[ $program == /* && -x $program ]] || program="$PWD/src-tauri/$program"; [[ -x $program ]] || { cat build.log; exit 1; }
+          [[ $program == /* ]] || program="$PWD/$program"; [[ -x $program ]] || { cat build.log; exit 1; }
           for round in 1 2 3; do
             for mode in window full show window-press-inside full-press-inside; do
               for with in "" "DIRTY=1" "DIRTY=1 FIX=1"; do
