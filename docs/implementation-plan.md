@@ -573,6 +573,10 @@ place, and its frame stays in the settings. This check then failed now and then 
 sometimes loses the window on its way out of full screen. Prompter now puts it back. The test that hides a
 real app brings about the same state, and finds the old mistake on both versions of macOS.
 
+When the test for full screen was run hundreds of times, it once never ended. The change itself had brought in
+a fault: if the window had something to draw at the moment of ⌘W, the app could stop for good. Nobody had seen
+that in the packaged app. It is corrected, and the test now has something to draw at each ⌘W.
+
 Before the first change, at `d523ca6`: 173 frontend tests, ESLint, build, version check, `cargo fmt` and
 Clippy for macOS passed on Linux. The Rust tests, `cargo audit` and the universal build passed on macOS CI.
 

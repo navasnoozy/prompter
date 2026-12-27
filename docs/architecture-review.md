@@ -474,20 +474,24 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
   window in full screen is not saved, so the last normal one is kept. ⌘H does nothing in full screen: AppKit
   checks again which commands of the app's menu can work, and it turns this one off there. To find a window that
   macOS has lost, decision 17 no longer asks AppKit whether the window is visible, but whether macOS can hide
-  it [38]. If it can, the window is off the screen while the app is hidden, and Prompter puts it back.
+  it [38]. If it can, the window is off the screen while the app is hidden, and Prompter puts it back. The
+  window begins to leave full screen only when tao, Tauri's window library, is through with ⌘W.
 - **Why.** After the message of macOS, the window is an ordinary one again. Hiding it, decision 17 and the way
   back work as always, and AppKit has restored the normal frame itself. For ⌘H, macOS has a rule: in TextEdit and
   Safari, the command is off in full screen. It was on in Prompter only because Tauri's menu library tells
   AppKit not to check [37]. A window cannot be hidden in full screen or on its way there, where decision 17 has
   to leave it alone. A window that macOS has lost can be. In 257 starts with this change, macOS lost the window 4
-  times, and it came back each time.
+  times, and it came back each time. If tao is not through, the app can stop for good. Before the animation,
+  AppKit draws the window if something in it has changed, and tao takes a lock to draw that it already holds
+  while it tells the app of ⌘W [39]. *Reproduced* on macOS 15.8 and 26.7: 6 of 6 tries each with something to
+  draw, and none any more with this choice.
 - **Alternatives.** Hiding the app as soon as the window begins to leave: macOS 26 can lose the window then. A
   fixed delay: the way into full screen or back took about 0.7 seconds in most tries and 2.2 in one, so any
   delay is a guess. Tauri's `set_fullscreen(false)`: Tauri takes the window for a normal one from then on,
   although it is still on its way, and a second ⌘W hides the app too soon. Hiding the app only when the window
   can be seen again: tried. A window that macOS has lost is never seen, so ⌘W did nothing any more. ⌘H that
   leaves full screen like ⌘W: no other app does that, and it would need a command of our own in place of the
-  one of macOS.
+  one of macOS. A newer tao no longer stops there, but it needs Tauri 2.12 and Rust 1.90 (decision 11).
 - **Trade-offs.** In full screen, the app is hidden about 0.7 seconds after ⌘W, when macOS has moved the window.
   ⌘H no longer hides Prompter in full screen, which had worked if the next app had a window. If the window was
   moved, then put into full screen, and Prompter was quit there, it opens where it was before the move.
@@ -691,3 +695,5 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
     AppKit asks nobody whether a command can work.
 38. Apple, [`canHide`](https://developer.apple.com/documentation/appkit/nswindow/canhide): whether a window can
     hide when its app is hidden. That it is false in full screen was seen on macOS 15.8 and 26.7.
+39. tao 0.35.3, `src/platform_impl/macos/view.rs` (`draw_rect`) and `app_state.rs` (`handle_redraw`). From
+    0.37.3 on, `handle_redraw` first looks whether the app is being told of something, and draws later then.

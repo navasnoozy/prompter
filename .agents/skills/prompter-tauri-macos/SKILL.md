@@ -207,6 +207,11 @@ A provider page is a remote website inside the app, so treat everything it sends
   worker is safe because it only touches files.
 - Never call `terminate:` from a Tauri callback. tao holds a lock while the callback runs and takes
   it again to shut down, so the app hangs **(version)**. Use `AppHandle::exit`.
+- tao takes the same lock when AppKit draws the window. So never let AppKit draw at once, or wait for events,
+  inside a Tauri callback or `run_on_main_thread`: `toggleFullScreen:`, `performClose:`, a sheet or a modal
+  dialog **(version: fixed in tao 0.37.3)**. It only hangs if there is something to draw, so it seems to work.
+  Put it on the main queue, like `after_tao` in `platform/full_screen.rs`. Showing, focusing and hiding the
+  window were tried with something to draw, and are fine.
 - `src-tauri/tests/system_quit.rs` quits a real app the way the Dock does. It has its own `main`
   because AppKit needs the main thread, which the normal test harness does not give a test.
 - Do not add `tauri-plugin-window-state`. It saves positions that are wrong when displays have
