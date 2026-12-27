@@ -12,13 +12,15 @@ on:
 
 jobs:
   test:
-    name: test ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    name: test ${{ matrix.mac.os }}
+    runs-on: ${{ matrix.mac.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, macos-15-intel]
+        mac:
+          - { os: macos-latest, before: final-aarch64-apple-darwin }
+          - { os: macos-15-intel, before: final-x86_64-apple-darwin }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -27,7 +29,7 @@ jobs:
         run: |
           cat >change.patch <<'END_OF_FILE'
           diff --git a/scripts/check-app.sh b/scripts/check-app.sh
-          index 3ee3622..b97de5b 100755
+          index 3ee3622..48c8eb6 100755
           --- a/scripts/check-app.sh
           +++ b/scripts/check-app.sh
           @@ -12,11 +12,11 @@
@@ -79,16 +81,19 @@ jobs:
            # Copying works only if Prompter's text box has the keyboard.
            text_box_holds() {
              prompter_is_in_front || return 1
-          @@ -321,6 +346,20 @@ wait_until "Prompter is in front again" bring_prompter_to_front
+          @@ -321,6 +346,23 @@ wait_until "Prompter is in front again" bring_prompter_to_front
            wait_until "the page has come back with the window" page_fills_its_room
            echo "The page came back with the window."
            
-          +# macOS does not hide an app in full screen, so the window has to leave that
-          +# before.
+          +# In full screen, an app cannot be hidden for sure. So ⌘H does nothing there, as
+          +# in every other app, and a window that is closed leaves full screen first.
           +place="$(place_of "$window")" ||
           +  fail "The place of the window is unknown: $(cat "$script_error")"
-          +frame="$(saved_frame)"
+          +frame="$(saved_frame)" || fail "Prompter has not saved the frame of its window: $frame"
           +go_into_full_screen
+          +press 'keystroke "h" using command down' || fail "⌘H could not be pressed: $(cat "$script_error")"
+          +sleep "$SECONDS_TO_SETTLE"
+          +prompter_is_in_front || fail "⌘H has taken the keyboard from the window in full screen. $(situation)"
           +close_window
           +sleep "$SECONDS_TO_SETTLE"
           +expect_saved_frame "$frame" "when it was closed in full screen"
@@ -100,13 +105,13 @@ jobs:
            SELECTED="Selected in another app"
            COPIED="Copied before the capture"
            captures=0
-          @@ -367,3 +406,13 @@ nothing_is_left_behind
+          @@ -367,3 +409,13 @@ nothing_is_left_behind
            
            grep -o "event=capture_completed.*" "$output"
            echo "Quick Capture worked with TextEdit, the Finder and Prompter itself, and left nothing behind."
           +
           +go_into_full_screen
-          +press 'keystroke "q" using command down'
+          +press 'keystroke "q" using command down' || fail "⌘Q could not be pressed: $(cat "$script_error")"
           +deadline=$((SECONDS + SECONDS_TO_REACT))
           +while kill -0 "$pid" 2>/dev/null; do
           +  ((SECONDS < deadline)) || fail "The app did not quit in full screen. $(situation)"
@@ -115,9 +120,18 @@ jobs:
           +expect_saved_frame "$frame" "when it was quit in full screen"
           +echo "The app quit in full screen and kept the frame $frame."
           diff --git a/src-tauri/Cargo.toml b/src-tauri/Cargo.toml
-          index b5dafbe..7d67266 100644
+          index b5dafbe..e5d69f6 100644
           --- a/src-tauri/Cargo.toml
           +++ b/src-tauri/Cargo.toml
+          @@ -34,7 +34,7 @@ tauri-plugin-log = "2"
+           core-graphics = "0.25"
+           core-foundation = "0.10"
+           objc2 = "0.6"
+          -objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSApplication", "NSPasteboard", "NSPasteboardItem", "NSResponder", "NSRunningApplication", "NSView", "NSWindow", "NSWorkspace", "objc2-quartz-core"] }
+          +objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSApplication", "NSMenu", "NSMenuItem", "NSPasteboard", "NSPasteboardItem", "NSResponder", "NSRunningApplication", "NSView", "NSWindow", "NSWorkspace", "objc2-quartz-core"] }
+           objc2-core-graphics = { version = "0.3", default-features = false, features = ["CGEvent", "CGEventSource", "CGEventTypes"] }
+           objc2-foundation = { version = "0.3", default-features = false, features = ["block2", "NSArray", "NSGeometry", "NSData", "NSDictionary", "NSKeyValueObserving", "NSNotification", "NSObject", "NSOperation", "NSString", "NSURL"] }
+           objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CALayer", "objc2-core-foundation"] }
           @@ -71,6 +71,10 @@ undocumented_unsafe_blocks = "warn"
            name = "appearance"
            harness = false
@@ -216,7 +230,7 @@ jobs:
           +        .store(false, Ordering::Release);
           +}
           diff --git a/src-tauri/src/app_lifecycle/mod.rs b/src-tauri/src/app_lifecycle/mod.rs
-          index c5fc752..5641105 100644
+          index c5fc752..cb142bb 100644
           --- a/src-tauri/src/app_lifecycle/mod.rs
           +++ b/src-tauri/src/app_lifecycle/mod.rs
           @@ -1,9 +1,11 @@
@@ -231,17 +245,18 @@ jobs:
            pub(crate) use quit::install_quit_guard;
            pub(crate) use tray::{install_tray, set_tray_shortcut_text};
            pub(crate) use window_geometry::persist as persist_window_geometry;
-          @@ -230,7 +232,8 @@ fn configure_main_window<R: Runtime>(app: &AppHandle<R>) {
+          @@ -230,7 +232,9 @@ fn configure_main_window<R: Runtime>(app: &AppHandle<R>) {
                    .ok_or_else(|| "main window not found".to_string())
                    .and_then(|window| {
                        platform::configure_main_window_active_space(&window)?;
           -            platform::rest_while_hidden(&window)
           +            platform::rest_while_hidden(&window)?;
-          +            closing::wait_for_full_screen(&window)
+          +            closing::wait_for_full_screen(&window)?;
+          +            platform::let_appkit_check_the_app_menu()
                    });
            
                match result {
-          @@ -295,6 +298,7 @@ pub(crate) fn request_activation<R: Runtime>(
+          @@ -295,6 +299,7 @@ pub(crate) fn request_activation<R: Runtime>(
                let window = app
                    .get_window(MAIN_WINDOW_LABEL)
                    .ok_or(AppLifecycleError::MainWindowMissing)?;
@@ -249,7 +264,7 @@ jobs:
                let mut actions = TauriMainWindowActions {
                    app,
                    window: &window,
-          @@ -335,23 +339,7 @@ pub(crate) fn handle_window_event<R: Runtime>(window: &Window<R>, event: &Window
+          @@ -335,23 +340,7 @@ pub(crate) fn handle_window_event<R: Runtime>(window: &Window<R>, event: &Window
            
                if let WindowEvent::CloseRequested { api, .. } = event {
                    api.prevent_close();
@@ -320,6 +335,34 @@ jobs:
                    .manage(QuickCaptureCoordinator::default())
                    .manage(SettingsCoordinator::default())
                    .invoke_handler(app_command_handler!())
+          diff --git a/src-tauri/src/platform/app_menu.rs b/src-tauri/src/platform/app_menu.rs
+          new file mode 100644
+          index 0000000..c57344e
+          --- /dev/null
+          +++ b/src-tauri/src/platform/app_menu.rs
+          @@ -0,0 +1,22 @@
+          +//! Lets AppKit check the commands in the app's own menu.
+          +
+          +use objc2::MainThreadMarker;
+          +use objc2_app_kit::NSApplication;
+          +
+          +/// Lets AppKit turn off the commands that cannot work at the moment, as it does
+          +/// in other apps.
+          +///
+          +/// Tauri's menu library keeps AppKit from it. "Hide Prompter" could then be
+          +/// chosen in full screen too. If no other app has a window at that moment, macOS
+          +/// leaves the window on the screen and gives the keyboard to another app.
+          +pub(crate) fn let_appkit_check_the_app_menu() -> Result<(), String> {
+          +    let main_thread =
+          +        MainThreadMarker::new().ok_or_else(|| "the menu belongs to the main thread".to_string())?;
+          +    NSApplication::sharedApplication(main_thread)
+          +        .mainMenu()
+          +        .and_then(|menu| menu.itemAtIndex(0))
+          +        .and_then(|item| item.submenu())
+          +        .ok_or_else(|| "the app has no menu of its own".to_string())?
+          +        .setAutoenablesItems(true);
+          +    Ok(())
+          +}
           diff --git a/src-tauri/src/platform/full_screen.rs b/src-tauri/src/platform/full_screen.rs
           new file mode 100644
           index 0000000..cc10b8f
@@ -413,28 +456,30 @@ jobs:
           +    Ok(())
           +}
           diff --git a/src-tauri/src/platform/mod.rs b/src-tauri/src/platform/mod.rs
-          index 5412a01..afa2bba 100644
+          index 5412a01..34300f3 100644
           --- a/src-tauri/src/platform/mod.rs
           +++ b/src-tauri/src/platform/mod.rs
-          @@ -1,3 +1,4 @@
+          @@ -1,3 +1,5 @@
+          +mod app_menu;
           +mod full_screen;
            mod hidden_app;
            mod keyboard_focus;
            mod macos;
-          @@ -6,6 +7,7 @@ mod provider_pane;
+          @@ -6,6 +8,8 @@ mod provider_pane;
            mod system_quit;
            mod webview_navigation;
            
+          +pub(crate) use app_menu::let_appkit_check_the_app_menu;
           +pub(crate) use full_screen::{leave_full_screen, when_full_screen_settles};
            pub(crate) use hidden_app::rest_while_hidden;
            pub(crate) use keyboard_focus::{focus_interface, hide_provider_pane};
            pub(crate) use macos::{configure_main_window_active_space, open_in_default_browser};
           diff --git a/src-tauri/tests/full_screen.rs b/src-tauri/tests/full_screen.rs
           new file mode 100644
-          index 0000000..7a4eeb1
+          index 0000000..5d1a0df
           --- /dev/null
           +++ b/src-tauri/tests/full_screen.rs
-          @@ -0,0 +1,315 @@
+          @@ -0,0 +1,349 @@
           +//! Closes a real window in full screen.
           +//!
           +//! macOS does not hide an application whose window is in full screen, and can
@@ -445,6 +490,8 @@ jobs:
           +//! AppKit needs the main thread, which the standard test harness does not give
           +//! to a test, so this target has its own `main`.
           +
+          +#[path = "../src/platform/app_menu.rs"]
+          +mod app_menu;
           +#[path = "../src/app_lifecycle/closing.rs"]
           +mod closing;
           +#[path = "../src/platform/full_screen.rs"]
@@ -480,8 +527,9 @@ jobs:
           +};
           +
           +use block2::RcBlock;
+          +use objc2::{sel, MainThreadMarker};
           +use objc2_app_kit::{
-          +    NSApplicationDidHideNotification, NSApplicationDidUnhideNotification, NSWindow,
+          +    NSApplication, NSApplicationDidHideNotification, NSApplicationDidUnhideNotification, NSWindow,
           +    NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
           +    NSWindowWillEnterFullScreenNotification, NSWindowWillExitFullScreenNotification,
           +};
@@ -576,6 +624,7 @@ jobs:
           +            )?;
           +            hidden_app::rest_while_hidden(&window)?;
           +            closing::wait_for_full_screen(&window)?;
+          +            app_menu::let_appkit_check_the_app_menu()?;
           +            note_events(app.handle());
           +
           +            let app = app.handle().clone();
@@ -606,21 +655,24 @@ jobs:
           +    })?;
           +    let normal = frame_of(window)?;
           +    let saved = format!("saved {normal}");
+          +    expect_hide_to_be(app, true)?;
           +
           +    // Twice, because the second time has to find everything as it was.
           +    for _ in 0..2 {
           +        send(window, |window| window.toggleFullScreen(None))?;
           +        wait_for(app, ARRIVED)?;
           +        expect(app, &[GOING_IN, ARRIVED])?;
+          +        expect_hide_to_be(app, false)?;
           +        press_close_until_hidden(app, window)?;
           +        expect(app, &[COMING_OUT, BACK, &saved, HIDDEN])?;
           +        come_back(app, window, page, &normal)?;
           +    }
           +
-          +    // Closed on its way into full screen, which AppKit finishes first.
+          +    // Closed once on its way into full screen, which AppKit finishes first.
           +    send(window, |window| window.toggleFullScreen(None))?;
           +    wait_for(app, GOING_IN)?;
-          +    press_close_until_hidden(app, window)?;
+          +    send(window, |window| window.performClose(None))?;
+          +    wait_for(app, HIDDEN)?;
           +    expect(app, &[GOING_IN, ARRIVED, COMING_OUT, BACK, &saved, HIDDEN])?;
           +    come_back(app, window, page, &normal)?;
           +
@@ -641,15 +693,13 @@ jobs:
           +    wait_until(HIDDEN, || {
           +        send(window, |window| window.performClose(None))?;
           +        Ok(app.state::<Events>().has(HIDDEN))
-          +    })?;
-          +    thread::sleep(SETTLE_TIME);
-          +    if window.is_visible()? {
-          +        return Err("the window of the hidden application is still there".into());
-          +    }
-          +    Ok(())
+          +    })
           +}
           +
           +fn come_back(app: &AppHandle, window: &Window, page: &Webview, normal: &str) -> Outcome<()> {
+          +    if window.is_visible()? {
+          +        return Err("the window of the hidden application is still there".into());
+          +    }
           +    app.show()?;
           +    wait_for(app, SHOWN)?;
           +    expect(app, &[SHOWN])?;
@@ -665,6 +715,35 @@ jobs:
           +        return Err(format!("the window came back as {frame} instead of {normal}").into());
           +    }
           +    Ok(())
+          +}
+          +
+          +/// Whether ⌘H works. In full screen, macOS offers it in no app.
+          +fn expect_hide_to_be(app: &AppHandle, wanted: bool) -> Outcome<()> {
+          +    let (sender, answer) = mpsc::channel();
+          +    app.run_on_main_thread(move || {
+          +        let _ = sender.send(hide_is_enabled());
+          +    })?;
+          +    let enabled = answer.recv()?;
+          +    if enabled != Some(wanted) {
+          +        return Err(format!("⌘H is enabled: {enabled:?}, instead of {wanted}").into());
+          +    }
+          +    Ok(())
+          +}
+          +
+          +/// Asks the menu like AppKit does when it opens or gets a key.
+          +fn hide_is_enabled() -> Option<bool> {
+          +    let main_thread = MainThreadMarker::new()?;
+          +    let menu = NSApplication::sharedApplication(main_thread)
+          +        .mainMenu()?
+          +        .itemAtIndex(0)?
+          +        .submenu()?;
+          +    menu.update();
+          +    let mut commands = menu.itemArray().into_iter();
+          +    Some(
+          +        commands
+          +            .find(|command| command.action() == Some(sel!(hide:)))?
+          +            .isEnabled(),
+          +    )
           +}
           +
           +/// Compares what has happened, once nothing more follows.
@@ -751,7 +830,7 @@ jobs:
           +    }
           +}
           END_OF_FILE
-          git apply --verbose change.patch; sw_vers -productVersion; sysctl -n hw.physicalcpu
+          git apply change.patch; sw_vers -productVersion; sysctl -n hw.physicalcpu
       - name: Test
         run: |
           mkdir -p dist; echo '<html></html>' >dist/index.html
@@ -762,11 +841,11 @@ jobs:
           run() { cargo test --locked --test full_screen 2>&1 | grep -E "^Error|^full screen|^error|panicked" | head -5; }
           for round in 1 2 3; do echo "RESULT as it is, $round: $(run)"; done
           echo "RESULT hidden_app: $(cargo test --locked --test hidden_app 2>&1 | grep -E "^Error|^hidden app|^error" | head -3)"
-          cp tests/full_screen.rs test.kept; cp src/app_lifecycle/closing.rs closing.kept; cp src/platform/full_screen.rs full_screen.kept
+          cp tests/full_screen.rs test.kept; cp src/app_lifecycle/closing.rs closing.kept; cp src/platform/full_screen.rs full_screen.kept; cp src/platform/app_menu.rs app_menu.kept
           mistake() { # <name> <file> <perl>
-            cp test.kept tests/full_screen.rs; cp closing.kept src/app_lifecycle/closing.rs; cp full_screen.kept src/platform/full_screen.rs
+            cp test.kept tests/full_screen.rs; cp closing.kept src/app_lifecycle/closing.rs; cp full_screen.kept src/platform/full_screen.rs; cp app_menu.kept src/platform/app_menu.rs
             perl -pi -e 's/from_secs\(60\)/from_secs(12)/' tests/full_screen.rs
-            perl -0pi -e "$3" "$2"; [[ -n "$3" ]] && cmp -s "$2" "$([[ "$2" == *closing* ]] && echo closing.kept || echo full_screen.kept)" && echo "RESULT $1: NOT PLANTED"
+            perl -0pi -e "$3" "$2"; [[ -n "$3" ]] && cmp -s "$2" "$(basename "$2" .rs).kept" && echo "RESULT $1: NOT PLANTED"
             echo "RESULT $1: $(run)"
           }
           mistake "nothing planted" src/platform/full_screen.rs ''
@@ -778,17 +857,24 @@ jobs:
           mistake "leaves the keyboard behind the pages" src/platform/full_screen.rs 's/window\.makeFirstResponder\(keyboard\.as_deref\(\)\);/let _ = &keyboard;/'
           mistake "does not wait for tao" src/platform/full_screen.rs 's/unsafe \{ NSOperationQueue::mainQueue\(\)\.addOperationWithBlock\(&next\) \};/let _ = NSOperationQueue::mainQueue; next.call(());/'
           mistake "cannot be cancelled" src/app_lifecycle/closing.rs 's/\.store\(false, Ordering::Release\)/.load(Ordering::Acquire)/'
+          mistake "does not let AppKit check the menu" src/platform/app_menu.rs 's/setAutoenablesItems\(true\)/setAutoenablesItems(false)/'
+          # When exactly AppKit turns ⌘H off and on again.
+          cp app_menu.kept src/platform/app_menu.rs; cp test.kept tests/full_screen.rs; cp closing.kept src/app_lifecycle/closing.rs; cp full_screen.kept src/platform/full_screen.rs
+          perl -0pi -e 's/(    let normal = frame_of\(window\)\?;\n)/$1    { let app = app.clone(); thread::spawn(move || { let start = Instant::now(); loop { let _ = app.run_on_main_thread(move || println!("LOOK {} hide={:?}", start.elapsed().as_millis(), hide_is_enabled())); thread::sleep(Duration::from_millis(40)); } }); }\n/; s/(app\.state::<Events>\(\)\.add\(event\);)/println!("LOOK {event}"); $1/' tests/full_screen.rs
+          cargo test --locked --test full_screen -- --nocapture 2>&1 | grep -E "LOOK|^Error|^full screen|^error" | awk '{k=$0; sub(/LOOK [0-9]+ /,"",k); if (k!=last) print; last=k}' | head -120
           exit 0
           END_OF_FILE
           bash mistakes.sh
   app:
-    name: app ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    name: app ${{ matrix.mac.os }}
+    runs-on: ${{ matrix.mac.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, macos-15-intel]
+        mac:
+          - { os: macos-latest, before: final-aarch64-apple-darwin }
+          - { os: macos-15-intel, before: final-x86_64-apple-darwin }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -797,7 +883,7 @@ jobs:
         run: |
           cat >change.patch <<'END_OF_FILE'
           diff --git a/scripts/check-app.sh b/scripts/check-app.sh
-          index 3ee3622..b97de5b 100755
+          index 3ee3622..48c8eb6 100755
           --- a/scripts/check-app.sh
           +++ b/scripts/check-app.sh
           @@ -12,11 +12,11 @@
@@ -849,16 +935,19 @@ jobs:
            # Copying works only if Prompter's text box has the keyboard.
            text_box_holds() {
              prompter_is_in_front || return 1
-          @@ -321,6 +346,20 @@ wait_until "Prompter is in front again" bring_prompter_to_front
+          @@ -321,6 +346,23 @@ wait_until "Prompter is in front again" bring_prompter_to_front
            wait_until "the page has come back with the window" page_fills_its_room
            echo "The page came back with the window."
            
-          +# macOS does not hide an app in full screen, so the window has to leave that
-          +# before.
+          +# In full screen, an app cannot be hidden for sure. So ⌘H does nothing there, as
+          +# in every other app, and a window that is closed leaves full screen first.
           +place="$(place_of "$window")" ||
           +  fail "The place of the window is unknown: $(cat "$script_error")"
-          +frame="$(saved_frame)"
+          +frame="$(saved_frame)" || fail "Prompter has not saved the frame of its window: $frame"
           +go_into_full_screen
+          +press 'keystroke "h" using command down' || fail "⌘H could not be pressed: $(cat "$script_error")"
+          +sleep "$SECONDS_TO_SETTLE"
+          +prompter_is_in_front || fail "⌘H has taken the keyboard from the window in full screen. $(situation)"
           +close_window
           +sleep "$SECONDS_TO_SETTLE"
           +expect_saved_frame "$frame" "when it was closed in full screen"
@@ -870,13 +959,13 @@ jobs:
            SELECTED="Selected in another app"
            COPIED="Copied before the capture"
            captures=0
-          @@ -367,3 +406,13 @@ nothing_is_left_behind
+          @@ -367,3 +409,13 @@ nothing_is_left_behind
            
            grep -o "event=capture_completed.*" "$output"
            echo "Quick Capture worked with TextEdit, the Finder and Prompter itself, and left nothing behind."
           +
           +go_into_full_screen
-          +press 'keystroke "q" using command down'
+          +press 'keystroke "q" using command down' || fail "⌘Q could not be pressed: $(cat "$script_error")"
           +deadline=$((SECONDS + SECONDS_TO_REACT))
           +while kill -0 "$pid" 2>/dev/null; do
           +  ((SECONDS < deadline)) || fail "The app did not quit in full screen. $(situation)"
@@ -885,9 +974,18 @@ jobs:
           +expect_saved_frame "$frame" "when it was quit in full screen"
           +echo "The app quit in full screen and kept the frame $frame."
           diff --git a/src-tauri/Cargo.toml b/src-tauri/Cargo.toml
-          index b5dafbe..7d67266 100644
+          index b5dafbe..e5d69f6 100644
           --- a/src-tauri/Cargo.toml
           +++ b/src-tauri/Cargo.toml
+          @@ -34,7 +34,7 @@ tauri-plugin-log = "2"
+           core-graphics = "0.25"
+           core-foundation = "0.10"
+           objc2 = "0.6"
+          -objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSApplication", "NSPasteboard", "NSPasteboardItem", "NSResponder", "NSRunningApplication", "NSView", "NSWindow", "NSWorkspace", "objc2-quartz-core"] }
+          +objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSApplication", "NSMenu", "NSMenuItem", "NSPasteboard", "NSPasteboardItem", "NSResponder", "NSRunningApplication", "NSView", "NSWindow", "NSWorkspace", "objc2-quartz-core"] }
+           objc2-core-graphics = { version = "0.3", default-features = false, features = ["CGEvent", "CGEventSource", "CGEventTypes"] }
+           objc2-foundation = { version = "0.3", default-features = false, features = ["block2", "NSArray", "NSGeometry", "NSData", "NSDictionary", "NSKeyValueObserving", "NSNotification", "NSObject", "NSOperation", "NSString", "NSURL"] }
+           objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CALayer", "objc2-core-foundation"] }
           @@ -71,6 +71,10 @@ undocumented_unsafe_blocks = "warn"
            name = "appearance"
            harness = false
@@ -986,7 +1084,7 @@ jobs:
           +        .store(false, Ordering::Release);
           +}
           diff --git a/src-tauri/src/app_lifecycle/mod.rs b/src-tauri/src/app_lifecycle/mod.rs
-          index c5fc752..5641105 100644
+          index c5fc752..cb142bb 100644
           --- a/src-tauri/src/app_lifecycle/mod.rs
           +++ b/src-tauri/src/app_lifecycle/mod.rs
           @@ -1,9 +1,11 @@
@@ -1001,17 +1099,18 @@ jobs:
            pub(crate) use quit::install_quit_guard;
            pub(crate) use tray::{install_tray, set_tray_shortcut_text};
            pub(crate) use window_geometry::persist as persist_window_geometry;
-          @@ -230,7 +232,8 @@ fn configure_main_window<R: Runtime>(app: &AppHandle<R>) {
+          @@ -230,7 +232,9 @@ fn configure_main_window<R: Runtime>(app: &AppHandle<R>) {
                    .ok_or_else(|| "main window not found".to_string())
                    .and_then(|window| {
                        platform::configure_main_window_active_space(&window)?;
           -            platform::rest_while_hidden(&window)
           +            platform::rest_while_hidden(&window)?;
-          +            closing::wait_for_full_screen(&window)
+          +            closing::wait_for_full_screen(&window)?;
+          +            platform::let_appkit_check_the_app_menu()
                    });
            
                match result {
-          @@ -295,6 +298,7 @@ pub(crate) fn request_activation<R: Runtime>(
+          @@ -295,6 +299,7 @@ pub(crate) fn request_activation<R: Runtime>(
                let window = app
                    .get_window(MAIN_WINDOW_LABEL)
                    .ok_or(AppLifecycleError::MainWindowMissing)?;
@@ -1019,7 +1118,7 @@ jobs:
                let mut actions = TauriMainWindowActions {
                    app,
                    window: &window,
-          @@ -335,23 +339,7 @@ pub(crate) fn handle_window_event<R: Runtime>(window: &Window<R>, event: &Window
+          @@ -335,23 +340,7 @@ pub(crate) fn handle_window_event<R: Runtime>(window: &Window<R>, event: &Window
            
                if let WindowEvent::CloseRequested { api, .. } = event {
                    api.prevent_close();
@@ -1090,6 +1189,34 @@ jobs:
                    .manage(QuickCaptureCoordinator::default())
                    .manage(SettingsCoordinator::default())
                    .invoke_handler(app_command_handler!())
+          diff --git a/src-tauri/src/platform/app_menu.rs b/src-tauri/src/platform/app_menu.rs
+          new file mode 100644
+          index 0000000..c57344e
+          --- /dev/null
+          +++ b/src-tauri/src/platform/app_menu.rs
+          @@ -0,0 +1,22 @@
+          +//! Lets AppKit check the commands in the app's own menu.
+          +
+          +use objc2::MainThreadMarker;
+          +use objc2_app_kit::NSApplication;
+          +
+          +/// Lets AppKit turn off the commands that cannot work at the moment, as it does
+          +/// in other apps.
+          +///
+          +/// Tauri's menu library keeps AppKit from it. "Hide Prompter" could then be
+          +/// chosen in full screen too. If no other app has a window at that moment, macOS
+          +/// leaves the window on the screen and gives the keyboard to another app.
+          +pub(crate) fn let_appkit_check_the_app_menu() -> Result<(), String> {
+          +    let main_thread =
+          +        MainThreadMarker::new().ok_or_else(|| "the menu belongs to the main thread".to_string())?;
+          +    NSApplication::sharedApplication(main_thread)
+          +        .mainMenu()
+          +        .and_then(|menu| menu.itemAtIndex(0))
+          +        .and_then(|item| item.submenu())
+          +        .ok_or_else(|| "the app has no menu of its own".to_string())?
+          +        .setAutoenablesItems(true);
+          +    Ok(())
+          +}
           diff --git a/src-tauri/src/platform/full_screen.rs b/src-tauri/src/platform/full_screen.rs
           new file mode 100644
           index 0000000..cc10b8f
@@ -1183,28 +1310,30 @@ jobs:
           +    Ok(())
           +}
           diff --git a/src-tauri/src/platform/mod.rs b/src-tauri/src/platform/mod.rs
-          index 5412a01..afa2bba 100644
+          index 5412a01..34300f3 100644
           --- a/src-tauri/src/platform/mod.rs
           +++ b/src-tauri/src/platform/mod.rs
-          @@ -1,3 +1,4 @@
+          @@ -1,3 +1,5 @@
+          +mod app_menu;
           +mod full_screen;
            mod hidden_app;
            mod keyboard_focus;
            mod macos;
-          @@ -6,6 +7,7 @@ mod provider_pane;
+          @@ -6,6 +8,8 @@ mod provider_pane;
            mod system_quit;
            mod webview_navigation;
            
+          +pub(crate) use app_menu::let_appkit_check_the_app_menu;
           +pub(crate) use full_screen::{leave_full_screen, when_full_screen_settles};
            pub(crate) use hidden_app::rest_while_hidden;
            pub(crate) use keyboard_focus::{focus_interface, hide_provider_pane};
            pub(crate) use macos::{configure_main_window_active_space, open_in_default_browser};
           diff --git a/src-tauri/tests/full_screen.rs b/src-tauri/tests/full_screen.rs
           new file mode 100644
-          index 0000000..7a4eeb1
+          index 0000000..5d1a0df
           --- /dev/null
           +++ b/src-tauri/tests/full_screen.rs
-          @@ -0,0 +1,315 @@
+          @@ -0,0 +1,349 @@
           +//! Closes a real window in full screen.
           +//!
           +//! macOS does not hide an application whose window is in full screen, and can
@@ -1215,6 +1344,8 @@ jobs:
           +//! AppKit needs the main thread, which the standard test harness does not give
           +//! to a test, so this target has its own `main`.
           +
+          +#[path = "../src/platform/app_menu.rs"]
+          +mod app_menu;
           +#[path = "../src/app_lifecycle/closing.rs"]
           +mod closing;
           +#[path = "../src/platform/full_screen.rs"]
@@ -1250,8 +1381,9 @@ jobs:
           +};
           +
           +use block2::RcBlock;
+          +use objc2::{sel, MainThreadMarker};
           +use objc2_app_kit::{
-          +    NSApplicationDidHideNotification, NSApplicationDidUnhideNotification, NSWindow,
+          +    NSApplication, NSApplicationDidHideNotification, NSApplicationDidUnhideNotification, NSWindow,
           +    NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
           +    NSWindowWillEnterFullScreenNotification, NSWindowWillExitFullScreenNotification,
           +};
@@ -1346,6 +1478,7 @@ jobs:
           +            )?;
           +            hidden_app::rest_while_hidden(&window)?;
           +            closing::wait_for_full_screen(&window)?;
+          +            app_menu::let_appkit_check_the_app_menu()?;
           +            note_events(app.handle());
           +
           +            let app = app.handle().clone();
@@ -1376,21 +1509,24 @@ jobs:
           +    })?;
           +    let normal = frame_of(window)?;
           +    let saved = format!("saved {normal}");
+          +    expect_hide_to_be(app, true)?;
           +
           +    // Twice, because the second time has to find everything as it was.
           +    for _ in 0..2 {
           +        send(window, |window| window.toggleFullScreen(None))?;
           +        wait_for(app, ARRIVED)?;
           +        expect(app, &[GOING_IN, ARRIVED])?;
+          +        expect_hide_to_be(app, false)?;
           +        press_close_until_hidden(app, window)?;
           +        expect(app, &[COMING_OUT, BACK, &saved, HIDDEN])?;
           +        come_back(app, window, page, &normal)?;
           +    }
           +
-          +    // Closed on its way into full screen, which AppKit finishes first.
+          +    // Closed once on its way into full screen, which AppKit finishes first.
           +    send(window, |window| window.toggleFullScreen(None))?;
           +    wait_for(app, GOING_IN)?;
-          +    press_close_until_hidden(app, window)?;
+          +    send(window, |window| window.performClose(None))?;
+          +    wait_for(app, HIDDEN)?;
           +    expect(app, &[GOING_IN, ARRIVED, COMING_OUT, BACK, &saved, HIDDEN])?;
           +    come_back(app, window, page, &normal)?;
           +
@@ -1411,15 +1547,13 @@ jobs:
           +    wait_until(HIDDEN, || {
           +        send(window, |window| window.performClose(None))?;
           +        Ok(app.state::<Events>().has(HIDDEN))
-          +    })?;
-          +    thread::sleep(SETTLE_TIME);
-          +    if window.is_visible()? {
-          +        return Err("the window of the hidden application is still there".into());
-          +    }
-          +    Ok(())
+          +    })
           +}
           +
           +fn come_back(app: &AppHandle, window: &Window, page: &Webview, normal: &str) -> Outcome<()> {
+          +    if window.is_visible()? {
+          +        return Err("the window of the hidden application is still there".into());
+          +    }
           +    app.show()?;
           +    wait_for(app, SHOWN)?;
           +    expect(app, &[SHOWN])?;
@@ -1435,6 +1569,35 @@ jobs:
           +        return Err(format!("the window came back as {frame} instead of {normal}").into());
           +    }
           +    Ok(())
+          +}
+          +
+          +/// Whether ⌘H works. In full screen, macOS offers it in no app.
+          +fn expect_hide_to_be(app: &AppHandle, wanted: bool) -> Outcome<()> {
+          +    let (sender, answer) = mpsc::channel();
+          +    app.run_on_main_thread(move || {
+          +        let _ = sender.send(hide_is_enabled());
+          +    })?;
+          +    let enabled = answer.recv()?;
+          +    if enabled != Some(wanted) {
+          +        return Err(format!("⌘H is enabled: {enabled:?}, instead of {wanted}").into());
+          +    }
+          +    Ok(())
+          +}
+          +
+          +/// Asks the menu like AppKit does when it opens or gets a key.
+          +fn hide_is_enabled() -> Option<bool> {
+          +    let main_thread = MainThreadMarker::new()?;
+          +    let menu = NSApplication::sharedApplication(main_thread)
+          +        .mainMenu()?
+          +        .itemAtIndex(0)?
+          +        .submenu()?;
+          +    menu.update();
+          +    let mut commands = menu.itemArray().into_iter();
+          +    Some(
+          +        commands
+          +            .find(|command| command.action() == Some(sel!(hide:)))?
+          +            .isEnabled(),
+          +    )
           +}
           +
           +/// Compares what has happened, once nothing more follows.
@@ -1521,11 +1684,17 @@ jobs:
           +    }
           +}
           END_OF_FILE
-          git apply --verbose change.patch; sw_vers -productVersion; sysctl -n hw.physicalcpu
+          git apply change.patch; sw_vers -productVersion; sysctl -n hw.physicalcpu
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22.23.1
           cache: npm
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ matrix.mac.before }}
+          path: before
+          run-id: 52040213570
+          github-token: ${{ github.token }}
       - run: npm ci
       - name: Build
         env:
@@ -1533,40 +1702,40 @@ jobs:
         run: npm run tauri build -- --bundles app --config '{"bundle":{"targets":["app"]}}'
       - name: Use the app like a person
         run: scripts/check-app.sh src-tauri/target/release/bundle/macos/Prompter.app --hands-on
-  hide:
-    name: hide ${{ matrix.mac.os }}
-    runs-on: ${{ matrix.mac.os }}
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        mac:
-          - { os: macos-latest, app: final-aarch64-apple-darwin }
-          - { os: macos-15-intel, app: final-x86_64-apple-darwin }
-    steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: ${{ matrix.mac.app }}
-          run-id: 52040213570
-          github-token: ${{ github.token }}
-      - run: |
-          cat >hide.sh <<'END_OF_FILE'
+      - name: What the keys do before and after the change
+        if: ${{ !cancelled() }}
+        run: |
+          cd before && tar -xzf ./*.tgz && cd ..
+          cat >states.sh <<'END_OF_FILE'
           #!/usr/bin/env bash
-          # What ⌘H does in full screen: in the version of Prompter before the change, and in apps of Apple.
+          # What ⌘H, ⌘W and the red button do in full screen, before the change and after it, with and without another window.
           events() { osascript -e "tell application \"System Events\" to $1" 2>&1; }
-          tar -xzf *.tgz; app="$(find "$PWD" -name Prompter.app -type d | grep -v apps/now | head -1)"; codesign --force --sign - "$app"; home="$(mktemp -d)"
-          HOME="$home" "$app/Contents/MacOS/prompter" >/dev/null 2>&1 & sleep 25
-          printf 'one' >note.txt; open -a TextEdit note.txt; open -a "Script Editor" >/dev/null 2>&1; open -a Preview note.txt; open -a Safari; sleep 10
-          events 'get name of every process whose background only is false'
-          for name in prompter TextEdit Preview Safari prompter TextEdit; do
-            events "set frontmost of process \"$name\" to true"; sleep 2
-            events "set value of attribute \"AXFullScreen\" of window 1 of process \"$name\" to true"; sleep 5
-            look() { echo "HIDE $name $1: visible=$(events "get visible of process \"$name\"") front=$(events 'get name of first process whose frontmost is true') full=$(events "get value of attribute \"AXFullScreen\" of window 1 of process \"$name\"")"; }
-            look "in full screen"; events "get enabled of every menu item of menu 1 of menu bar item 2 of menu bar 1 of process \"$name\" whose name starts with \"Hide\""
-            events 'keystroke "h" using command down'; for wait in 1 2 3; do sleep "$wait"; look "after ⌘H, $wait more seconds"; done
-            events "set frontmost of process \"$name\" to true"; sleep 2; look "back"
-            events "set value of attribute \"AXFullScreen\" of window 1 of process \"$name\" to false"; sleep 4
-          done
+          printf 'one' >note.txt; mkdir -p shots
+          try() { # <name> <app>
+            local home pid p; home="$(mktemp -d)"; HOME="$home" "$2/Contents/MacOS/prompter" >"shots/$1.log" 2>&1 & pid=$!; sleep 15; p="process \"prompter\""
+            look() { echo "STATE $1: visible=$(events "get visible of $p") front=$(events 'get name of first process whose frontmost is true') windows=$(events "get {value of attribute \"AXFullScreen\", position, size} of every window of $p")"; screencapture -x -t jpg "shots/${1//[^a-zA-Z0-9]/-}.jpg"; }
+            for others in alone "with TextEdit"; do
+              [[ "$others" == alone ]] || { open -a TextEdit note.txt; sleep 4; }
+              for way in "keystroke \"h\" using command down" "keystroke \"w\" using command down" "click button 1 of window 1 of $p"; do
+                local n="$1, $others, ${way:0:14}"
+                events "set frontmost of $p to true" >/dev/null; sleep 2; look "$n: before"
+                events "set value of attribute \"AXFullScreen\" of window 1 of $p to true" >/dev/null; sleep 4
+                echo "STATE $n: Hide is enabled: $(events "get enabled of menu item \"Hide prompter\" of menu 1 of menu bar item 2 of menu bar 1 of $p") $(events "get enabled of menu item \"Hide Prompter\" of menu 1 of menu bar item 2 of menu bar 1 of $p")"
+                events "$way" >/dev/null; sleep 1; look "$n: 1 s"; sleep 3; look "$n: 4 s"
+                events "set frontmost of $p to true" >/dev/null; sleep 3; look "$n: back"
+                [[ "$(events "get value of attribute \"AXFullScreen\" of window 1 of $p")" != true ]] || { events "set value of attribute \"AXFullScreen\" of window 1 of $p to false" >/dev/null; sleep 3; }
+              done
+            done
+            kill "$pid"; osascript -e 'tell application "TextEdit" to quit'; sleep 3
+          }
+          before="$(find "$PWD/before" -name Prompter.app -type d | head -1)"; codesign --force --sign - "$before"
+          try after "$PWD/src-tauri/target/release/bundle/macos/Prompter.app"
+          try before "$before"
           exit 0
           END_OF_FILE
-          bash hide.sh
+          bash states.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: shots-${{ matrix.mac.os }}
+          path: shots
