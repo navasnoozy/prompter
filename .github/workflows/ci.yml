@@ -82,6 +82,11 @@ jobs:
           test "${#dmgs[@]}" -eq 1
           hdiutil verify "${dmgs[0]}"
 
+      # The Dock gets smaller with every app that is opened. Prompter's window fills this small screen down to
+      # the Dock, so it would grow in the middle of the check, which compares its frame before and after.
+      - name: Hide the Dock, so that Prompter's window keeps its size
+        run: osascript -e 'tell application "System Events" to set autohide of dock preferences to true'
+
       - name: Start the app and use it like a person
         run: scripts/check-app.sh src-tauri/target/universal-apple-darwin/release/bundle/macos/Prompter.app --hands-on
 
