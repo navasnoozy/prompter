@@ -26,7 +26,7 @@ jobs:
         run: |
           cat >quiet.patch <<'END_OF_FILE'
           diff --git a/src-tauri/src/app_lifecycle/mod.rs b/src-tauri/src/app_lifecycle/mod.rs
-          index cb142bb..99711e8 100644
+          index ac80019..f1b4daa 100644
           --- a/src-tauri/src/app_lifecycle/mod.rs
           +++ b/src-tauri/src/app_lifecycle/mod.rs
           @@ -232,6 +232,7 @@ fn configure_main_window<R: Runtime>(app: &AppHandle<R>) {
@@ -57,7 +57,7 @@ jobs:
                });
            
           diff --git a/src-tauri/src/platform/mod.rs b/src-tauri/src/platform/mod.rs
-          index 34300f3..4cf6f07 100644
+          index 629ea50..08dac48 100644
           --- a/src-tauri/src/platform/mod.rs
           +++ b/src-tauri/src/platform/mod.rs
           @@ -4,6 +4,7 @@ mod hidden_app;
@@ -67,10 +67,10 @@ jobs:
           +pub(crate) mod probe;
            mod provider_pane;
            mod system_quit;
-           mod webview_navigation;
+           mod system_settings;
           diff --git a/src-tauri/src/platform/probe.rs b/src-tauri/src/platform/probe.rs
           new file mode 100644
-          index 0000000..643c349
+          index 0000000..c85d4cd
           --- /dev/null
           +++ b/src-tauri/src/platform/probe.rs
           @@ -0,0 +1,65 @@
