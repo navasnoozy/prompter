@@ -10,6 +10,7 @@ type LifecycleState = {
   isUpdatingLaunchAtLogin: boolean;
   refreshStatus: () => Promise<void>;
   setLaunchAtLogin: (enabled: boolean) => Promise<void>;
+  openTextCursorSettings: () => Promise<void>;
 };
 
 let statusRequestGeneration = 0;
@@ -59,12 +60,28 @@ export const useLifecycleStore = create<LifecycleState>()((set, get) => ({
       );
     } catch (error) {
       if (generation !== launchUpdateGeneration) return;
-      publishNotice("error", normalizeAppLifecycleError(error).message);
+      publishNotice(
+        "error",
+        normalizeAppLifecycleError(error, "launch_at_login_unavailable")
+          .message,
+      );
       await get().refreshStatus();
     } finally {
       if (generation === launchUpdateGeneration) {
         set({ isUpdatingLaunchAtLogin: false });
       }
+    }
+  },
+
+  openTextCursorSettings: async () => {
+    try {
+      await appLifecycleGateway.openTextCursorSettings();
+    } catch (error) {
+      publishNotice(
+        "error",
+        normalizeAppLifecycleError(error, "system_settings_unavailable")
+          .message,
+      );
     }
   },
 }));

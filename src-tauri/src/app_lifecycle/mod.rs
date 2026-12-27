@@ -370,6 +370,7 @@ enum LaunchAtLoginState {
 #[serde(rename_all = "snake_case")]
 enum AppLifecycleCommandErrorCode {
     LaunchAtLoginUnavailable,
+    SystemSettingsUnavailable,
 }
 
 #[derive(Debug, Serialize)]
@@ -386,6 +387,14 @@ impl AppLifecycleCommandError {
             version: CONTRACT_VERSION,
             code: AppLifecycleCommandErrorCode::LaunchAtLoginUnavailable,
             message: "Prompter could not update Launch at Login. Please try again.",
+        }
+    }
+
+    fn system_settings() -> Self {
+        Self {
+            version: CONTRACT_VERSION,
+            code: AppLifecycleCommandErrorCode::SystemSettingsUnavailable,
+            message: "Prompter could not open System Settings. Please open it yourself.",
         }
     }
 }
@@ -439,6 +448,19 @@ pub(crate) fn get_app_lifecycle_status<R: Runtime>(
     coordinator: State<'_, AppLifecycleCoordinator>,
 ) -> AppLifecycleStatus {
     lifecycle_status(&app, &coordinator)
+}
+
+/// Shows the user the switch of macOS for a text cursor that does not blink.
+/// It applies to all apps, so Prompter leaves it to the user.
+#[tauri::command]
+pub(crate) fn open_text_cursor_settings() -> Result<(), AppLifecycleCommandError> {
+    platform::open_text_cursor_settings().map_err(|error| {
+        warn!(
+            target: "prompter::lifecycle",
+            "event=text_cursor_settings outcome=failure reason={error}"
+        );
+        AppLifecycleCommandError::system_settings()
+    })
 }
 
 #[tauri::command]
@@ -519,6 +541,13 @@ mod tests {
                 Unavailable,
             })),
             contract::entry("values", "launchAtLogin")
+        );
+        assert_eq!(
+            json!(every_variant!(AppLifecycleCommandErrorCode {
+                LaunchAtLoginUnavailable,
+                SystemSettingsUnavailable,
+            })),
+            contract::entry("values", "appLifecycleErrorCode")
         );
         assert_eq!(
             json!(AppLifecycleStatus {

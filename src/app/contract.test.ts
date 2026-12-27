@@ -8,6 +8,7 @@ import {
   appLifecycleGateway,
 } from "../features/lifecycle/gateway";
 import {
+  AppLifecycleErrorCodeSchema,
   AppLifecycleErrorSchema,
   AppLifecycleStatusSchema,
   LaunchAtLoginSchema,
@@ -149,6 +150,7 @@ describe("contracts/ipc.json", () => {
       quickCaptureGateway.acknowledgeOutcomes(["capture-1"]),
       appLifecycleGateway.getStatus(),
       appLifecycleGateway.setLaunchAtLogin(true),
+      appLifecycleGateway.openTextCursorSettings(),
     ]);
 
     expect(sent).toEqual(contract.commands);
@@ -162,6 +164,7 @@ describe("contracts/ipc.json", () => {
         theme: ThemeSchema.options,
         settingsRestoredFrom: RestoredFromSchema.options,
         appShortcutAction: AppShortcutActionSchema.options,
+        appLifecycleErrorCode: AppLifecycleErrorCodeSchema.options,
         launchAtLogin: LaunchAtLoginSchema.options,
         provider: ProviderSchema.options,
         providerNavigationAction: PROVIDER_NAVIGATION_ACTIONS,

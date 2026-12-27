@@ -76,7 +76,12 @@ describe("application lifecycle gateway", () => {
   });
 
   it("does not expose unknown native error details", () => {
-    expect(normalizeAppLifecycleError("private native error")).toEqual({
+    expect(
+      normalizeAppLifecycleError(
+        "private native error",
+        "launch_at_login_unavailable",
+      ),
+    ).toEqual({
       version: 2,
       code: "launch_at_login_unavailable",
       message: "Prompter could not update Launch at Login. Please try again.",

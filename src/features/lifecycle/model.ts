@@ -20,9 +20,14 @@ export const MainWindowShownSchema = z.strictObject({
   version: ContractVersion,
 });
 
+export const AppLifecycleErrorCodeSchema = z.enum([
+  "launch_at_login_unavailable",
+  "system_settings_unavailable",
+]);
+
 export const AppLifecycleErrorSchema = z.strictObject({
   version: ContractVersion,
-  code: z.literal("launch_at_login_unavailable"),
+  code: AppLifecycleErrorCodeSchema,
   message: NonBlankString,
 });
 

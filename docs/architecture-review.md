@@ -535,8 +535,9 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
   0.7 with Gemini, about as much as without any cursor. But that is one switch of macOS for all apps, "Prefer
   non-blinking cursor", and an app can only read it [34]. WebKit follows it [35], and offers apps nothing of
   their own: it does not know `caret-animation`, the CSS for this. If Prompter turned the switch, the cursor
-  would change in every other app too. So the README names it. An app that is open already follows at once on
-  macOS 15, but on macOS 26 only after it has been started again.
+  would change in every other app too. So the README names it, and Settings has a button that opens its page.
+  An app that is open already follows at once on macOS 15, but on macOS 26 only after it has been started
+  again.
 - **Cheaper drawing of a blinking cursor.** A layer of its own for the text box, or for the box around it, made
   no difference at rest that could be told from the spread, on an Intel Mac.
 - **Dialogs without the blur behind them, and a status dot that does not pulse.** Neither would save anything

@@ -6,10 +6,13 @@ import {
   screen,
   within,
 } from "@testing-library/react";
+import { invoke } from "@tauri-apps/api/core";
 import { afterEach, expect, it, vi } from "vitest";
 import { SettingsDialog } from "./SettingsDialog";
 
-vi.mock("@tauri-apps/api/core", () => ({ invoke: () => Promise.resolve() }));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(() => Promise.resolve()),
+}));
 
 afterEach(cleanup);
 
@@ -33,4 +36,12 @@ it("shows and changes the appearance", () => {
   fireEvent.click(screen.getByRole("button", { name: "Dark" }));
 
   expect(pressed()).toEqual(["Dark"]);
+});
+
+it("opens the setting of macOS for a steady text cursor", () => {
+  render(<SettingsDialog />);
+
+  fireEvent.click(screen.getByRole("button", { name: "Open macOS setting" }));
+
+  expect(invoke).toHaveBeenCalledWith("open_text_cursor_settings");
 });

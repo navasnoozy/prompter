@@ -187,7 +187,7 @@ fn open_url_externally(app: &AppHandle, url: &Url) {
 
     let target = url.to_string();
     let dispatched = app.run_on_main_thread(move || {
-        if let Err(open_error) = platform::open_in_default_browser(&target) {
+        if let Err(open_error) = platform::open_url(&target) {
             warn!(
                 target: "prompter::provider",
                 "event=external_open_failed reason={open_error}"

@@ -11,6 +11,7 @@ vi.mock("./gateway", async (importOriginal) => {
     appLifecycleGateway: {
       getStatus: vi.fn(),
       setLaunchAtLogin: vi.fn(),
+      openTextCursorSettings: vi.fn(),
       onMainWindowShown: vi.fn(),
     },
   };
@@ -57,6 +58,20 @@ describe("application lifecycle store", () => {
     expect(useLifecycleStore.getState().status).toEqual(
       lifecycleStatus("enabled"),
     );
+  });
+
+  it("says so when System Settings cannot be opened", async () => {
+    vi.mocked(appLifecycleGateway.openTextCursorSettings).mockRejectedValueOnce(
+      "private native error",
+    );
+
+    await useLifecycleStore.getState().openTextCursorSettings();
+
+    expect(useNoticeStore.getState().notice).toMatchObject({
+      kind: "error",
+      message:
+        "Prompter could not open System Settings. Please open it yourself.",
+    });
   });
 
   it("learns from the first answer that the window has been shown", async () => {

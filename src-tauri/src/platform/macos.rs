@@ -25,7 +25,8 @@ fn behavior_for_active_space(
     behavior
 }
 
-pub(crate) fn open_in_default_browser(url: &str) -> Result<(), String> {
+/// Opens `url` with the app that macOS has for it.
+pub(crate) fn open_url(url: &str) -> Result<(), String> {
     let value = NSString::from_str(url);
     let native_url =
         NSURL::URLWithString(&value).ok_or_else(|| "the URL could not be parsed".to_string())?;

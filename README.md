@@ -41,7 +41,7 @@ Providers reshape their sidebars without notice, so the New chat target is user-
 
 **Launch at Login** is optional and disabled by default. When enabled from Prompter Settings, the app starts with its main window hidden, registers Quick Capture, and waits for the user. Provider WebViews are loaded only after the window is shown. For a stable login-item path, move `Prompter.app` to Applications before enabling it.
 
-**To save energy**, turn on **Prefer non-blinking cursor** in **System Settings → Accessibility**, under **Motion** on macOS 26 and under **Display** on macOS 15. Then start Prompter again. While Prompter is open and nobody types, the blinking text cursor is all that takes noticeable processor time. This is a setting of macOS for all apps, so Prompter does not change it.
+**To save energy**, turn on **Prefer non-blinking cursor** in **System Settings → Accessibility**, under **Motion** on macOS 26 and under **Display** on macOS 15. **Settings → Appearance** in Prompter has a button that opens this page. Then start Prompter again. While Prompter is open and nobody types, the blinking text cursor is all that takes noticeable processor time. This is a setting of macOS for all apps, so Prompter does not change it.
 
 ## Run locally
 

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-open-text-cursor-settings"
+description = "Enables the open_text_cursor_settings command without any pre-configured scope."
+commands.allow = ["open_text_cursor_settings"]
+
+[[permission]]
+identifier = "deny-open-text-cursor-settings"
+description = "Denies the open_text_cursor_settings command without any pre-configured scope."
+commands.deny = ["open_text_cursor_settings"]

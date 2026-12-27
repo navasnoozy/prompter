@@ -62,6 +62,7 @@
     "set_launch_at_login": {
       "enabled": true
     },
+    "open_text_cursor_settings": {},
     "load_settings": {},
     "save_settings": {
       "entries": { "theme": "dark" },
@@ -84,6 +85,10 @@
     "theme": ["system", "light", "dark"],
     "settingsRestoredFrom": ["backup", "defaults"],
     "appShortcutAction": ["place_prompt", "select_chatgpt", "select_gemini"],
+    "appLifecycleErrorCode": [
+      "launch_at_login_unavailable",
+      "system_settings_unavailable"
+    ],
     "launchAtLogin": ["enabled", "disabled", "unavailable"],
     "provider": ["chatgpt", "gemini"],
     "providerNavigationAction": ["back", "forward", "reload", "stop"],

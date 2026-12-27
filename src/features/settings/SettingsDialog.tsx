@@ -29,6 +29,10 @@ export function SettingsDialog() {
   );
   const setLaunchAtLogin = useLifecycleStore((state) => state.setLaunchAtLogin);
 
+  const openTextCursorSettings = useLifecycleStore(
+    (state) => state.openTextCursorSettings,
+  );
+
   const quickCaptureStatus = useCaptureStore((state) => state.status);
   const isRequestingPermission = useCaptureStore(
     (state) => state.isRequestingPermission,
@@ -98,6 +102,24 @@ export function SettingsDialog() {
                 <span>{option.label}</span>
               </button>
             ))}
+          </div>
+
+          <div className="settings-preference-row">
+            <div>
+              <strong>Steady text cursor</strong>
+              <p>
+                Saves energy while Prompter is open. Turn on “Prefer
+                non-blinking cursor” in macOS, then quit Prompter and open it
+                again. It applies to all apps.
+              </p>
+            </div>
+            <button
+              className="settings-inline-button"
+              onClick={() => void openTextCursorSettings()}
+              type="button"
+            >
+              Open macOS setting
+            </button>
           </div>
         </div>
 

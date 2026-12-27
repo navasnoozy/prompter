@@ -31,6 +31,7 @@
     "allow-acknowledge-quick-capture-outcomes",
     "allow-get-app-lifecycle-status",
     "allow-set-launch-at-login",
+    "allow-open-text-cursor-settings",
     "allow-load-settings",
     "allow-save-settings"
   ]

@@ -34,6 +34,7 @@ define_app_commands!(
     "acknowledge_quick_capture_outcomes" => acknowledge_quick_capture_outcomes,
     "get_app_lifecycle_status" => get_app_lifecycle_status,
     "set_launch_at_login" => set_launch_at_login,
+    "open_text_cursor_settings" => open_text_cursor_settings,
     "load_settings" => load_settings,
     "save_settings" => save_settings,
 );
