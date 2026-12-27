@@ -13,11 +13,11 @@ jobs:
   try:
     name: ${{ matrix.mac.how }} ${{ matrix.mac.n }}
     runs-on: ${{ matrix.mac.os }}
-    timeout-minutes: 35
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        mac: [{ os: macos-26, how: old, n: 1 }, { os: macos-26, how: new, n: 1 }, { os: macos-26, how: app, n: 1 }, { os: macos-latest, how: app, n: 2 }, { os: macos-15-intel, how: new, n: 2 }]
+        mac: [{ os: macos-26, how: test, n: 1 }, { os: macos-26, how: probe, n: 1 }, { os: macos-latest, how: pure, n: 1 }, { os: macos-latest, how: pure, n: 2 }, { os: macos-15-intel, how: test, n: 2 }]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -27,14 +27,15 @@ jobs:
           node-version: 22.23.1
           cache: npm
       - run: npm ci
-      - name: Use the packaged app with the fix
-        if: matrix.mac.how == 'app'
+      - name: Use the packaged app
+        if: matrix.mac.how != 'test'
         env:
+          HOW: ${{ matrix.mac.how }}
           APPLE_SIGNING_IDENTITY: "-"
         run: |
-          cat >new-probe.patch <<'END_OF_FILE'
+          cat >app-probe.patch <<'END_OF_FILE'
           diff --git a/src-tauri/src/app_lifecycle/mod.rs b/src-tauri/src/app_lifecycle/mod.rs
-          index ac80019..f1b4daa 100644
+          index b6c05b8..5e572c9 100644
           --- a/src-tauri/src/app_lifecycle/mod.rs
           +++ b/src-tauri/src/app_lifecycle/mod.rs
           @@ -232,6 +232,7 @@ fn configure_main_window<R: Runtime>(app: &AppHandle<R>) {
@@ -43,167 +44,20 @@ jobs:
                        platform::configure_main_window_active_space(&window)?;
           +            platform::probe::follow(&window);
                        platform::rest_while_hidden(&window)?;
-                       closing::wait_for_full_screen(&window)?;
+                       closing::follow_full_screen(&window)?;
                        platform::let_appkit_check_the_app_menu()
           diff --git a/src-tauri/src/platform/full_screen.rs b/src-tauri/src/platform/full_screen.rs
-          index cc10b8f..564d4fd 100644
+          index 8a04938..047b9f0 100644
           --- a/src-tauri/src/platform/full_screen.rs
           +++ b/src-tauri/src/platform/full_screen.rs
-          @@ -4,13 +4,20 @@
-           //! through. As seen on macOS 15 and 26, a request that comes on the way is
-           //! ignored if the window is going in. If it is coming out, the window goes back
-           //! in.
-          +//!
-          +//! During the animation, a window of AppKit's own covers the screen. As seen on
-          +//! macOS 26, it can still be there when AppKit says that it is through. If the
-          +//! app is hidden then, AppKit goes on taking the covered window for a visible
-          +//! one, and does not put it back on the screen when it shows the app again.
-           
-          -use std::{ptr::NonNull, rc::Rc};
-          +use std::{cell::Cell, ptr::NonNull, rc::Rc};
-           
-           use block2::RcBlock;
-          +use objc2::rc::Retained;
-           use objc2_app_kit::{
-          -    NSResponder, NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
-          -    NSWindowStyleMask,
-          +    NSResponder, NSWindow, NSWindowDidChangeOcclusionStateNotification,
-          +    NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
-          +    NSWindowOcclusionState, NSWindowStyleMask,
-           };
-           use objc2_foundation::{NSNotification, NSNotificationCenter, NSOperationQueue};
-           use tauri::{Runtime, Window};
-          @@ -33,54 +40,96 @@ pub(crate) fn leave_full_screen<R: Runtime>(window: &Window<R>) -> Result<(), St
-           }
-           
-           /// Calls `settled` on the main thread each time the window has arrived in full
-          -/// screen or is back from it.
-          +/// screen or is back from it, and is on the screen there.
-           pub(crate) fn when_full_screen_settles<R: Runtime>(
-               window: &Window<R>,
-               settled: impl Fn() + 'static,
-           ) -> Result<(), String> {
-          -    let window = native_window(window)?;
-          -    let observed = window.clone();
-          -    let settled = Rc::new(settled);
-          -    let follow = RcBlock::new(move |_: NonNull<NSNotification>| {
-          -        let keyboard = window.firstResponder();
-          -        let window = window.clone();
-          -        let settled = Rc::clone(&settled);
-          -        // tao hears of it in the same way and has to be through first. Until
-          -        // then, `is_fullscreen` can still be true. And after full screen, tao
-          -        // gives the keyboard to the view behind the pages, where typing does
-          -        // nothing.
-          -        let next = RcBlock::new(move || {
-          -            let behind_the_pages = window.contentView();
-          -            if window.firstResponder().as_deref()
-          -                == behind_the_pages
-          -                    .as_deref()
-          -                    .map(AsRef::<NSResponder>::as_ref)
-          -            {
-          -                window.makeFirstResponder(keyboard.as_deref());
-          -            }
-          -            settled();
-          -        });
-          -        // SAFETY: The main queue runs the block on the main thread, where it was
-          -        // made, so nothing it holds ever leaves that thread.
-          -        unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&next) };
-          +    let journey = Rc::new(Journey {
-          +        window: native_window(window)?,
-          +        ending: Cell::new(false),
-          +        settled,
-               });
-          +    let through = {
-          +        let journey = Rc::clone(&journey);
-          +        RcBlock::new(move |_: NonNull<NSNotification>| Journey::end(&journey))
-          +    };
-          +    let seen_or_covered = {
-          +        let journey = Rc::clone(&journey);
-          +        RcBlock::new(move |_: NonNull<NSNotification>| journey.settle_if_seen())
-          +    };
-           
-               let center = NSNotificationCenter::defaultCenter();
-          -    // SAFETY: Both names are constants of AppKit, which posts them on the main
-          -    // thread. Without a queue the block runs right there, so nothing it holds
-          -    // ever leaves the main thread. The center keeps it as long as the app runs.
-          +    // SAFETY: The names are constants of AppKit, which posts them on the main
-          +    // thread. Without a queue the blocks run right there, so nothing they hold
-          +    // ever leaves the main thread. The center keeps them as long as the app runs.
-               unsafe {
-          -        for name in [
-          -            NSWindowDidEnterFullScreenNotification,
-          -            NSWindowDidExitFullScreenNotification,
-          +        for (name, follow) in [
-          +            (NSWindowDidEnterFullScreenNotification, &through),
-          +            (NSWindowDidExitFullScreenNotification, &through),
-          +            (
-          +                NSWindowDidChangeOcclusionStateNotification,
-          +                &seen_or_covered,
-          +            ),
-                   ] {
-                       center.addObserverForName_object_queue_usingBlock(
-                           Some(name),
-          -                Some(&observed),
-          +                Some(&journey.window),
-                           None,
-          -                &follow,
-          +                follow,
-                       );
+          @@ -134,6 +134,7 @@ impl<F: Fn(FullScreenStep) + 'static> Journey<F> {
+                       .occlusionState()
+                       .contains(NSWindowOcclusionState::Visible);
+                   if seen && self.covered.take() {
+          +            super::probe::note("SETTLED", &self.window);
+                       (self.step)(FullScreenStep::Settled);
                    }
                }
-               Ok(())
-           }
-          +
-          +/// The window on its way into full screen or back.
-          +struct Journey<F> {
-          +    window: Retained<NSWindow>,
-          +    /// AppKit is through, but the window may still be covered.
-          +    ending: Cell<bool>,
-          +    settled: F,
-          +}
-          +
-          +impl<F: Fn() + 'static> Journey<F> {
-          +    /// AppKit says that it is through.
-          +    fn end(journey: &Rc<Self>) {
-          +        let keyboard = journey.window.firstResponder();
-          +        let journey = Rc::clone(journey);
-          +        // tao hears of it in the same way and has to be through first. Until
-          +        // then, `is_fullscreen` can still be true.
-          +        let next = RcBlock::new(move || {
-          +            journey.give_the_keyboard_back(keyboard.as_deref());
-          +            journey.ending.set(true);
-          +            journey.settle_if_seen();
-          +        });
-          +        // SAFETY: The main queue runs the block on the main thread, where it was
-          +        // made, so nothing it holds ever leaves that thread.
-          +        unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&next) };
-          +    }
-          +
-          +    /// After full screen, tao gives the keyboard to the view behind the pages,
-          +    /// where typing does nothing.
-          +    fn give_the_keyboard_back(&self, keyboard: Option<&NSResponder>) {
-          +        let behind_the_pages = self.window.contentView();
-          +        if self.window.firstResponder().as_deref()
-          +            == behind_the_pages
-          +                .as_deref()
-          +                .map(AsRef::<NSResponder>::as_ref)
-          +        {
-          +            self.window.makeFirstResponder(keyboard);
-          +        }
-          +    }
-          +
-          +    /// `isVisible` would not do, because it is also true for a covered window.
-          +    fn settle_if_seen(&self) {
-          +        let seen = self
-          +            .window
-          +            .occlusionState()
-          +            .contains(NSWindowOcclusionState::Visible);
-          +        if seen && self.ending.take() {
-          +            super::probe::note("SETTLED", &self.window);
-          +            (self.settled)();
-          +        }
-          +    }
-          +}
           diff --git a/src-tauri/src/platform/hidden_app.rs b/src-tauri/src/platform/hidden_app.rs
           index fc4cdaf..3067e6a 100644
           --- a/src-tauri/src/platform/hidden_app.rs
@@ -233,7 +87,7 @@ jobs:
                });
            
           diff --git a/src-tauri/src/platform/mod.rs b/src-tauri/src/platform/mod.rs
-          index 629ea50..08dac48 100644
+          index b1c4911..a433f12 100644
           --- a/src-tauri/src/platform/mod.rs
           +++ b/src-tauri/src/platform/mod.rs
           @@ -4,6 +4,7 @@ mod hidden_app;
@@ -325,7 +179,7 @@ jobs:
           +    }
           +}
           END_OF_FILE
-          git apply new-probe.patch
+          [[ $HOW == pure ]] || git apply app-probe.patch
           cat >real.sh <<'END_OF_FILE'
           #!/usr/bin/env bash
           # Runs check-app.sh anew each time, up to the way back from full screen, and leaves out one step.
@@ -363,7 +217,7 @@ jobs:
           open('scripts/real.sh', 'w').write(s)
           PY
           bash -n scripts/real.sh || exit 1
-          start=0 lost=0 end=$((SECONDS + 720))
+          start=0 lost=0 end=$((SECONDS + 1260))
           while ((SECONDS < end)); do
             start=$((start + 1)); [[ $start == 1 ]] && export SAMPLE=1 || unset SAMPLE
             if bash scripts/real.sh src-tauri/target/release/bundle/macos/Prompter.app --hands-on >real.log 2>&1; then echo "STRESS $1 $start: well"; [[ $start == 1 ]] && cat real.log; else
@@ -396,174 +250,479 @@ jobs:
           END_OF_FILE
           npm run tauri build -- --bundles app --config '{"bundle":{"targets":["app"]}}' >build.log 2>&1 || { tail -50 build.log; exit 1; }
           bash real.sh all
-      - name: Close and come back with a slow page
-        if: matrix.mac.how != 'app'
-        env:
-          HOW: ${{ matrix.mac.how }}
+      - name: Run the test with three versions
+        if: matrix.mac.how == 'test'
         run: |
-          cat >fix.patch <<'END_OF_FILE'
-          diff --git a/src-tauri/src/platform/full_screen.rs b/src-tauri/src/platform/full_screen.rs
-          index cc10b8f..f4cabe6 100644
-          --- a/src-tauri/src/platform/full_screen.rs
-          +++ b/src-tauri/src/platform/full_screen.rs
-          @@ -4,13 +4,20 @@
-           //! through. As seen on macOS 15 and 26, a request that comes on the way is
-           //! ignored if the window is going in. If it is coming out, the window goes back
-           //! in.
-          +//!
-          +//! During the animation, a window of AppKit's own covers the screen. As seen on
-          +//! macOS 26, it can still be there when AppKit says that it is through. If the
-          +//! app is hidden then, AppKit goes on taking the covered window for a visible
-          +//! one, and does not put it back on the screen when it shows the app again.
-           
-          -use std::{ptr::NonNull, rc::Rc};
-          +use std::{cell::Cell, ptr::NonNull, rc::Rc};
-           
-           use block2::RcBlock;
-          +use objc2::rc::Retained;
-           use objc2_app_kit::{
-          -    NSResponder, NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
-          -    NSWindowStyleMask,
-          +    NSResponder, NSWindow, NSWindowDidChangeOcclusionStateNotification,
-          +    NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
-          +    NSWindowOcclusionState, NSWindowStyleMask,
-           };
-           use objc2_foundation::{NSNotification, NSNotificationCenter, NSOperationQueue};
-           use tauri::{Runtime, Window};
-          @@ -33,54 +40,95 @@ pub(crate) fn leave_full_screen<R: Runtime>(window: &Window<R>) -> Result<(), St
-           }
-           
-           /// Calls `settled` on the main thread each time the window has arrived in full
-          -/// screen or is back from it.
-          +/// screen or is back from it, and is on the screen there.
-           pub(crate) fn when_full_screen_settles<R: Runtime>(
-               window: &Window<R>,
-               settled: impl Fn() + 'static,
-           ) -> Result<(), String> {
-          -    let window = native_window(window)?;
-          -    let observed = window.clone();
-          -    let settled = Rc::new(settled);
-          -    let follow = RcBlock::new(move |_: NonNull<NSNotification>| {
-          -        let keyboard = window.firstResponder();
-          -        let window = window.clone();
-          -        let settled = Rc::clone(&settled);
-          -        // tao hears of it in the same way and has to be through first. Until
-          -        // then, `is_fullscreen` can still be true. And after full screen, tao
-          -        // gives the keyboard to the view behind the pages, where typing does
-          -        // nothing.
-          -        let next = RcBlock::new(move || {
-          -            let behind_the_pages = window.contentView();
-          -            if window.firstResponder().as_deref()
-          -                == behind_the_pages
-          -                    .as_deref()
-          -                    .map(AsRef::<NSResponder>::as_ref)
-          -            {
-          -                window.makeFirstResponder(keyboard.as_deref());
-          -            }
-          -            settled();
-          -        });
-          -        // SAFETY: The main queue runs the block on the main thread, where it was
-          -        // made, so nothing it holds ever leaves that thread.
-          -        unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&next) };
-          +    let journey = Rc::new(Journey {
-          +        window: native_window(window)?,
-          +        ending: Cell::new(false),
-          +        settled,
-               });
-          +    let through = {
-          +        let journey = Rc::clone(&journey);
-          +        RcBlock::new(move |_: NonNull<NSNotification>| Journey::end(&journey))
-          +    };
-          +    let seen_or_covered = {
-          +        let journey = Rc::clone(&journey);
-          +        RcBlock::new(move |_: NonNull<NSNotification>| journey.settle_if_seen())
-          +    };
-           
-               let center = NSNotificationCenter::defaultCenter();
-          -    // SAFETY: Both names are constants of AppKit, which posts them on the main
-          -    // thread. Without a queue the block runs right there, so nothing it holds
-          -    // ever leaves the main thread. The center keeps it as long as the app runs.
-          +    // SAFETY: The names are constants of AppKit, which posts them on the main
-          +    // thread. Without a queue the blocks run right there, so nothing they hold
-          +    // ever leaves the main thread. The center keeps them as long as the app runs.
-               unsafe {
-          -        for name in [
-          -            NSWindowDidEnterFullScreenNotification,
-          -            NSWindowDidExitFullScreenNotification,
-          +        for (name, follow) in [
-          +            (NSWindowDidEnterFullScreenNotification, &through),
-          +            (NSWindowDidExitFullScreenNotification, &through),
-          +            (
-          +                NSWindowDidChangeOcclusionStateNotification,
-          +                &seen_or_covered,
-          +            ),
-                   ] {
-                       center.addObserverForName_object_queue_usingBlock(
-                           Some(name),
-          -                Some(&observed),
-          +                Some(&journey.window),
-                           None,
-          -                &follow,
-          +                follow,
-                       );
-                   }
-               }
-               Ok(())
-           }
-          +
-          +/// The window on its way into full screen or back.
-          +struct Journey<F> {
-          +    window: Retained<NSWindow>,
-          +    /// AppKit is through, but the window may still be covered.
-          +    ending: Cell<bool>,
-          +    settled: F,
-          +}
-          +
-          +impl<F: Fn() + 'static> Journey<F> {
-          +    /// AppKit says that it is through.
-          +    fn end(journey: &Rc<Self>) {
-          +        let keyboard = journey.window.firstResponder();
-          +        let journey = Rc::clone(journey);
-          +        // tao hears of it in the same way and has to be through first. Until
-          +        // then, `is_fullscreen` can still be true.
-          +        let next = RcBlock::new(move || {
-          +            journey.give_the_keyboard_back(keyboard.as_deref());
-          +            journey.ending.set(true);
-          +            journey.settle_if_seen();
-          +        });
-          +        // SAFETY: The main queue runs the block on the main thread, where it was
-          +        // made, so nothing it holds ever leaves that thread.
-          +        unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&next) };
-          +    }
-          +
-          +    /// After full screen, tao gives the keyboard to the view behind the pages,
-          +    /// where typing does nothing.
-          +    fn give_the_keyboard_back(&self, keyboard: Option<&NSResponder>) {
-          +        let behind_the_pages = self.window.contentView();
-          +        if self.window.firstResponder().as_deref()
-          +            == behind_the_pages
-          +                .as_deref()
-          +                .map(AsRef::<NSResponder>::as_ref)
-          +        {
-          +            self.window.makeFirstResponder(keyboard);
-          +        }
-          +    }
-          +
-          +    /// `isVisible` would not do, because it is also true for a covered window.
-          +    fn settle_if_seen(&self) {
-          +        let seen = self
-          +            .window
-          +            .occlusionState()
-          +            .contains(NSWindowOcclusionState::Visible);
-          +        if seen && self.ending.take() {
-          +            (self.settled)();
-          +        }
-          +    }
-          +}
+          cat >fs-first.rs <<'END_OF_FILE'
+          //! Follows the window into full screen and out of it.
+          //!
+          //! AppKit moves a window there and back in an animation, and says when it is
+          //! through. As seen on macOS 15 and 26, a request that comes on the way is
+          //! ignored if the window is going in. If it is coming out, the window goes back
+          //! in.
+          //!
+          //! During the animation, a window of AppKit's own covers the screen. As seen on
+          //! macOS 26, it can still be there when AppKit says that it is through. If the
+          //! app is hidden then, AppKit goes on taking the covered window for a visible
+          //! one, and does not put it back on the screen when it shows the app again.
+          
+          use std::{cell::Cell, ptr::NonNull, rc::Rc};
+          
+          use block2::RcBlock;
+          use objc2::rc::Retained;
+          use objc2_app_kit::{
+              NSResponder, NSWindow, NSWindowDidChangeOcclusionStateNotification,
+              NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
+              NSWindowOcclusionState, NSWindowStyleMask, NSWindowWillExitFullScreenNotification,
+          };
+          use objc2_foundation::{NSNotification, NSNotificationCenter, NSOperationQueue};
+          use tauri::{Runtime, Window};
+          
+          use super::main_window::native_window;
+          
+          /// Lets the window leave full screen, unless it is already on its way out. While
+          /// it is still on its way in, this does nothing.
+          ///
+          /// Tauri's `set_fullscreen(false)` would do more, but `is_fullscreen` is false
+          /// from then on, although the window has yet to leave. This way it stays true
+          /// until macOS says that the window is back.
+          pub(crate) fn leave_full_screen<R: Runtime>(window: &Window<R>) -> Result<(), String> {
+              let window = native_window(window)?;
+              // AppKit takes this mark away as soon as the window begins to leave.
+              if window.styleMask().contains(NSWindowStyleMask::FullScreen) {
+                  eprintln!("LOG {:?} asks to leave", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 1000000);
+                  window.toggleFullScreen(None);
+              }
+              Ok(())
+          }
+          
+          /// A step of the window on its way into full screen or back.
+          #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+          pub(crate) enum FullScreenStep {
+              /// The window begins to leave full screen.
+              Leaving,
+              /// The window has arrived in full screen or is back from it, and can be seen.
+              Settled,
+          }
+          
+          /// Calls `step` on the main thread each time the window takes one.
+          pub(crate) fn follow_full_screen<R: Runtime>(
+              window: &Window<R>,
+              step: impl Fn(FullScreenStep) + 'static,
+          ) -> Result<(), String> {
+              let journey = Rc::new(Journey {
+                  window: native_window(window)?,
+                  ending: Cell::new(false),
+                  step,
+              });
+              let leaving = {
+                  let journey = Rc::clone(&journey);
+                  RcBlock::new(move |_: NonNull<NSNotification>| journey.leave())
+              };
+              let through = {
+                  let journey = Rc::clone(&journey);
+                  RcBlock::new(move |_: NonNull<NSNotification>| Journey::end(&journey))
+              };
+              let seen_or_covered = {
+                  let journey = Rc::clone(&journey);
+                  RcBlock::new(move |_: NonNull<NSNotification>| { eprintln!("LOG occlusion begins, seen={}", journey.window.occlusionState().contains(NSWindowOcclusionState::Visible)); journey.settle_if_seen(); eprintln!("LOG occlusion ends"); })
+              };
+          
+              let center = NSNotificationCenter::defaultCenter();
+              // SAFETY: The names are constants of AppKit, which posts them on the main
+              // thread. Without a queue the blocks run right there, so nothing they hold
+              // ever leaves the main thread. The center keeps them as long as the app runs.
+              unsafe {
+                  for (name, follow) in [
+                      (NSWindowWillExitFullScreenNotification, &leaving),
+                      (NSWindowDidEnterFullScreenNotification, &through),
+                      (NSWindowDidExitFullScreenNotification, &through),
+                      (
+                          NSWindowDidChangeOcclusionStateNotification,
+                          &seen_or_covered,
+                      ),
+                  ] {
+                      center.addObserverForName_object_queue_usingBlock(
+                          Some(name),
+                          Some(&journey.window),
+                          None,
+                          follow,
+                      );
+                  }
+              }
+              Ok(())
+          }
+          
+          /// The window on its way into full screen or back.
+          struct Journey<F> {
+              window: Retained<NSWindow>,
+              /// AppKit is through, but the window may still be covered.
+              ending: Cell<bool>,
+              step: F,
+          }
+          
+          impl<F: Fn(FullScreenStep) + 'static> Journey<F> {
+              /// The window turns back, even if nobody has seen it in full screen yet.
+              fn leave(&self) {
+                  self.ending.set(false);
+                  (self.step)(FullScreenStep::Leaving);
+              }
+          
+              /// AppKit says that it is through.
+              fn end(journey: &Rc<Self>) {
+                  let keyboard = journey.window.firstResponder();
+                  let journey = Rc::clone(journey);
+                  // tao hears of it in the same way and has to be through first. Until
+                  // then, `is_fullscreen` can still be true.
+                  let next = RcBlock::new(move || {
+                      journey.give_the_keyboard_back(keyboard.as_deref());
+                      journey.ending.set(true);
+                      journey.settle_if_seen();
+                  });
+                  // SAFETY: The main queue runs the block on the main thread, where it was
+                  // made, so nothing it holds ever leaves that thread.
+                  unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&next) };
+              }
+          
+              /// After full screen, tao gives the keyboard to the view behind the pages,
+              /// where typing does nothing.
+              fn give_the_keyboard_back(&self, keyboard: Option<&NSResponder>) {
+                  let behind_the_pages = self.window.contentView();
+                  if self.window.firstResponder().as_deref()
+                      == behind_the_pages
+                          .as_deref()
+                          .map(AsRef::<NSResponder>::as_ref)
+                  {
+                      self.window.makeFirstResponder(keyboard);
+                  }
+              }
+          
+              /// `isVisible` would not do, because it is also true for a covered window.
+              fn settle_if_seen(&self) {
+                  let seen = self
+                      .window
+                      .occlusionState()
+                      .contains(NSWindowOcclusionState::Visible);
+                  if seen && self.ending.take() {
+                      eprintln!("LOG {:?} settled", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 1000000);
+                      (self.step)(FullScreenStep::Settled);
+                  }
+              }
+          }
           END_OF_FILE
-          [[ $HOW == old ]] || git apply fix.patch
-          cat >src-tauri/tests/full_screen.rs <<'END_OF_FILE'
-          #![allow(dead_code, unused_imports, clippy::all)]
+          cat >fs-planted.rs <<'END_OF_FILE'
+          //! Follows the window into full screen and out of it.
+          //!
+          //! AppKit moves a window there and back in an animation, and says when it is
+          //! through. As seen on macOS 15 and 26, a request that comes on the way is
+          //! ignored if the window is going in. If it is coming out, the window goes back
+          //! in.
+          //!
+          //! During the animation, a window of AppKit's own covers the screen. As seen on
+          //! macOS 26, it can still be there when AppKit says that it is through. If the
+          //! app is hidden then, AppKit goes on taking the covered window for a visible
+          //! one, and does not put it back on the screen when it shows the app again.
+          
+          use std::{cell::Cell, ptr::NonNull, rc::Rc};
+          
+          use block2::RcBlock;
+          use objc2::rc::Retained;
+          use objc2_app_kit::{
+              NSResponder, NSWindow, NSWindowDidChangeOcclusionStateNotification,
+              NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
+              NSWindowOcclusionState, NSWindowStyleMask, NSWindowWillExitFullScreenNotification,
+          };
+          use objc2_foundation::{
+              NSNotification, NSNotificationCenter, NSNotificationName, NSOperationQueue,
+          };
+          use tauri::{Runtime, Window};
+          
+          use super::main_window::native_window;
+          
+          /// Lets the window leave full screen, unless it is already on its way out. While
+          /// it is still on its way in, this does nothing.
+          ///
+          /// Tauri's `set_fullscreen(false)` would do more, but `is_fullscreen` is false
+          /// from then on, although the window has yet to leave. This way it stays true
+          /// until macOS says that the window is back.
+          pub(crate) fn leave_full_screen<R: Runtime>(window: &Window<R>) -> Result<(), String> {
+              let window = native_window(window)?;
+              // AppKit takes this mark away as soon as the window begins to leave.
+              if window.styleMask().contains(NSWindowStyleMask::FullScreen) {
+                  window.toggleFullScreen(None);
+              }
+              Ok(())
+          }
+          
+          /// A step of the window on its way into full screen or back.
+          #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+          pub(crate) enum FullScreenStep {
+              /// The window begins to leave full screen.
+              Leaving,
+              /// The window has arrived in full screen, or is back from it and can be seen.
+              Settled,
+          }
+          
+          /// Calls `step` on the main thread each time the window takes one.
+          pub(crate) fn follow_full_screen<R: Runtime>(
+              window: &Window<R>,
+              step: impl Fn(FullScreenStep) + 'static,
+          ) -> Result<(), String> {
+              let journey = Rc::new(Journey {
+                  window: native_window(window)?,
+                  covered: Cell::new(false),
+                  step,
+              });
+              let center = NSNotificationCenter::defaultCenter();
+              let follow = |name: &NSNotificationName, react: fn(&Rc<Journey<_>>)| {
+                  let traveller = Rc::clone(&journey);
+                  let block = RcBlock::new(move |_: NonNull<NSNotification>| react(&traveller));
+                  // SAFETY: AppKit posts these on the main thread. Without a queue the block
+                  // runs right there, so nothing it holds ever leaves the main thread. The
+                  // center keeps it as long as the app runs.
+                  unsafe {
+                      center.addObserverForName_object_queue_usingBlock(
+                          Some(name),
+                          Some(&journey.window),
+                          None,
+                          &block,
+                      );
+                  }
+              };
+              // SAFETY: These are constants of AppKit.
+              unsafe {
+                  follow(NSWindowDidEnterFullScreenNotification, Journey::arrive);
+                  follow(NSWindowWillExitFullScreenNotification, Journey::leave);
+                  follow(NSWindowDidExitFullScreenNotification, Journey::come_back);
+                  follow(NSWindowDidChangeOcclusionStateNotification, Journey::look);
+              }
+              Ok(())
+          }
+          
+          /// The window on its way into full screen and back.
+          struct Journey<F> {
+              window: Retained<NSWindow>,
+              /// The window is back, but AppKit's own can still cover it.
+              covered: Cell<bool>,
+              step: F,
+          }
+          
+          impl<F: Fn(FullScreenStep) + 'static> Journey<F> {
+              fn arrive(journey: &Rc<Self>) {
+                  journey.next(|journey| (journey.step)(FullScreenStep::Settled));
+              }
+          
+              fn leave(journey: &Rc<Self>) {
+                  (journey.step)(FullScreenStep::Leaving);
+              }
+          
+              fn come_back(journey: &Rc<Self>) {
+                  let keyboard = journey.window.firstResponder();
+                  journey.next(move |journey| {
+                      journey.give_the_keyboard_back(keyboard.as_deref());
+                      journey.covered.set(true);
+                      journey.settle_if_seen();
+                  });
+              }
+          
+              fn look(journey: &Rc<Self>) {
+                  journey.next(Self::settle_if_seen);
+              }
+          
+              /// Leaves AppKit alone until it is through with what it has just announced.
+              /// tao, which hears of it in the same way, is through by then as well. Until
+              /// then, `is_fullscreen` can still be true.
+              fn next(self: &Rc<Self>, act: impl Fn(&Self) + 'static) {
+                  let journey = Rc::clone(self);
+                  let block = RcBlock::new(move || act(&journey));
+                  // SAFETY: The main queue runs the block on the main thread, where it was
+                  // made, so nothing it holds ever leaves that thread.
+                  unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&block) };
+              }
+          
+              /// `isVisible` would not do, because it is also true for a covered window.
+              fn settle_if_seen(&self) {
+                  let seen = self
+                      .window
+                      .occlusionState()
+                      .contains(NSWindowOcclusionState::Visible);
+                  let _ = seen;
+                  if self.covered.take() {
+                      (self.step)(FullScreenStep::Settled);
+                  }
+              }
+          
+              /// After full screen, tao gives the keyboard to the view behind the pages,
+              /// where typing does nothing.
+              fn give_the_keyboard_back(&self, keyboard: Option<&NSResponder>) {
+                  let behind_the_pages = self.window.contentView();
+                  if self.window.firstResponder().as_deref()
+                      == behind_the_pages
+                          .as_deref()
+                          .map(AsRef::<NSResponder>::as_ref)
+                  {
+                      self.window.makeFirstResponder(keyboard);
+                  }
+              }
+          }
+          END_OF_FILE
+          cat >fs-now.rs <<'END_OF_FILE'
+          //! Follows the window into full screen and out of it.
+          //!
+          //! AppKit moves a window there and back in an animation, and says when it is
+          //! through. As seen on macOS 15 and 26, a request that comes on the way is
+          //! ignored if the window is going in. If it is coming out, the window goes back
+          //! in.
+          //!
+          //! During the animation, a window of AppKit's own covers the screen. As seen on
+          //! macOS 26, it can still be there when AppKit says that it is through. If the
+          //! app is hidden then, AppKit goes on taking the covered window for a visible
+          //! one, and does not put it back on the screen when it shows the app again.
+          
+          use std::{cell::Cell, ptr::NonNull, rc::Rc};
+          
+          use block2::RcBlock;
+          use objc2::rc::Retained;
+          use objc2_app_kit::{
+              NSResponder, NSWindow, NSWindowDidChangeOcclusionStateNotification,
+              NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
+              NSWindowOcclusionState, NSWindowStyleMask, NSWindowWillExitFullScreenNotification,
+          };
+          use objc2_foundation::{
+              NSNotification, NSNotificationCenter, NSNotificationName, NSOperationQueue,
+          };
+          use tauri::{Runtime, Window};
+          
+          use super::main_window::native_window;
+          
+          /// Lets the window leave full screen, unless it is already on its way out. While
+          /// it is still on its way in, this does nothing.
+          ///
+          /// Tauri's `set_fullscreen(false)` would do more, but `is_fullscreen` is false
+          /// from then on, although the window has yet to leave. This way it stays true
+          /// until macOS says that the window is back.
+          pub(crate) fn leave_full_screen<R: Runtime>(window: &Window<R>) -> Result<(), String> {
+              let window = native_window(window)?;
+              // AppKit takes this mark away as soon as the window begins to leave.
+              if window.styleMask().contains(NSWindowStyleMask::FullScreen) {
+                  eprintln!("LOG {:?} asks to leave", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 1000000);
+                  window.toggleFullScreen(None);
+              }
+              Ok(())
+          }
+          
+          /// A step of the window on its way into full screen or back.
+          #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+          pub(crate) enum FullScreenStep {
+              /// The window begins to leave full screen.
+              Leaving,
+              /// The window has arrived in full screen, or is back from it and can be seen.
+              Settled,
+          }
+          
+          /// Calls `step` on the main thread each time the window takes one.
+          pub(crate) fn follow_full_screen<R: Runtime>(
+              window: &Window<R>,
+              step: impl Fn(FullScreenStep) + 'static,
+          ) -> Result<(), String> {
+              let journey = Rc::new(Journey {
+                  window: native_window(window)?,
+                  covered: Cell::new(false),
+                  step,
+              });
+              let center = NSNotificationCenter::defaultCenter();
+              let follow = |name: &NSNotificationName, react: fn(&Rc<Journey<_>>)| {
+                  let traveller = Rc::clone(&journey);
+                  let block = RcBlock::new(move |_: NonNull<NSNotification>| react(&traveller));
+                  // SAFETY: AppKit posts these on the main thread. Without a queue the block
+                  // runs right there, so nothing it holds ever leaves the main thread. The
+                  // center keeps it as long as the app runs.
+                  unsafe {
+                      center.addObserverForName_object_queue_usingBlock(
+                          Some(name),
+                          Some(&journey.window),
+                          None,
+                          &block,
+                      );
+                  }
+              };
+              // SAFETY: These are constants of AppKit.
+              unsafe {
+                  follow(NSWindowDidEnterFullScreenNotification, Journey::arrive);
+                  follow(NSWindowWillExitFullScreenNotification, Journey::leave);
+                  follow(NSWindowDidExitFullScreenNotification, Journey::come_back);
+                  follow(NSWindowDidChangeOcclusionStateNotification, Journey::look);
+              }
+              Ok(())
+          }
+          
+          /// The window on its way into full screen and back.
+          struct Journey<F> {
+              window: Retained<NSWindow>,
+              /// The window is back, but AppKit's own can still cover it.
+              covered: Cell<bool>,
+              step: F,
+          }
+          
+          impl<F: Fn(FullScreenStep) + 'static> Journey<F> {
+              fn arrive(journey: &Rc<Self>) {
+                  journey.next(|journey| (journey.step)(FullScreenStep::Settled));
+              }
+          
+              fn leave(journey: &Rc<Self>) {
+                  (journey.step)(FullScreenStep::Leaving);
+              }
+          
+              fn come_back(journey: &Rc<Self>) {
+                  let keyboard = journey.window.firstResponder();
+                  journey.next(move |journey| {
+                      journey.give_the_keyboard_back(keyboard.as_deref());
+                      journey.covered.set(true);
+                      journey.settle_if_seen();
+                  });
+              }
+          
+              fn look(journey: &Rc<Self>) {
+                  journey.next(Self::settle_if_seen);
+              }
+          
+              /// Leaves AppKit alone until it is through with what it has just announced.
+              /// tao, which hears of it in the same way, is through by then as well. Until
+              /// then, `is_fullscreen` can still be true.
+              fn next(self: &Rc<Self>, act: impl Fn(&Self) + 'static) {
+                  let journey = Rc::clone(self);
+                  let block = RcBlock::new(move || act(&journey));
+                  // SAFETY: The main queue runs the block on the main thread, where it was
+                  // made, so nothing it holds ever leaves that thread.
+                  unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&block) };
+              }
+          
+              /// `isVisible` would not do, because it is also true for a covered window.
+              fn settle_if_seen(&self) {
+                  let seen = self
+                      .window
+                      .occlusionState()
+                      .contains(NSWindowOcclusionState::Visible);
+                  if seen && self.covered.take() {
+                      (self.step)(FullScreenStep::Settled);
+                  }
+              }
+          
+              /// After full screen, tao gives the keyboard to the view behind the pages,
+              /// where typing does nothing.
+              fn give_the_keyboard_back(&self, keyboard: Option<&NSResponder>) {
+                  let behind_the_pages = self.window.contentView();
+                  if self.window.firstResponder().as_deref()
+                      == behind_the_pages
+                          .as_deref()
+                          .map(AsRef::<NSResponder>::as_ref)
+                  {
+                      self.window.makeFirstResponder(keyboard);
+                  }
+              }
+          }
+          END_OF_FILE
+          cat >test-log.rs <<'END_OF_FILE'
           //! Closes a real window in full screen.
           //!
           //! macOS can leave the window of a hidden application in full screen, and can
@@ -587,7 +746,7 @@ jobs:
           
           /// What `closing` takes from the rest of Prompter.
           mod platform {
-              pub(crate) use crate::full_screen::{leave_full_screen, when_full_screen_settles};
+              pub(crate) use crate::full_screen::{follow_full_screen, leave_full_screen, FullScreenStep};
           }
           
           /// Stands in for the settings, where Prompter saves the frame at this moment.
@@ -613,9 +772,10 @@ jobs:
           use block2::RcBlock;
           use objc2::{sel, MainThreadMarker};
           use objc2_app_kit::{
-              NSApplication, NSApplicationDidHideNotification, NSApplicationDidUnhideNotification, NSWindow,
-              NSWindowCollectionBehavior, NSWindowDidEnterFullScreenNotification,
-              NSWindowDidExitFullScreenNotification, NSWindowWillEnterFullScreenNotification,
+              NSApplication, NSApplicationDidHideNotification, NSApplicationDidUnhideNotification,
+              NSApplicationWillHideNotification, NSWindow, NSWindowCollectionBehavior,
+              NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
+              NSWindowOcclusionState, NSWindowWillEnterFullScreenNotification,
               NSWindowWillExitFullScreenNotification,
           };
           use objc2_foundation::{NSNotification, NSNotificationCenter};
@@ -652,6 +812,7 @@ jobs:
           const ARRIVED: &str = "in full screen";
           const COMING_OUT: &str = "coming out of full screen";
           const BACK: &str = "back from full screen";
+          const TOO_SOON: &str = "about to be hidden while the window cannot be seen";
           const HIDDEN: &str = "hidden";
           const SHOWN: &str = "shown";
           
@@ -667,7 +828,9 @@ jobs:
           
           impl Events {
               fn add(&self, event: impl Into<String>) {
-                  self.list().push(event.into());
+                  let event = event.into();
+                  eprintln!("LOG {:?} {event}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 1000000);
+                  self.list().push(event);
               }
           
               fn has(&self, event: &str) -> bool {
@@ -692,7 +855,7 @@ jobs:
               let (sender, outcome) = mpsc::channel();
               tauri::Builder::default()
                   .manage(Events::default())
-                  .manage(closing::PendingClose::default())
+                  .manage(closing::Closing::default())
                   .on_window_event(|window, event| {
                       if let WindowEvent::CloseRequested { api, .. } = event {
                           api.prevent_close();
@@ -704,29 +867,22 @@ jobs:
                           .position(120.0, 130.0)
                           .inner_size(400.0, 300.0)
                           .build()?;
-                      if std::env::args().any(|arg| arg == "big") {
-                          let native = main_window::native_window(&window)?;
-                          let screen = native.screen().expect("a screen");
-                          native.setFrame_display(screen.visibleFrame(), true);
-                      }
-          
                       let page = window.add_child(
                           WebviewBuilder::new("page", WebviewUrl::default()),
                           LogicalPosition::new(0.0, 0.0),
                           LogicalSize::new(400.0, 300.0),
                       )?;
-                      page.set_auto_resize(true)?;
                       follow_the_user(&window)?;
                       hidden_app::rest_while_hidden(&window)?;
-                      closing::wait_for_full_screen(&window)?;
+                      closing::follow_full_screen(&window)?;
                       app_menu::let_appkit_check_the_app_menu()?;
                       note_events(app.handle());
-                      stress::follow(&window);
+                      note_a_hide_too_soon(app.handle(), &window)?;
           
                       let app = app.handle().clone();
                       thread::spawn(move || {
                           sender
-                              .send(stress::run(&app, &window, &page))
+                              .send(the_window_comes_back(&app, &window, &page))
                               .expect("`main` waits for the outcome");
                           app.exit(0);
                       });
@@ -943,199 +1099,51 @@ jobs:
               }
           }
           
-          mod stress {
-              use super::*;
-              use objc2::{msg_send, rc::Retained, runtime::AnyObject, MainThreadOnly};
-              use objc2_app_kit::{NSWindowOcclusionState, NSWindowStyleMask};
-              use objc2_foundation::{NSArray, NSNumber, NSString};
-              use std::{collections::BTreeMap, ffi::{c_char, c_void, CStr}, process::Command, sync::atomic::{AtomicU8, Ordering}, sync::OnceLock};
-          
-              extern "C" {
-                  fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
-                  fn dlopen(name: *const c_char, mode: i32) -> *mut c_void;
-              }
-              static START: OnceLock<Instant> = OnceLock::new();
-              static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
-              /// 0: nothing by itself, 1: hide in the message that the window is back, 2: hide when the desktop has changed.
-              static MODE: AtomicU8 = AtomicU8::new(0);
-              static QUIET: OnceLock<bool> = OnceLock::new();
-          
-              fn find(name: &CStr) -> *mut c_void {
-                  unsafe { dlsym(dlopen(c"/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight".as_ptr(), 1), name.as_ptr()) }
-              }
-              fn spaces(window: &NSWindow) -> String {
-                  unsafe {
-                      let connection: extern "C" fn() -> i32 = std::mem::transmute(find(c"SLSMainConnectionID"));
-                      let active: extern "C" fn(i32) -> u64 = std::mem::transmute(find(c"SLSGetActiveSpace"));
-                      let copy: extern "C" fn(i32, i32, *const NSArray<NSNumber>) -> *mut NSArray<NSNumber> = std::mem::transmute(find(c"SLSCopySpacesForWindows"));
-                      let numbers = NSArray::from_retained_slice(&[NSNumber::new_isize(window.windowNumber())]);
-                      let on = Retained::from_raw(copy(connection(), 7, &*numbers)).map(|all| all.iter().map(|n| n.as_i64().to_string()).collect::<Vec<_>>().join(",")).unwrap_or_default();
-                      format!("on=[{on}] shown={}", active(connection()))
+          /// AppKit covers the window during its animation, and a moment longer. macOS 26
+          /// can lose the window if the application is hidden then. That is rare, so this
+          /// looks for the cause and does not wait for the loss.
+          fn note_a_hide_too_soon(app: &AppHandle, window: &Window) -> Result<(), String> {
+              let window = main_window::native_window(window)?;
+              let app = app.clone();
+              let look = RcBlock::new(move |_: NonNull<NSNotification>| {
+                  let state = window.occlusionState();
+                  if !state.contains(NSWindowOcclusionState::Visible) {
+                      app.state::<Events>().add(TOO_SOON);
                   }
+              });
+              // SAFETY: This is a constant of AppKit, which posts it on the main thread.
+              // Without a queue the block runs right there, so the window never leaves it.
+              unsafe {
+                  NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+                      Some(NSApplicationWillHideNotification),
+                      None,
+                      None,
+                      &look,
+                  );
               }
-              fn state(window: &NSWindow) -> String {
-                  let app = NSApplication::sharedApplication(window.mtm());
-                  let frame = window.frame();
-                  format!(
-                      "visible={} key={} appkey={} seen={} full={} activespace={} zoomed={} {} frame={},{} {}x{} | hidden={} active={}",
-                      window.isVisible() as u8, window.isKeyWindow() as u8, (app.keyWindow().as_deref() == Some(window)) as u8,
-                      window.occlusionState().contains(NSWindowOcclusionState::Visible) as u8, window.styleMask().contains(NSWindowStyleMask::FullScreen) as u8,
-                      window.isOnActiveSpace() as u8, window.isZoomed() as u8, spaces(window), frame.origin.x, frame.origin.y, frame.size.width, frame.size.height,
-                      app.isHidden() as u8, app.isActive() as u8,
-                  ) + &app.windows().iter().filter(|window| window.class().name().to_string_lossy().contains("Overlay")).map(|window| format!(" | cover {}", if window.isVisible() { "UP" } else { "down" })).collect::<String>()
-              }
-              fn write(line: String) {
-                  let at = START.get_or_init(Instant::now).elapsed().as_millis();
-                  LOG.lock().unwrap().push(format!("{at:>7} {line}"));
-              }
-              pub fn follow(window: &Window) {
-                  let quiet = *QUIET.get_or_init(|| std::env::args().any(|arg| arg == "quiet"));
-                  let native = main_window::native_window(window).unwrap();
-                  unsafe {
-                      let workspace: Retained<AnyObject> = msg_send![objc2::class!(NSWorkspace), sharedWorkspace];
-                      let its_center: Retained<NSNotificationCenter> = msg_send![&*workspace, notificationCenter];
-                      for (center, names) in [
-                          (NSNotificationCenter::defaultCenter(), &["NSWindowWillEnterFullScreenNotification", "NSWindowDidEnterFullScreenNotification", "NSWindowWillExitFullScreenNotification", "NSWindowDidExitFullScreenNotification", "NSWindowDidBecomeKeyNotification", "NSWindowDidResignKeyNotification", "NSApplicationWillHideNotification", "NSApplicationDidHideNotification", "NSApplicationWillUnhideNotification", "NSApplicationDidUnhideNotification", "NSApplicationDidBecomeActiveNotification", "NSApplicationDidResignActiveNotification", "NSWindowDidChangeOcclusionStateNotification", "NSWindowDidResizeNotification", "NSWindowDidMoveNotification", "NSApplicationDidChangeScreenParametersNotification"][..]),
-                          (its_center, &["NSWorkspaceActiveSpaceDidChangeNotification"][..]),
-                      ] {
-                          for name in names {
-                              let native = native.clone();
-                              let block = RcBlock::new(move |_: NonNull<NSNotification>| {
-                                  if quiet { write(name.replace("Notification", "")); } else { write(format!("{}: {}", name.replace("Notification", ""), state(&native))); }
-                                  let hide = match MODE.load(Ordering::SeqCst) {
-                                      1 => name.contains("DidExitFull"),
-                                      2 => name.contains("ActiveSpaceDid"),
-                                      _ => false,
-                                  };
-                                  if hide {
-                                      MODE.store(0, Ordering::SeqCst);
-                                      NSApplication::sharedApplication(native.mtm()).hide(None);
-                                  }
-                              });
-                              std::mem::forget(center.addObserverForName_object_queue_usingBlock(Some(&NSString::from_str(name)), None, None, &block));
-                          }
-                      }
-                  }
-              }
-              fn on_main<T: Send + 'static>(window: &Window, ask: impl FnOnce(&NSWindow) -> T + Send + 'static) -> T {
-                  let (sender, answer) = mpsc::channel();
-                  let asked = window.clone();
-                  window.run_on_main_thread(move || { let _ = sender.send(ask(&main_window::native_window(&asked).unwrap())); }).unwrap();
-                  answer.recv().unwrap()
-              }
-              fn soon(window: &Window, seconds: f32, ask: impl Fn(&NSWindow) -> bool + Send + Copy + 'static) -> bool {
-                  let end = Instant::now() + Duration::from_secs_f32(seconds);
-                  while Instant::now() < end {
-                      if on_main(window, ask) { return true; }
-                      thread::sleep(Duration::from_millis(40));
-                  }
-                  false
-              }
-              fn room(window: &NSWindow) -> String {
-                  let room = objc2_app_kit::NSScreen::mainScreen(window.mtm()).unwrap().visibleFrame();
-                  format!("{},{} {}x{}", room.origin.x, room.origin.y, room.size.width, room.size.height)
-              }
-              /// Fills the room above the Dock again, as in the packaged app.
-              fn fill(window: &NSWindow) {
-                  window.setFrame_display(window.screen().unwrap().visibleFrame(), true);
-              }
-              fn there(window: &NSWindow) -> bool {
-                  window.isVisible() && window.isOnActiveSpace() && window.occlusionState().contains(NSWindowOcclusionState::Visible)
-              }
-              fn hidden(window: &NSWindow) -> bool { NSApplication::sharedApplication(window.mtm()).isHidden() }
-              fn events(line: &str) -> String {
-                  let out = Command::new("osascript").arg("-e").arg(format!("tell application \"System Events\" to {line}")).output().unwrap();
-                  format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)).trim().replace('\n', " ")
-              }
-              pub fn run(app: &AppHandle, window: &Window, page: &Webview) -> Outcome<()> {
-                  let me = format!("(first process whose unix id is {})", std::process::id());
-                  wait_for_page(page, || { window.set_focus()?; page.set_focus()?; page.eval(WRITE) })?;
-                  let end = Instant::now() + Duration::from_secs(420);
-                  let mix = std::env::args().any(|arg| arg == "mix");
-                  let plan: &[&str] = if mix { &["real", "back", "space", "100", "real", "300", "back", "450", "space", "550", "600", "650"] } else if std::env::args().any(|arg| arg == "dock") { &["slow0", "slow100", "slow300", "slow700", "slow1500", "slow300"] } else { &["real"] };
-                  let mut table: BTreeMap<&str, (u32, u32)> = BTreeMap::new();
-                  for round in 0usize.. {
-                      if Instant::now() > end { break; }
-                      let mode = plan[round % plan.len()];
-                      LOG.lock().unwrap().clear();
-                      if let Some(slow) = mode.strip_prefix("slow") {
-                          page.eval(format!("globalThis.slow = {slow}; if (!globalThis.set) {{ set = true; document.documentElement.style.background = 'linear-gradient(red, blue)'; addEventListener('resize', () => {{ const end = performance.now() + slow; while (performance.now() < end); }}); }}"))?;
-                          thread::sleep(Duration::from_millis(100));
-                      }
-                      on_main(window, |window| window.toggleFullScreen(None));
-                      app.state::<Events>().take();
-                      if !soon(window, 8.0, |window| window.styleMask().contains(NSWindowStyleMask::FullScreen)) { println!("STRESS {round} {mode}: did not go in"); }
-                      wait_for(app, ARRIVED)?;
-                      thread::sleep(Duration::from_millis([200, 900, 50][round % 3]));
-                      match mode {
-                          "smaller" => { events("tell dock preferences to set dock size to 0.2"); }
-                          "larger" | "early" => { events("tell dock preferences to set dock size to 0.6"); }
-                          _ => {}
-                      }
-                      if mode != "early" { thread::sleep(Duration::from_millis(1500)); }
-                      write(format!("CLOSE {mode}, room {}", on_main(window, room)));
-                      match mode {
-                          "real" | "slow0" | "slow100" | "slow300" | "slow700" | "slow1500" | "same" | "smaller" | "larger" | "early" => on_main(window, |window| window.performClose(None)),
-                          "back" => { MODE.store(1, Ordering::SeqCst); on_main(window, |window| window.toggleFullScreen(None)) }
-                          "space" => { MODE.store(2, Ordering::SeqCst); on_main(window, |window| window.toggleFullScreen(None)) }
-                          wait => {
-                              on_main(window, |window| window.toggleFullScreen(None));
-                              thread::sleep(Duration::from_millis(wait.parse().unwrap()));
-                              on_main(window, |window| NSApplication::sharedApplication(window.mtm()).hide(None));
-                          }
-                      }
-                      if !soon(window, 8.0, hidden) { println!("STRESS {round} {mode}: not hidden"); }
-                      thread::sleep(Duration::from_millis([1000, 200, 2500, 600][round % 4]));
-                      let after = on_main(window, state);
-                      write(format!("RETURN from {after}, room {}", on_main(window, room)));
-                      if round % 5 == 4 { app.show()?; } else { events(&format!("set frontmost of {me} to true")); }
-                      let entry = table.entry(mode).or_default();
-                      entry.0 += 1;
-                      if !soon(window, 3.0, there) {
-                          entry.1 += 1;
-                          write(format!("LOST {}", on_main(window, state)));
-                          let seen = events(&format!("count windows of {me}"));
-                          write(format!("ACCESSIBILITY sees {seen} windows, front {}", events("get name of first process whose frontmost is true")));
-                          thread::sleep(Duration::from_secs(3));
-                          write(format!("LATER {}", on_main(window, state)));
-                          on_main(window, |window| window.makeKeyAndOrderFront(None));
-                          let back = soon(window, 2.0, there);
-                          write(format!("ORDERED FRONT {back} {}", on_main(window, state)));
-                          if !back {
-                              on_main(window, |window| { window.orderOut(None); window.makeKeyAndOrderFront(None) });
-                              write(format!("OUT AND FRONT {} {}", soon(window, 2.0, there), on_main(window, state)));
-                          }
-                          if entry.1 <= 3 {
-                              println!("STRESS {round} {mode} LOST, accessibility sees {seen}");
-                              for line in LOG.lock().unwrap().iter() { println!("  {line}"); }
-                          }
-                          if !there_or_finder(window, &me) { println!("STRESS {round}: cannot go on"); break; }
-                      } else if round < 8 {
-                          println!("SAMPLE {mode}");
-                          for line in LOG.lock().unwrap().iter() { println!("  {line}"); }
-                      }
-                      if on_main(window, |window| window.styleMask().contains(NSWindowStyleMask::FullScreen)) {
-                          println!("STRESS {round} {mode}: still in full screen");
-                          on_main(window, |window| window.toggleFullScreen(None));
-                          thread::sleep(Duration::from_secs(3));
-                      }
-                      window.set_focus()?;
-                      if mode != "real" { on_main(window, fill); }
-                      thread::sleep(Duration::from_millis(300));
-                  }
-                  for (mode, (all, lost)) in table { println!("STRESS total {mode}: lost {lost} of {all}"); }
-                  Ok(())
-              }
-              fn there_or_finder(window: &Window, me: &str) -> bool {
-                  if soon(window, 1.0, there) { return true; }
-                  events("set frontmost of process \"Finder\" to true");
-                  thread::sleep(Duration::from_secs(1));
-                  events(&format!("set frontmost of {me} to true"));
-                  soon(window, 3.0, there)
-              }
+              Ok(())
           }
           END_OF_FILE
-          npm run build >/dev/null
-          cargo test --locked --manifest-path src-tauri/Cargo.toml --test full_screen --no-run 2>&1 | tail -3
+          cat >variants.sh <<'END_OF_FILE'
+          #!/usr/bin/env bash
+          # Runs the full-screen test with three versions of the code.
           sw_vers -productVersion
-          cargo test --locked --manifest-path src-tauri/Cargo.toml --test full_screen -- big dock
+          cp test-log.rs src-tauri/tests/full_screen.rs
+          try() { # version, runs
+            local bad=0 run
+            cp "fs-$1.rs" src-tauri/src/platform/full_screen.rs
+            cargo test --locked --manifest-path src-tauri/Cargo.toml --test full_screen --no-run 2>&1 | grep -E "^error|Executable|Finished"
+            for ((run = 1; run <= $2; run++)); do
+              if cargo test -q --locked --manifest-path src-tauri/Cargo.toml --test full_screen >out.log 2>&1; then echo "STRESS $1 $run: well"
+              else bad=$((bad + 1)); echo "STRESS $1 $run: FAILED $(grep -E '^Error' out.log)"; ((bad < 3)) && grep -E "LOG|Error" out.log; fi
+              if ((run == 1)); then echo "LOG of $1 1"; grep LOG out.log; fi
+            done
+            echo "STRESS total $1: failed $bad of $2"
+          }
+          try planted 10
+          try now 25
+          try first 6
+          exit 0
+          END_OF_FILE
+          npm run build >/dev/null
+          bash variants.sh
