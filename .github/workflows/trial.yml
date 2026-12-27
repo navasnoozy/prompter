@@ -1,4 +1,4 @@
-# Temporary: finds out whether a redraw at the wrong moment stops the app. Removed again afterwards.
+# Temporary: finds out why the test for full screen sometimes crashes, and which exception that is. Removed again afterwards.
 name: Trial
 
 permissions:
@@ -10,16 +10,18 @@ on:
     paths: [.github/workflows/trial.yml]
 
 jobs:
-  redraw:
+  crash:
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 100
     strategy:
       fail-fast: false
       matrix:
         include:
           - { os: macos-15-intel, n: 1 }
-          - { os: macos-latest, n: 2 }
-          - { os: macos-26-intel, n: 3 }
+          - { os: macos-15-intel, n: 2 }
+          - { os: macos-15-intel, n: 3 }
+          - { os: macos-15-intel, n: 4 }
+          - { os: macos-15-intel, n: 5 }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -32,205 +34,210 @@ jobs:
       - run: npm run build
       - name: Run the test again and again
         run: |
-          cat >redraw_trial.rs <<'END_OF_FILE'
-          //! Trial: does the main thread still answer when AppKit draws inside a callback of tao?
-          #[path = "../src/app_lifecycle/closing.rs"]
-          mod closing;
-          #[path = "../src/platform/full_screen.rs"]
-          mod full_screen;
-          #[path = "../src/platform/hidden_app.rs"]
-          mod hidden_app;
-          #[path = "../src/platform/main_window.rs"]
-          mod main_window;
-          mod platform {
-              pub(crate) use crate::full_screen::{leave_full_screen, when_full_screen_settles};
-          }
-          mod window_geometry {
-              pub(crate) fn persist<R: tauri::Runtime>(_: &tauri::AppHandle<R>) {}
-          }
-          use std::{sync::mpsc, thread::sleep, time::Duration};
-          
-          use block2::RcBlock;
-          use objc2_foundation::NSOperationQueue;
-          use tauri::{
-              test::{mock_context, noop_assets},
-              AppHandle, LogicalPosition, LogicalSize, WebviewBuilder, WebviewUrl, Window, WindowBuilder,
-              WindowEvent,
-          };
-          
-          fn on(name: &str) -> bool {
-              std::env::var_os(name).is_some()
-          }
-          
-          /// Lets the next moment find something to draw.
-          fn soil(window: &Window) {
-              if on("DIRTY") {
-                  let window = main_window::native_window(window).unwrap();
-                  window.contentView().unwrap().setNeedsDisplay(true);
-              }
-          }
-          
-          fn say(window: &Window, what: &str) {
-              let native = main_window::native_window(window).unwrap();
-              let dirty = native.contentView().unwrap().needsDisplay();
-              println!(
-                  "  {what}: needs display {dirty}, visible {}",
-                  native.isVisible()
-              );
-          }
-          
-          /// On the main thread, but not inside a callback of tao, like a key of the user.
-          fn outside(work: impl Fn() + 'static) {
-              let work = RcBlock::new(work);
-              // SAFETY: a trial. The block holds only handles that may change threads.
-              unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&work) };
-          }
-          
-          fn close(window: &Window) {
-              soil(window);
-              say(window, "before the close");
-              closing::close(window);
-              say(window, "after the close");
-          }
-          
-          fn main() {
-              tauri::Builder::default()
-                  .manage(closing::PendingClose::default())
-                  .on_window_event(|window, event| {
-                      if let WindowEvent::CloseRequested { api, .. } = event {
-                          api.prevent_close();
-                          if on("FIX") {
-                              let window = window.clone();
-                              outside(move || close(&window));
-                          } else {
-                              close(window);
-                          }
-                      }
-                  })
-                  .setup(|app| {
-                      let window = WindowBuilder::new(app, "main")
-                          .position(120.0, 130.0)
-                          .inner_size(400.0, 300.0)
-                          .build()?;
-                      window.add_child(
-                          WebviewBuilder::new("page", WebviewUrl::default()),
-                          LogicalPosition::new(0.0, 0.0),
-                          LogicalSize::new(400.0, 300.0),
-                      )?;
-                      hidden_app::rest_while_hidden(&window)?;
-                      closing::wait_for_full_screen(&window)?;
-                      let app = app.handle().clone();
-                      std::thread::spawn(move || follow(&app, &window));
-                      Ok(())
-                  })
-                  .build(mock_context(noop_assets()))
-                  .unwrap()
-                  .run(|_, _| {});
-          }
-          
-          fn follow(app: &AppHandle, window: &Window) {
-              let mode = std::env::var("MODE").unwrap();
-              sleep(Duration::from_secs(3));
-              window.set_focus().unwrap();
-              if mode.starts_with("full") {
-                  let entering = window.clone();
-                  outside(move || {
-                      main_window::native_window(&entering)
-                          .unwrap()
-                          .toggleFullScreen(None)
-                  });
-                  sleep(Duration::from_secs(4));
-              }
-              answer(app, "at the start");
-              let addressed = window.clone();
-              match mode.as_str() {
-                  "window" | "full" => {
-                      outside(move || {
-                          main_window::native_window(&addressed)
-                              .unwrap()
-                              .performClose(None)
-                      });
-                  }
-                  "full-press-inside" | "window-press-inside" => window
-                      .run_on_main_thread(move || {
-                          soil(&addressed);
-                          main_window::native_window(&addressed)
-                              .unwrap()
-                              .performClose(None);
-                      })
-                      .unwrap(),
-                  "show" => {
-                      app.hide().unwrap();
-                      sleep(Duration::from_secs(2));
-                      let shown = app.clone();
-                      app.run_on_main_thread(move || {
-                          soil(&addressed);
-                          say(&addressed, "before the show");
-                          shown.show().unwrap();
-                          say(&addressed, "after the show");
-                          addressed.show().unwrap();
-                          addressed.set_focus().unwrap();
-                          say(&addressed, "after the focus");
-                      })
-                      .unwrap();
-                  }
-                  _ => unreachable!(),
-              }
-              sleep(Duration::from_secs(5));
-              answer(app, "at the end");
-              std::process::exit(0);
-          }
-          
-          fn answer(app: &AppHandle, when: &str) {
-              let (sender, answer) = mpsc::channel();
-              app.run_on_main_thread(move || {
-                  let _ = sender.send(());
-              })
-              .unwrap();
-              if answer.recv_timeout(Duration::from_secs(15)).is_ok() {
-                  return;
-              }
-              println!("HUNG {when}");
-              let id = std::process::id().to_string();
-              let _ = std::process::Command::new("sample")
-                  .args([&id, "1", "-file", "s.txt"])
-                  .output();
-              let text = std::fs::read_to_string("s.txt").unwrap_or_default();
-              let graph = text.split("Call graph:").nth(1).unwrap_or(&text);
-              for line in graph.lines().skip(1).take(110) {
-                  println!("SAMPLE {}", line.chars().take(210).collect::<String>());
-              }
-              std::process::exit(9);
-          }
+          cat >throw.patch <<'END_OF_FILE'
+          diff --git a/src-tauri/src/app_lifecycle/closing.rs b/src-tauri/src/app_lifecycle/closing.rs
+          index d026959..069229d 100644
+          --- a/src-tauri/src/app_lifecycle/closing.rs
+          +++ b/src-tauri/src/app_lifecycle/closing.rs
+          @@ -58,7 +58,10 @@ pub(crate) fn close<R: Runtime>(window: &Window<R>) {
+               // Recorded before the app hides, so a hide that fails cannot also cost the
+               // user the frame they left the window at.
+               window_geometry::persist(app);
+          -    match app.hide() {
+          +    eprintln!("LOG {} calls hide", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 10_000_000);
+          +    let hiding = app.hide();
+          +    eprintln!("LOG {} hide returned", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 10_000_000);
+          +    match hiding {
+                   // `scripts/measure-app.sh` waits for this event.
+                   Ok(()) => info!(
+                       target: "prompter::lifecycle",
+          diff --git a/src-tauri/src/platform/hidden_app.rs b/src-tauri/src/platform/hidden_app.rs
+          index c0e33b7..f0e6886 100644
+          --- a/src-tauri/src/platform/hidden_app.rs
+          +++ b/src-tauri/src/platform/hidden_app.rs
+          @@ -44,7 +44,9 @@ pub(crate) fn rest_while_hidden<R: Runtime>(window: &Window<R>) -> Result<(), St
+                       // takes it for visible, and nobody else puts it back.
+                       let hidden_by_macos = window.canHide() && !window.isMiniaturized();
+                       if hidden_by_macos && app.keyWindow().as_ref() == Some(&window) {
+          +                eprintln!("LOG {} orders out", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 10_000_000);
+                           window.orderOut(None);
+          +                eprintln!("LOG {} ordered out", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 10_000_000);
+                           taken.set(true);
+                       }
+                   } else if taken.take() {
+          diff --git a/src-tauri/tests/full_screen.rs b/src-tauri/tests/full_screen.rs
+          index d4a7453..ed4bcfb 100644
+          --- a/src-tauri/tests/full_screen.rs
+          +++ b/src-tauri/tests/full_screen.rs
+          @@ -47,7 +47,7 @@ use std::{
+           use block2::RcBlock;
+           use objc2::{sel, MainThreadMarker};
+           use objc2_app_kit::{
+          -    NSApplication, NSApplicationDidHideNotification, NSApplicationDidUnhideNotification, NSWindow,
+          +    NSApplication, NSApplicationWillHideNotification, NSApplicationDidHideNotification, NSApplicationDidUnhideNotification, NSWindow,
+               NSWindowCollectionBehavior, NSWindowDidEnterFullScreenNotification,
+               NSWindowDidExitFullScreenNotification, NSWindowWillEnterFullScreenNotification,
+               NSWindowWillExitFullScreenNotification,
+          @@ -101,7 +101,9 @@ struct Events(Mutex<Vec<String>>);
+           
+           impl Events {
+               fn add(&self, event: impl Into<String>) {
+          -        self.list().push(event.into());
+          +        let event = event.into();
+          +        eprintln!("LOG {} {event}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 10_000_000);
+          +        self.list().push(event);
+               }
+           
+               fn has(&self, event: &str) -> bool {
+          @@ -113,7 +115,7 @@ impl Events {
+               fn take(&self) -> Vec<String> {
+                   let mut known = HashSet::new();
+                   let mut events = std::mem::take(&mut *self.list());
+          -        events.retain(|event| known.insert(event.clone()));
+          +        events.retain(|event| event != "WILLHIDE" && known.insert(event.clone()));
+                   events
+               }
+           
+          @@ -123,6 +125,14 @@ impl Events {
+           }
+           
+           fn main() -> Outcome<()> {
+          +    // SAFETY: a trial.
+          +    unsafe { for number in [4, 5, 6, 8, 10, 11] { signal(number, tell_the_stack as *const () as usize); } }
+          +    unsafe { objc_setExceptionPreprocessor(tell_the_exception); }
+          +    if std::env::var_os("THROW").is_some() {
+          +        let array = objc2_foundation::NSArray::<objc2_foundation::NSString>::new();
+          +        let _: *mut objc2::runtime::AnyObject = unsafe { objc2::msg_send![&*array, objectAtIndex: 5usize] };
+          +    }
+          +    if std::env::var_os("CRASH").is_some() { unsafe { raise(4); } }
+               let (sender, outcome) = mpsc::channel();
+               tauri::Builder::default()
+                   .manage(Events::default())
+          @@ -189,7 +199,9 @@ fn the_window_comes_back(app: &AppHandle, window: &Window, page: &Webview) -> Ou
+               expect_hide_to_be(app, true)?;
+           
+               // Twice, because the second time has to find everything as it was.
+          -    for _ in 0..2 {
+          +    let rounds = std::env::var("ROUNDS").map_or(2, |rounds| rounds.parse().unwrap());
+          +    for round in 0..rounds {
+          +        eprintln!("LOG 0 ROUND {round}");
+                   send(window, |window| window.toggleFullScreen(None))?;
+                   wait_for(app, ARRIVED)?;
+                   expect(app, &[GOING_IN, ARRIVED])?;
+          @@ -221,6 +233,12 @@ fn the_window_comes_back(app: &AppHandle, window: &Window, page: &Webview) -> Ou
+           
+           /// Presses ⌘W again and again, as impatient people do.
+           fn press_close_until_hidden(app: &AppHandle, window: &Window) -> Outcome<()> {
+          +    if std::env::var_os("BURST").is_some() {
+          +        for _ in 0..8 {
+          +            window.run_on_main_thread({ let window = window.clone(); move || main_window::native_window(&window).unwrap().performClose(None) })?;
+          +            thread::sleep(POLL_INTERVAL);
+          +        }
+          +    }
+               wait_until(HIDDEN, || {
+                   send(window, |window| window.performClose(None))?;
+                   Ok(app.state::<Events>().has(HIDDEN))
+          @@ -343,6 +361,7 @@ fn send(window: &Window, order: impl FnOnce(&NSWindow) + Send + 'static) -> Outc
+                   order(&main_window::native_window(&addressed).expect("the window is open"));
+                   let _ = sender.send(());
+               })?;
+          +    if std::env::var_os("FLOOD").is_some() { return Ok(()); }
+               done.recv_timeout(TIME_LIMIT)
+                   .map_err(|_| "the main thread has not carried out an order")?;
+               Ok(())
+          @@ -365,6 +384,7 @@ fn note_events(app: &AppHandle) {
+                       (NSWindowDidEnterFullScreenNotification, ARRIVED),
+                       (NSWindowWillExitFullScreenNotification, COMING_OUT),
+                       (NSWindowDidExitFullScreenNotification, BACK),
+          +            (NSApplicationWillHideNotification, "WILLHIDE"),
+                       (NSApplicationDidHideNotification, HIDDEN),
+                       (NSApplicationDidUnhideNotification, SHOWN),
+                   ] {
+          @@ -381,3 +401,55 @@ fn note_events(app: &AppHandle) {
+                   }
+               }
+           }
+          +
+          +extern "C" {
+          +    fn signal(number: i32, handler: usize) -> usize;
+          +    fn raise(number: i32) -> i32;
+          +    fn backtrace(frames: *mut *mut std::ffi::c_void, size: i32) -> i32;
+          +    fn backtrace_symbols_fd(frames: *const *mut std::ffi::c_void, size: i32, file: i32);
+          +    fn write(file: i32, text: *const u8, size: usize) -> isize;
+          +    fn pthread_main_np() -> i32;
+          +}
+          +
+          +/// Writes down where the program crashes, and lets it crash.
+          +extern "C" fn tell_the_stack(number: i32) {
+          +    // SAFETY: a trial.
+          +    unsafe {
+          +        let text: &[u8] = if pthread_main_np() == 1 { b"CRASH on the main thread\n" } else { b"CRASH on another thread\n" };
+          +        write(2, text.as_ptr(), text.len());
+          +        let mut frames = [std::ptr::null_mut(); 100];
+          +        let count = backtrace(frames.as_mut_ptr(), 100);
+          +        backtrace_symbols_fd(frames.as_ptr(), count, 2);
+          +        write(2, b"CRASH end\n".as_ptr(), 10);
+          +        signal(number, 0);
+          +        raise(number);
+          +    }
+          +}
+          +
+          +extern "C" {
+          +    fn objc_setExceptionPreprocessor(
+          +        tell: extern "C-unwind" fn(*mut objc2::runtime::AnyObject) -> *mut objc2::runtime::AnyObject,
+          +    ) -> *const std::ffi::c_void;
+          +}
+          +
+          +/// Writes down each exception of Objective-C where it is thrown.
+          +extern "C-unwind" fn tell_the_exception(
+          +    exception: *mut objc2::runtime::AnyObject,
+          +) -> *mut objc2::runtime::AnyObject {
+          +    // SAFETY: a trial. The runtime passes a live exception, which is an NSException in AppKit.
+          +    unsafe {
+          +        let name: Option<objc2::rc::Retained<objc2_foundation::NSString>> = objc2::msg_send![exception, name];
+          +        let reason: Option<objc2::rc::Retained<objc2_foundation::NSString>> = objc2::msg_send![exception, reason];
+          +        eprintln!(
+          +            "THROWN {} {}: {}",
+          +            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 10_000_000,
+          +            name.map_or_else(String::new, |name| name.to_string()),
+          +            reason.map_or_else(String::new, |reason| reason.to_string()),
+          +        );
+          +        let mut frames = [std::ptr::null_mut(); 100];
+          +        let count = backtrace(frames.as_mut_ptr(), 100);
+          +        backtrace_symbols_fd(frames.as_ptr(), count, 2);
+          +        write(2, b"THROWN end\n".as_ptr(), 11);
+          +    }
+          +    exception
+          +}
           END_OF_FILE
-          mv redraw_trial.rs src-tauri/tests/
-          cat >redraw.toml <<'END_OF_FILE'
-          
-          [[test]]
-          name = "redraw_trial"
-          harness = false
-          END_OF_FILE
-          cat redraw.toml >>src-tauri/Cargo.toml
-          cat >redraw.sh <<'END_OF_FILE'
+          git apply throw.patch
+          cat >throw.sh <<'END_OF_FILE'
           #!/usr/bin/env bash
-          # Every way to close and show the window, with and without something to draw.
-          sw_vers -productVersion; sysctl -n hw.ncpu
-          cargo test --locked --manifest-path src-tauri/Cargo.toml --test redraw_trial --no-run 2>&1 | tee build.log | grep -E "^error"
-          program="$(sed -nE "s/.*Executable tests\/redraw_trial.*\((.*)\).*/\1/p" build.log)"
-          [[ $program == /* ]] || program="$PWD/$program"; [[ -x $program ]] || { cat build.log; exit 1; }
-          for round in 1 2 3; do
-            for mode in window full show window-press-inside full-press-inside; do
-              for with in "" "DIRTY=1" "DIRTY=1 FIX=1"; do
-                echo "TRY $round $mode $with"
-                env MODE="$mode" $with "$program" >out.log 2>&1 & pid=$!
-                for ((n = 0; n < 160; n++)); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
-                kill -9 "$pid" 2>/dev/null && echo "  killed"; wait "$pid" 2>/dev/null; status=$?
-                if ((round == 1)); then grep -v "^SAMPLE" out.log | head -30; fi
-                if ((status != 0)) && [[ ! -e "seen-$mode-$with" ]]; then touch "seen-$mode-$with"; grep "^SAMPLE" out.log | head -100; fi
-                echo "RESULT $mode $with: $status $(grep HUNG out.log)"
-              done
+          # Runs the full-screen test again and again, and shows the report of macOS when it crashes.
+          sw_vers -productVersion; end=$((SECONDS + $1))
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --test full_screen --no-run 2>&1 | tee build.log | grep -E "^error"
+          program="$(sed -nE "s/.*Executable tests\/full_screen.*\((.*)\).*/\1/p" build.log)"
+          [[ $program == /* && -x $program ]] || program="$PWD/src-tauri/${program#"$PWD"/}"; [[ -x $program ]] || program="$PWD/${program#"$PWD"/src-tauri/}"; [[ -x $program ]] || { cat build.log; exit 1; }
+          THROW=1 "$program" 2>&1 | grep -A6 "^THROWN" | head -8 | cut -c1-200
+          run=0 crashed=0 failed=0 hung=0 paced=0 burst=0; : >known
+          while ((SECONDS < end && crashed < 6)); do
+            run=$((run + 1)); killall Dock; sudo killall AppleSpell NSSpellServer cfprefsd TextInputMenuAgent 2>/dev/null; sudo purge; sleep 4
+            if ((run % 2 == 0)); then kind=paced; ROUNDS=15 "$program" >out.log 2>&1 & else kind=burst; BURST=1 ROUNDS=15 "$program" >out.log 2>&1 & fi
+            pid=$!; limit=$((SECONDS + 420)); while kill -0 "$pid" 2>/dev/null && ((SECONDS < limit)); do sleep 0.5; done
+            if kill -0 "$pid" 2>/dev/null; then hung=$((hung + 1)); echo "STRESS $run $kind: hung"; sudo sample "$pid" 2 -file s.txt >/dev/null 2>&1; sed -n '/^Call graph/,/^Total number/p' s.txt | cut -c1-230 | head -200; kill -9 "$pid"; fi
+            wait "$pid"; status=$?; hides="$(grep -cE '^LOG [0-9]+ hidden' out.log)"
+            if [[ $kind == paced ]]; then paced=$((paced + hides)); else burst=$((burst + hides)); fi
+            echo "RUN $kind $status, $hides times hidden"
+            grep '^THROWN [0-9]' out.log | sed -E 's/^THROWN [0-9]+ //; s/0x[0-9a-f]+/0x/g; s/[0-9]+/N/g' | sort -u | while read -r text; do
+              grep -qxF "$text" known && continue; echo "$text" >>known; echo "NEW $text"
+              awk '/^THROWN [0-9]/{on=1} on{print} /^THROWN end/{on=0; if (++n==3) exit}' out.log | cut -c1-260
             done
+            if ((status == 0)); then continue; fi
+            echo "STRESS $run $kind: status $status: $(grep -E '^Error' out.log | cut -c1-300)"
+            if ((status < 128)); then failed=$((failed + 1)); continue; fi
+            crashed=$((crashed + 1)); echo "WHOLE END OF THE LOG"; tail -170 out.log | cut -c1-900
           done
+          echo "STRESS total: hung $hung, crashed $crashed, failed $failed of $run on $(sw_vers -productVersion); hidden $paced times paced, $burst times in a burst"
           exit 0
           END_OF_FILE
-          bash redraw.sh
+          bash throw.sh 4200
