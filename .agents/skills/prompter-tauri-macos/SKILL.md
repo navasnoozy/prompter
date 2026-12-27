@@ -186,7 +186,10 @@ A provider page is a remote website inside the app, so treat everything it sends
   the screen until macOS shows the app again. Ask whether the app is hidden, not whether the window is there.
 - Never hide the app while its window is in full screen or on its way there or back. The window can stay on the
   screen without the keyboard, or be lost. `app_lifecycle/closing.rs` waits until macOS says that the window is
-  back.
+  back and that it can be seen. The first message alone is too soon: a window of AppKit's own can still cover
+  the screen, and `isVisible` does not tell.
+- Do not move, hide or toggle a window from inside a message of AppKit about it. Let the main queue run first, as
+  `platform/full_screen.rs` does. AppKit and tao are through by then.
 - `toggleFullScreen:` is ignored while the window goes into full screen, but it sends a window that is coming
   out back in. After `set_fullscreen(false)`, `is_fullscreen` is false at once, although the window has yet to
   leave **(version)**. Use `platform::leave_full_screen`.

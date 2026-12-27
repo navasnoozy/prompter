@@ -13,11 +13,12 @@
 use std::{cell::Cell, ptr::NonNull, rc::Rc};
 
 use block2::RcBlock;
-use objc2::rc::Retained;
+use objc2::{rc::Retained, runtime::AnyObject};
 use objc2_app_kit::{
-    NSResponder, NSWindow, NSWindowDidChangeOcclusionStateNotification,
-    NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
-    NSWindowOcclusionState, NSWindowStyleMask, NSWindowWillExitFullScreenNotification,
+    NSApplicationDidBecomeActiveNotification, NSResponder, NSWindow,
+    NSWindowDidChangeOcclusionStateNotification, NSWindowDidEnterFullScreenNotification,
+    NSWindowDidExitFullScreenNotification, NSWindowOcclusionState, NSWindowStyleMask,
+    NSWindowWillExitFullScreenNotification,
 };
 use objc2_foundation::{
     NSNotification, NSNotificationCenter, NSNotificationName, NSOperationQueue,
@@ -46,6 +47,9 @@ pub(crate) fn leave_full_screen<R: Runtime>(window: &Window<R>) -> Result<(), St
 pub(crate) enum FullScreenStep {
     /// The window begins to leave full screen.
     Leaving,
+    /// The window is back, but could not be seen until the user came back to the
+    /// app from another one. ⌘Tab does that without a word to Tauri.
+    Wanted,
     /// The window has arrived in full screen, or is back from it and can be seen.
     Settled,
 }
@@ -61,27 +65,44 @@ pub(crate) fn follow_full_screen<R: Runtime>(
         step,
     });
     let center = NSNotificationCenter::defaultCenter();
-    let follow = |name: &NSNotificationName, react: fn(&Rc<Journey<_>>)| {
+    let follow = |name: &NSNotificationName, of: Option<&AnyObject>, react: fn(&Rc<Journey<_>>)| {
         let traveller = Rc::clone(&journey);
         let block = RcBlock::new(move |_: NonNull<NSNotification>| react(&traveller));
         // SAFETY: AppKit posts these on the main thread. Without a queue the block
         // runs right there, so nothing it holds ever leaves the main thread. The
         // center keeps it as long as the app runs.
         unsafe {
-            center.addObserverForName_object_queue_usingBlock(
-                Some(name),
-                Some(&journey.window),
-                None,
-                &block,
-            );
+            center.addObserverForName_object_queue_usingBlock(Some(name), of, None, &block);
         }
     };
+    let window = Some(journey.window.as_ref());
     // SAFETY: These are constants of AppKit.
     unsafe {
-        follow(NSWindowDidEnterFullScreenNotification, Journey::arrive);
-        follow(NSWindowWillExitFullScreenNotification, Journey::leave);
-        follow(NSWindowDidExitFullScreenNotification, Journey::come_back);
-        follow(NSWindowDidChangeOcclusionStateNotification, Journey::look);
+        follow(
+            NSWindowDidEnterFullScreenNotification,
+            window,
+            Journey::arrive,
+        );
+        follow(
+            NSWindowWillExitFullScreenNotification,
+            window,
+            Journey::leave,
+        );
+        follow(
+            NSWindowDidExitFullScreenNotification,
+            window,
+            Journey::come_back,
+        );
+        follow(
+            NSWindowDidChangeOcclusionStateNotification,
+            window,
+            Journey::look,
+        );
+        follow(
+            NSApplicationDidBecomeActiveNotification,
+            None,
+            Journey::welcome,
+        );
     }
     Ok(())
 }
@@ -89,7 +110,7 @@ pub(crate) fn follow_full_screen<R: Runtime>(
 /// The window on its way into full screen and back.
 struct Journey<F> {
     window: Retained<NSWindow>,
-    /// The window is back, but AppKit's own can still cover it.
+    /// The window is back, but nobody has seen it yet.
     covered: Cell<bool>,
     step: F,
 }
@@ -114,6 +135,12 @@ impl<F: Fn(FullScreenStep) + 'static> Journey<F> {
 
     fn look(journey: &Rc<Self>) {
         journey.next(Self::settle_if_seen);
+    }
+
+    fn welcome(journey: &Rc<Self>) {
+        if journey.covered.get() {
+            (journey.step)(FullScreenStep::Wanted);
+        }
     }
 
     /// Leaves AppKit alone until it is through with what it has just announced.

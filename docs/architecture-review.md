@@ -467,22 +467,29 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
   *Reproduced* on macOS 15.8 and 26.7. Prompter also saved the size of the whole screen as the size of its
   window.
 - **Choice.** If the window is closed in full screen, Prompter lets it leave full screen, and hides the app when
-  macOS says that the window is back. If Prompter is opened again before that, the window stays. The frame of a
-  window in full screen is not saved, so the last normal one is kept. ⌘H does nothing in full screen: AppKit
-  checks again which commands of the app's menu can work, and it turns this one off there.
-- **Why.** After the message of macOS, the window is an ordinary one again. Hiding it, decision 17 and the way
-  back work as always, and AppKit has restored the normal frame itself. For ⌘H, macOS has a rule: in TextEdit and
-  Safari, the command is off in full screen. It was on in Prompter only because Tauri's menu library tells
-  AppKit not to check [37].
+  macOS has said two things: that the window is back, and that it can be seen [38]. If the user wants Prompter
+  again before that, the window stays. The frame of a window in full screen is not saved, so the last normal
+  one is kept. ⌘H does nothing in full screen: AppKit checks again which commands of the app's menu can work,
+  and it turns this one off there.
+- **Why.** After both messages, the window is an ordinary one again. Hiding it, decision 17 and the way back work
+  as always, and AppKit has restored the normal frame itself. The first message is not enough. For the
+  animation, AppKit covers the screen with a window of its own, and on macOS 26.7 this cover can still be there
+  when the message comes. If the app is hidden then, AppKit takes the covered window for a visible one and does
+  not put it back later: Prompter is in front, and the desktop is empty. *Reproduced:* a version that waited for
+  the first message only lost its window in 4 of 53 starts of the packaged app. In both losses that were
+  logged, the cover was there. For ⌘H, macOS has a rule: in TextEdit and Safari, the command is off in full
+  screen. It was on in Prompter only because Tauri's menu library tells AppKit not to check [37].
 - **Alternatives.** Hiding the app as soon as the window begins to leave: macOS 26 can lose the window then. A
   fixed delay: the way into full screen or back took about 0.7 seconds in most tries and 2.2 in one, so any
-  delay is a guess. Tauri's `set_fullscreen(false)`: Tauri takes the window for a normal one from then on,
+  delay is a guess. Putting a lost window back afterwards: that leaves the cause, and nobody can say what else
+  AppKit takes for true then. Tauri's `set_fullscreen(false)`: Tauri takes the window for a normal one from then on,
   although it is still on its way, and a second ⌘W hides the app too soon. ⌘H that leaves full screen like ⌘W:
   no other app does that, and it would need a command of our own in place of the one of macOS.
 - **Trade-offs.** In full screen, the app is hidden about 0.7 seconds after ⌘W, when macOS has moved the window.
   ⌘H no longer hides Prompter in full screen, which had worked if the next app had a window. If the window was
   moved, then put into full screen, and Prompter was quit there, it opens where it was before the move.
-- **Risks.** Prompter depends on the message of macOS to hide the app. After full screen, tao gives the
+- **Risks.** Prompter depends on the messages of macOS to hide the app. If another app covers the window at that
+  moment, the app is hidden only when some of the window can be seen again. After full screen, tao gives the
   keyboard to the view behind the pages [36], where typing does nothing. Prompter gives it back to the page
   that had it, but a rich editor may have forgotten where its text cursor was. While the window is on its way
   into full screen or back, for less than a second, AppKit still allows ⌘H. On the way back, macOS 26 can then
@@ -675,3 +682,5 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
 37. muda 0.19.3, `src/platform_impl/macos/mod.rs` (`create_ns_item_for_submenu`), and Apple,
     [`autoenablesItems`](https://developer.apple.com/documentation/appkit/nsmenu/autoenablesitems): without it,
     AppKit asks nobody whether a command can work.
+38. Apple, [`occlusionState`](https://developer.apple.com/documentation/appkit/nswindow/occlusionstate-swift.property):
+    whether any part of a window can be seen. `isVisible` is also true for a window that is covered completely.

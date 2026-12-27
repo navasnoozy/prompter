@@ -4,7 +4,8 @@
 //! this one on the screen and only gives the keyboard to that app. If the app is
 //! hidden while the window is on its way out, macOS 26 can lose the window. So a
 //! window that is closed in full screen leaves it first, and the app is hidden
-//! when the window is back and can be seen.
+//! when the window is back and can be seen. If the user wants the window again
+//! before that, it stays.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -29,11 +30,15 @@ pub(crate) fn follow_full_screen<R: Runtime>(window: &Window<R>) -> Result<(), S
     let followed = window.clone();
     platform::follow_full_screen(window, move |step| {
         let closing = followed.state::<Closing>();
-        closing
-            .leaving
-            .store(step == FullScreenStep::Leaving, Ordering::Release);
-        if step == FullScreenStep::Settled && closing.pending.swap(false, Ordering::AcqRel) {
-            close(&followed);
+        match step {
+            FullScreenStep::Leaving => closing.leaving.store(true, Ordering::Release),
+            FullScreenStep::Wanted => cancel(followed.app_handle()),
+            FullScreenStep::Settled => {
+                closing.leaving.store(false, Ordering::Release);
+                if closing.pending.swap(false, Ordering::AcqRel) {
+                    close(&followed);
+                }
+            }
         }
     })
 }
