@@ -10,13 +10,13 @@ on:
     paths: [.github/workflows/trial.yml]
 
 jobs:
-  ways:
+  cover:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest]
+        os: [macos-latest, macos-15-intel]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -27,78 +27,57 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
-      - name: Hide the app on its way
+      - name: Hide the app under a cover
         run: |
-          cat >ways.rs <<'END_OF_FILE'
-          //! Closes a real window in full screen.
+          cat >cover.rs <<'END_OF_FILE'
+          //! Hides a real Tauri application and shows it again.
           //!
-          //! macOS can leave the window of a hidden application in full screen, and can
-          //! lose one that is hidden on its way out. So the window has to be back before
-          //! the application is hidden. Afterwards, the user goes on where they were, in a
-          //! window of the same size. ⌘H cannot do that, so it is off in full screen.
+          //! WebKit blinks the text cursor of a page as long as the page's window is the
+          //! key window, also when nobody can see it. So a hidden application must have no
+          //! key window. When it is shown again, the user goes on where they were.
           //!
           //! AppKit needs the main thread, which the standard test harness does not give
           //! to a test, so this target has its own `main`.
           
-          #[path = "../src/platform/app_menu.rs"]
-          mod app_menu;
-          #[path = "../src/app_lifecycle/closing.rs"]
-          mod closing;
-          #[path = "../src/platform/full_screen.rs"]
-          mod full_screen;
           #[path = "../src/platform/hidden_app.rs"]
           mod hidden_app;
           #[path = "../src/platform/main_window.rs"]
           mod main_window;
           
-          /// What `closing` takes from the rest of Prompter.
-          mod platform {
-              pub(crate) use crate::full_screen::{leave_full_screen, when_full_screen_settles};
-          }
-          
-          /// Stands in for the settings, where Prompter saves the frame at this moment.
-          mod window_geometry {
-              use tauri::{AppHandle, Manager, Runtime};
-          
-              pub(crate) fn persist<R: Runtime>(app: &AppHandle<R>) {
-                  let window = app.get_window("main").expect("the window never closes");
-                  let frame = crate::frame_of(&window).expect("the window has a frame");
-                  app.state::<crate::Events>().add(format!("saved {frame}"));
-              }
-          }
-          
           use std::{
-              collections::HashSet,
               error::Error,
               ptr::NonNull,
-              sync::{mpsc, Mutex, MutexGuard, PoisonError},
+              sync::{
+                  atomic::{AtomicBool, Ordering},
+                  mpsc::{self, Receiver},
+              },
               thread,
               time::{Duration, Instant},
           };
           
           use block2::RcBlock;
-          use objc2::{sel, MainThreadMarker, MainThreadOnly};
+          use objc2::MainThreadMarker;
           use objc2_app_kit::{
-              NSApplication, NSApplicationDidHideNotification, NSApplicationDidUnhideNotification, NSWindow,
-              NSWindowCollectionBehavior, NSWindowDidEnterFullScreenNotification,
-              NSWindowDidExitFullScreenNotification, NSWindowWillEnterFullScreenNotification,
-              NSWindowWillExitFullScreenNotification,
+              NSApplication, NSApplicationDidHideNotification, NSApplicationDidUnhideNotification,
+              NSApplicationWillResignActiveNotification,
           };
-          use objc2_foundation::{NSNotification, NSNotificationCenter};
+          use objc2_foundation::{NSNotification, NSNotificationCenter, NSNotificationName};
           use tauri::{
               test::{mock_context, noop_assets},
-              AppHandle, LogicalPosition, LogicalSize, Manager, Runtime, Webview, WebviewBuilder, WebviewUrl,
-              Window, WindowBuilder, WindowEvent,
+              AppHandle, LogicalPosition, LogicalSize, Webview, WebviewBuilder, WebviewUrl, Window,
+              WindowBuilder,
           };
           
           type Outcome<T> = Result<T, Box<dyn Error + Send + Sync>>;
           
-          /// Puts the text cursor into the middle of a text box, like Prompter's own.
+          /// Puts the text cursor into the middle of a rich editor, like the providers'
+          /// own.
           const WRITE: &str = "
-              globalThis.box ??= document.documentElement.appendChild(document.createElement('textarea'));
-              box.value = 'one two three';
-              box.focus();
-              box.setSelectionRange(5, 5);
+              globalThis.editor ??= document.documentElement.appendChild(document.createElement('div'));
+              editor.contentEditable = 'true';
+              editor.textContent = 'one two three';
+              editor.focus();
+              getSelection().collapse(editor.firstChild, 5);
           ";
           
           /// Whether the page has the keyboard, whether it can be seen, and where its
@@ -107,85 +86,53 @@ jobs:
               [
                   document.hasFocus() ? 'keyboard' : 'no keyboard',
                   document.hidden ? 'hidden' : 'visible',
-                  document.activeElement === globalThis.box ? box.selectionStart : 'elsewhere',
+                  document.activeElement === globalThis.editor ? getSelection().anchorOffset : 'elsewhere',
               ].join(', ')
           ";
           const IN_USE: &str = "keyboard, visible, 5";
-          /// All a page says that is on the screen, whoever has the keyboard.
-          const SEEN: &str = "document.hidden ? 'hidden' : 'visible'";
-          
-          const GOING_IN: &str = "going into full screen";
-          const ARRIVED: &str = "in full screen";
-          const COMING_OUT: &str = "coming out of full screen";
-          const BACK: &str = "back from full screen";
-          const HIDDEN: &str = "hidden";
-          const SHOWN: &str = "shown";
+          const AT_REST: &str = "no keyboard, hidden, 5";
           
           /// Generous, because a busy CI machine can take long to open the first page.
           const TIME_LIMIT: Duration = Duration::from_secs(60);
           const POLL_INTERVAL: Duration = Duration::from_millis(50);
-          /// Longer than any animation, so that whatever still follows is noticed.
+          /// macOS moves the keyboard a moment after it hid or showed the application.
           const SETTLE_TIME: Duration = Duration::from_secs(1);
           
-          /// What has happened to the window since the last look, in this order.
-          #[derive(Default)]
-          struct Events(Mutex<Vec<String>>);
-          
-          impl Events {
-              fn add(&self, event: impl Into<String>) {
-                  self.list().push(event.into());
-              }
-          
-              fn has(&self, event: &str) -> bool {
-                  self.list().iter().any(|known| known == event)
-              }
-          
-              /// Each one only once, because nobody can tell how often ⌘W was pressed
-              /// before the application was hidden.
-              fn take(&self) -> Vec<String> {
-                  let mut known = HashSet::new();
-                  let mut events = std::mem::take(&mut *self.list());
-                  events.retain(|event| known.insert(event.clone()));
-                  events
-              }
-          
-              fn list(&self) -> MutexGuard<'_, Vec<String>> {
-                  self.0.lock().unwrap_or_else(PoisonError::into_inner)
-              }
-          }
+          /// Asks for `forget_the_window_when_asked` at the next hide.
+          static FORGET: AtomicBool = AtomicBool::new(false);
           
           fn main() -> Outcome<()> {
               let (sender, outcome) = mpsc::channel();
               tauri::Builder::default()
-                  .manage(Events::default())
-                  .manage(closing::PendingClose::default())
-                  .on_window_event(|window, event| {
-                      if let WindowEvent::CloseRequested { api, .. } = event {
-                          api.prevent_close();
-                          closing::close(window);
-                      }
-                  })
                   .setup(move |app| {
+                      // Out of sight at first, as after a quiet start at login.
                       let window = WindowBuilder::new(app, "main")
-                          .position(120.0, 130.0)
                           .inner_size(400.0, 300.0)
+                          .visible(false)
                           .build()?;
                       let page = window.add_child(
                           WebviewBuilder::new("page", WebviewUrl::default()),
                           LogicalPosition::new(0.0, 0.0),
                           LogicalSize::new(400.0, 300.0),
                       )?;
-                      follow_the_user(&window)?;
+                      // Before Prompter looks at the window, so that it finds it like this.
+                      forget_the_window_when_asked(&window)?;
                       hidden_app::rest_while_hidden(&window)?;
-                      closing::wait_for_full_screen(&window)?;
-                      app_menu::let_appkit_check_the_app_menu()?;
-                      note_events(app.handle());
+                      // SAFETY: These are constants of AppKit.
+                      let announcements = unsafe {
+                          Announcements {
+                              hidden: watch(NSApplicationDidHideNotification),
+                              shown: watch(NSApplicationDidUnhideNotification),
+                              leaving: watch(NSApplicationWillResignActiveNotification),
+                          }
+                      };
           
                       let app = app.handle().clone();
                       thread::spawn(move || {
-                          sender
-                              .send(the_window_comes_back(&app, &window, &page))
-                              .expect("`main` waits for the outcome");
+                          let outcome = the_page_rests(&app, &window, &page, &announcements)
+                              .and_then(|()| a_forgotten_window_returns(&app, &window, &page, &announcements))
+                              .and_then(|()| a_window_on_the_screen_stays(&app, &window, &announcements));
+                          sender.send(outcome).expect("`main` waits for the outcome");
                           app.exit(0);
                       });
                       Ok(())
@@ -196,293 +143,257 @@ jobs:
                   .run_return(|_, _| {});
           
               outcome.recv()??;
-              println!("full screen: a closed window leaves it first and comes back as it was");
+              println!("hidden app: the page rests and goes on where the user was");
               Ok(())
           }
           
-          /// Prompter's window moves to the Space the user is in, and full screen is one.
-          fn follow_the_user(window: &Window) -> Result<(), String> {
-              let window = main_window::native_window(window)?;
-              window.setCollectionBehavior(
-                  window.collectionBehavior() | NSWindowCollectionBehavior::MoveToActiveSpace,
-              );
-              Ok(())
-          }
+          fn the_page_rests(
+              app: &AppHandle,
+              window: &Window,
+              page: &Webview,
+              announcements: &Announcements,
+          ) -> Outcome<()> {
+              app.hide()?;
+              next(&announcements.hidden, "it has hidden the application")?;
+              app.show()?;
+              next(&announcements.shown, "it shows the application again")?;
+              thread::sleep(SETTLE_TIME);
+              if window.is_visible()? {
+                  return Err("a window that nobody has opened came with the application".into());
+              }
           
-          fn the_window_comes_back(app: &AppHandle, window: &Window, page: &Webview) -> Outcome<()> {
               // The window is still opening, so this asks until the page has it all.
-              wait_for_page(page, || {
+              window.show()?;
+              wait_for(page, IN_USE, "the window opened", || {
                   window.set_focus()?;
                   page.set_focus()?;
                   page.eval(WRITE)
               })?;
-              let normal = frame_of(window)?;
-              let saved = format!("saved {normal}");
-              expect_hide_to_be(app, true)?;
-          
-              app.state::<Events>().take();
-              let mut totals = std::collections::BTreeMap::<String, [usize; 4]>::new();
-              for round in 0..48_u64 {
-                  let (way, wait) = (["in", "out"][(round % 2) as usize], [0, 20, 60, 150, 300, 450, 600, 750][(round / 2 % 8) as usize]);
-                  send(window, |window| window.toggleFullScreen(None))?;
-                  if way == "in" {
-                      wait_for(app, GOING_IN)?;
-                  } else {
-                      wait_for(app, ARRIVED)?;
-                      thread::sleep(Duration::from_millis(500));
-                      send(window, |window| window.toggleFullScreen(None))?;
-                      wait_for(app, COMING_OUT)?;
-                  }
-                  thread::sleep(Duration::from_millis(wait));
-                  app.state::<Events>().take();
-                  println!("WAY {round} {way} {wait}: before {}", look(window)?);
-                  send(window, |window| NSApplication::sharedApplication(window.mtm()).hide(None))?;
-                  let hidden = (0..40).any(|_| { thread::sleep(POLL_INTERVAL); app.state::<Events>().has(HIDDEN) });
-                  println!("WAY {round} {way} {wait}: events {:?}, after {}", app.state::<Events>().take(), look(window)?);
-                  thread::sleep(Duration::from_millis(1500));
-                  app.show()?;
-                  thread::sleep(Duration::from_millis(1500));
-                  // Like Command-Tab: the application is active, and nobody asks for the window.
-                  send(window, |window| {
-                      #[allow(deprecated)]
-                      NSApplication::sharedApplication(window.mtm()).activateIgnoringOtherApps(true);
-                  })?;
-                  thread::sleep(Duration::from_millis(1000));
-                  let (seen, state) = (ask(page, SEEN)?, ask(page, STATE)?);
-                  let entry = totals.entry(way.into()).or_default();
-                  entry[0] += 1;
-                  entry[1] += usize::from(hidden);
-                  entry[2] += usize::from(seen != "\"visible\"");
-                  entry[3] += usize::from(!state.contains("\"keyboard"));
-                  println!("WAY {round} {way} {wait}: hidden {hidden}, page {state}, {}", look(window)?);
-                  if state != format!("\"{IN_USE}\"") { println!("STRESS {round} {way} {wait}: NOT AS BEFORE, hidden {hidden}, page {state}"); }
-                  window.set_focus()?;
-                  thread::sleep(Duration::from_millis(500));
-                  for _ in 0..5 {
-                      if !look(window)?.contains("full=true") { break; }
-                      send(window, |window| window.toggleFullScreen(None))?;
-                      thread::sleep(Duration::from_millis(3000));
-                  }
-                  page.set_focus()?;
-                  page.eval(WRITE)?;
-                  thread::sleep(Duration::from_millis(500));
-                  app.state::<Events>().take();
-              }
-              for (way, [all, hidden, unseen, mute]) in totals {
-                  println!("STRESS total {way}: {all} times, hidden {hidden}, window not back {unseen}, no keyboard {mute}");
-              }
-              if normal != "never" { return Ok(()); }
           
               // Twice, because the second time has to find everything as it was.
               for _ in 0..2 {
-                  send(window, |window| window.toggleFullScreen(None))?;
-                  wait_for(app, ARRIVED)?;
-                  expect(app, &[GOING_IN, ARRIVED])?;
-                  expect_hide_to_be(app, false)?;
-                  press_close_until_hidden(app, window)?;
-                  expect(app, &[COMING_OUT, BACK, &saved, HIDDEN])?;
-                  come_back(app, window, page, &normal)?;
+                  announcements.leaving.try_iter().for_each(drop);
+                  app.hide()?;
+                  if next(&announcements.leaving, "the application will be inactive")? {
+                      return Err("the hidden application still has a key window".into());
+                  }
+                  wait_for(page, AT_REST, "macOS hid the application", || Ok(()))?;
+                  app.show()?;
+                  // macOS need not make an application active that shows itself, so this
+                  // asks for it like Prompter. Tauri does that only for a window that is
+                  // on the screen, so the window has to come back by itself.
+                  wait_for(page, IN_USE, "macOS showed it again", || window.set_focus())?;
               }
-          
-              // Closed once on its way into full screen, which AppKit finishes first.
-              send(window, |window| window.toggleFullScreen(None))?;
-              wait_for(app, GOING_IN)?;
-              send(window, |window| window.performClose(None))?;
-              wait_for(app, HIDDEN)?;
-              expect(app, &[GOING_IN, ARRIVED, COMING_OUT, BACK, &saved, HIDDEN])?;
-              come_back(app, window, page, &normal)?;
-          
-              // Wanted back on its way out.
-              send(window, |window| window.toggleFullScreen(None))?;
-              wait_for(app, ARRIVED)?;
-              send(window, |window| window.performClose(None))?;
-              wait_for(app, COMING_OUT)?;
-              closing::cancel(app);
-              window.set_focus()?;
-              wait_for(app, BACK)?;
-              expect(app, &[GOING_IN, ARRIVED, COMING_OUT, BACK])?;
-              expect_page_and_frame(window, page, &normal)
+              Ok(())
           }
           
-          /// Presses ⌘W again and again, as impatient people do.
-          fn press_close_until_hidden(app: &AppHandle, window: &Window) -> Outcome<()> {
-              wait_until(HIDDEN, || {
-                  send(window, |window| window.performClose(None))?;
-                  Ok(app.state::<Events>().has(HIDDEN))
+          /// After full screen, macOS 26 can lose the window, and AppKit goes on taking it
+          /// for visible. So AppKit neither hides it with the application nor puts it back.
+          /// This window is not lost, but AppKit leaves it alone in the same way.
+          fn a_forgotten_window_returns(
+              app: &AppHandle,
+              window: &Window,
+              page: &Webview,
+              announcements: &Announcements,
+          ) -> Outcome<()> {
+              for round in 0..6 {
+                  let native = window.clone();
+                  window.run_on_main_thread(move || cover(&main_window::native_window(&native).unwrap()))?;
+                  thread::sleep(Duration::from_millis(700));
+                  println!("COVER {round} in front, before: {}", hit(window)?);
+                  if round % 2 == 0 { set_can_hide(window, false)?; FORGET.store(true, Ordering::Release); }
+                  app.hide()?;
+                  thread::sleep(Duration::from_millis(1200));
+                  println!("COVER {round} hidden: {}", hit(window)?);
+                  if round < 3 {
+                      app.show()?;
+                  } else {
+                      let me = format!("tell application \"System Events\" to set frontmost of (first process whose unix id is {}) to true", std::process::id());
+                      println!("COVER {round} {:?}", std::process::Command::new("osascript").args(["-e", &me]).output()?.status);
+                  }
+                  thread::sleep(Duration::from_millis(1200));
+                  println!("COVER {round} forgotten={} back, nobody asked for the window: {}", round % 2 == 0, hit(window)?);
+                  window.set_focus()?;
+                  thread::sleep(Duration::from_millis(700));
+                  println!("COVER {round} back, after set_focus: {}", hit(window)?);
+                  window.run_on_main_thread(|| COVER.with(|cover| if let Some(cover) = cover.borrow_mut().take() { cover.orderOut(None); }))?;
+                  thread::sleep(Duration::from_millis(300));
+              }
+              set_can_hide(window, false)?;
+              FORGET.store(true, Ordering::Release);
+              announcements.hidden.try_iter().for_each(drop);
+              app.hide()?;
+              next(&announcements.hidden, "it has hidden the application")?;
+              app.show()?;
+              wait_for(page, IN_USE, "AppKit forgot the window", || {
+                  window.set_focus()
               })
           }
           
-          fn come_back(app: &AppHandle, window: &Window, page: &Webview, normal: &str) -> Outcome<()> {
-              if window.is_visible()? {
-                  return Err("the window of the hidden application is still there".into());
-              }
-              app.show()?;
-              wait_for(app, SHOWN)?;
-              // Before anybody asks for the window, because asking also puts back one that
-              // macOS has lost.
-              wait_until("the window is on the screen by itself", || {
-                  Ok(ask(page, SEEN)? == "\"visible\"")
-              })?;
-              expect(app, &[SHOWN])?;
-              expect_page_and_frame(window, page, normal)
-          }
-          
-          fn expect_page_and_frame(window: &Window, page: &Webview, normal: &str) -> Outcome<()> {
-              // macOS need not make an application active that shows itself, so this asks
-              // for it like Prompter.
-              wait_for_page(page, || window.set_focus())?;
-              let frame = frame_of(window)?;
-              if frame != normal {
-                  return Err(format!("the window came back as {frame} instead of {normal}").into());
+          /// If macOS hides the application while its window goes into full screen, the
+          /// window stays on the screen, and the user goes on there. A window that cannot
+          /// be hidden stays in the same way.
+          fn a_window_on_the_screen_stays(
+              app: &AppHandle,
+              window: &Window,
+              announcements: &Announcements,
+          ) -> Outcome<()> {
+              set_can_hide(window, false)?;
+              announcements.hidden.try_iter().for_each(drop);
+              app.hide()?;
+              next(&announcements.hidden, "it has hidden the application")?;
+              if !window.is_visible()? {
+                  return Err("a window that macOS left on the screen has gone".into());
               }
               Ok(())
           }
           
-          /// Whether ⌘H works. In full screen, macOS offers it in no app.
-          fn expect_hide_to_be(app: &AppHandle, wanted: bool) -> Outcome<()> {
-              let (sender, answer) = mpsc::channel();
-              app.run_on_main_thread(move || {
-                  let _ = sender.send(hide_is_enabled());
-              })?;
-              let enabled = answer.recv()?;
-              if enabled != Some(wanted) {
-                  return Err(format!("⌘H is enabled: {enabled:?}, instead of {wanted}").into());
+          fn set_can_hide(window: &Window, can_hide: bool) -> tauri::Result<()> {
+              let changed = window.clone();
+              window.run_on_main_thread(move || {
+                  main_window::native_window(&changed)
+                      .expect("the window is open")
+                      .setCanHide(can_hide);
+              })
+          }
+          
+          /// Lets a window that AppKit has just left on the screen look like one that AppKit
+          /// should have hidden.
+          fn forget_the_window_when_asked(window: &Window) -> Result<(), String> {
+              let window = main_window::native_window(window)?;
+              let forget = RcBlock::new(move |_: NonNull<NSNotification>| {
+                  if FORGET.swap(false, Ordering::AcqRel) {
+                      window.setCanHide(true);
+                  }
+              });
+              // SAFETY: This is a constant of AppKit, which posts it on the main thread.
+              // Without a queue the block runs right there, so the window never leaves it.
+              unsafe {
+                  NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+                      Some(NSApplicationDidHideNotification),
+                      None,
+                      None,
+                      &forget,
+                  );
               }
               Ok(())
           }
           
-          /// Asks the menu like AppKit does when it opens or gets a key.
-          fn hide_is_enabled() -> Option<bool> {
-              let main_thread = MainThreadMarker::new()?;
-              let menu = NSApplication::sharedApplication(main_thread)
-                  .mainMenu()?
-                  .itemAtIndex(0)?
-                  .submenu()?;
-              menu.update();
-              let mut commands = menu.itemArray().into_iter();
-              Some(
-                  commands
-                      .find(|command| command.action() == Some(sel!(hide:)))?
-                      .isEnabled(),
-              )
+          /// What AppKit announces, and whether it names a key window of the hidden
+          /// application at that time.
+          struct Announcements {
+              hidden: Receiver<bool>,
+              shown: Receiver<bool>,
+              /// The application is about to be inactive. If it was hidden, that comes
+              /// right after `hidden`. Until then AppKit can name a hidden window, and
+              /// WebKit can ask.
+              leaving: Receiver<bool>,
           }
           
-          /// Compares what has happened, once nothing more follows.
-          fn expect(app: &AppHandle, wanted: &[&str]) -> Outcome<()> {
-              thread::sleep(SETTLE_TIME);
-              let events = app.state::<Events>().take();
-              if events != wanted {
-                  return Err(format!("this has happened: {events:?}, instead of {wanted:?}").into());
+          fn watch(announcement: &NSNotificationName) -> Receiver<bool> {
+              let (sender, receiver) = mpsc::channel();
+              let look = RcBlock::new(move |_: NonNull<NSNotification>| {
+                  let main_thread = MainThreadMarker::new().expect("AppKit posts this on the main thread");
+                  let app = NSApplication::sharedApplication(main_thread);
+                  let _ = sender.send(app.isHidden() && app.keyWindow().is_some());
+              });
+              // SAFETY: The block may run on any thread, because it holds nothing but the
+              // sender.
+              unsafe {
+                  NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+                      Some(announcement),
+                      None,
+                      None,
+                      &look,
+                  );
               }
-              Ok(())
+              receiver
           }
           
-          fn wait_for(app: &AppHandle, event: &str) -> Outcome<()> {
-              wait_until(event, || Ok(app.state::<Events>().has(event)))
+          /// Waits for an announcement. `what` tells which one is missing if none comes.
+          fn next(announcement: &Receiver<bool>, what: &str) -> Outcome<bool> {
+              announcement
+                  .recv_timeout(TIME_LIMIT)
+                  .map_err(|_| format!("macOS did not announce that {what}").into())
           }
           
-          /// Waits until the page is in use, as before.
-          fn wait_for_page(
+          /// Waits until the page is in a state and stays in it.
+          fn wait_for(
               page: &Webview,
+              wanted: &str,
+              after: &str,
               mut before_each_try: impl FnMut() -> tauri::Result<()>,
           ) -> Outcome<()> {
-              wait_until("the page is in use", || {
+              let deadline = Instant::now() + TIME_LIMIT;
+              let mut current = String::new();
+              while Instant::now() < deadline {
                   before_each_try()?;
-                  Ok(ask(page, STATE)? == format!("\"{IN_USE}\""))
-              })
+                  thread::sleep(POLL_INTERVAL);
+                  current = state(page)?;
+                  if current == wanted {
+                      thread::sleep(SETTLE_TIME);
+                      current = state(page)?;
+                      if current == wanted {
+                          return Ok(());
+                      }
+                  }
+              }
+              Err(format!("after {after}, the page has \"{current}\" instead of \"{wanted}\"").into())
           }
           
-          /// A page that is still loading says nothing.
-          fn ask(page: &Webview, question: &str) -> tauri::Result<String> {
+          /// What the page says about itself. While it is still loading, that is nothing.
+          fn state(page: &Webview) -> Outcome<String> {
               let (sender, answer) = mpsc::channel();
-              page.eval_with_callback(question, move |state| {
+              page.eval_with_callback(STATE, move |state| {
                   let _ = sender.send(state);
               })?;
-              Ok(answer.recv_timeout(SETTLE_TIME).unwrap_or_default())
-          }
-          
-          fn wait_until(what: &str, mut reached: impl FnMut() -> Outcome<bool>) -> Outcome<()> {
-              let deadline = Instant::now() + TIME_LIMIT;
-              while Instant::now() < deadline {
-                  if reached()? {
-                      return Ok(());
-                  }
-                  thread::sleep(POLL_INTERVAL);
+              match answer.recv_timeout(TIME_LIMIT) {
+                  Ok(state) => Ok(serde_json::from_str(&state)?),
+                  Err(_) => Ok(String::new()),
               }
-              Err(format!("this never came: {what}").into())
           }
           
-          fn send(window: &Window, order: impl FnOnce(&NSWindow) + Send + 'static) -> Outcome<()> {
-              let addressed = window.clone();
-              window.run_on_main_thread(move || {
-                  order(&main_window::native_window(&addressed).expect("the window is open"));
-              })?;
-              Ok(())
-          }
+          thread_local!(static COVER: std::cell::RefCell<Option<objc2::rc::Retained<objc2_app_kit::NSWindow>>> = const { std::cell::RefCell::new(None) });
           
-          fn frame_of<R: Runtime>(window: &Window<R>) -> tauri::Result<String> {
-              let (size, position) = (window.inner_size()?, window.outer_position()?);
-              Ok(format!(
-                  "{}x{} at {},{}",
-                  size.width, size.height, position.x, position.y
-              ))
-          }
-          
-          fn look(window: &Window) -> Outcome<String> {
-              let (sender, answer) = mpsc::channel();
-              send(window, move |window| {
-                  let app = NSApplication::sharedApplication(window.mtm());
-                  let _ = sender.send(format!("canhide={} visible={} full={} key={} hidden={} active={}", window.canHide(), window.isVisible(), window.styleMask().contains(objc2_app_kit::NSWindowStyleMask::FullScreen), window.isKeyWindow(), app.isHidden(), app.isActive()));
-              })?;
-              Ok(answer.recv_timeout(Duration::from_secs(20))?)
-          }
-          
-          fn note_events(app: &AppHandle) {
-              // SAFETY: These are constants of AppKit. The block may run on any thread,
-              // because it holds nothing but the app's handle and a fixed text.
+          /// Like AppKit's own: transparent, over the whole screen, on the level of the window, and it takes clicks.
+          fn cover(window: &objc2_app_kit::NSWindow) {
+              use objc2::{msg_send, rc::Retained, runtime::AnyObject, MainThreadOnly};
+              use objc2_app_kit::{NSScreen, NSWindow, NSWindowStyleMask};
+              let screen = NSScreen::mainScreen(window.mtm()).unwrap().frame();
+              // SAFETY: a trial, all on the main thread.
               unsafe {
-                  for (announcement, event) in [
-                      (NSWindowWillEnterFullScreenNotification, GOING_IN),
-                      (NSWindowDidEnterFullScreenNotification, ARRIVED),
-                      (NSWindowWillExitFullScreenNotification, COMING_OUT),
-                      (NSWindowDidExitFullScreenNotification, BACK),
-                      (NSApplicationDidHideNotification, HIDDEN),
-                      (NSApplicationDidUnhideNotification, SHOWN),
-                  ] {
-                      let app = app.clone();
-                      let note = RcBlock::new(move |_: NonNull<NSNotification>| {
-                          app.state::<Events>().add(event);
-                          if event == HIDDEN || event == GOING_IN {
-                              let window = app.get_window("main").and_then(|window| main_window::native_window(&window).ok()).unwrap();
-                              app.state::<Events>().add(format!("[{event}: canhide={} visible={} mask={}]", window.canHide(), window.isVisible(), window.styleMask().contains(objc2_app_kit::NSWindowStyleMask::FullScreen)));
-                          }
-                      });
-                      NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
-                          Some(announcement),
-                          None,
-                          None,
-                          &note,
-                      );
-                  }
+                  let cover: Retained<NSWindow> = msg_send![NSWindow::alloc(window.mtm()), initWithContentRect: screen, styleMask: NSWindowStyleMask::Borderless, backing: 2_usize, defer: false];
+                  cover.setReleasedWhenClosed(false);
+                  cover.setOpaque(false);
+                  let color: Retained<AnyObject> = msg_send![objc2::class!(NSColor), colorWithRed: 1.0_f64, green: 0.0_f64, blue: 0.0_f64, alpha: 0.5_f64];
+                  let () = msg_send![&*cover, setBackgroundColor: &*color];
+                  cover.orderFront(None);
+                  COVER.with(|kept| *kept.borrow_mut() = Some(cover));
               }
           }
+          
+          /// Which window a click in the middle of Prompter's would hit.
+          fn hit(window: &Window) -> Outcome<String> {
+              use objc2::{msg_send, MainThreadOnly};
+              let (sender, answer) = mpsc::channel();
+              let asked = window.clone();
+              window.run_on_main_thread(move || {
+                  let native = main_window::native_window(&asked).unwrap();
+                  let frame = native.frame();
+                  let point = objc2_foundation::NSPoint::new(frame.origin.x + frame.size.width / 2.0, frame.origin.y + frame.size.height / 2.0);
+                  // SAFETY: a trial, on the main thread.
+                  let number: isize = unsafe { msg_send![objc2::class!(NSWindow), windowNumberAtPoint: point, belowWindowWithWindowNumber: 0_isize] };
+                  let cover = COVER.with(|cover| cover.borrow().as_ref().map(|cover| (cover.windowNumber(), cover.isVisible())));
+                  let app = NSApplication::sharedApplication(native.mtm());
+                  let who = if number == native.windowNumber() { "PROMPTER" } else if Some(number) == cover.map(|cover| cover.0) { "THE COVER" } else { "something else" };
+                  let _ = sender.send(format!("a click hits {who}; prompter visible={}, cover {cover:?}, hidden={} active={}", native.isVisible(), app.isHidden(), app.isActive()));
+              })?;
+              Ok(answer.recv_timeout(TIME_LIMIT)?)
+          }
           END_OF_FILE
-          cat >ways.sh <<'END_OF_FILE'
-          #!/usr/bin/env bash
-          # Hides the app at many moments on the way into full screen and back, with the old and the new condition.
+          cp cover.rs src-tauri/tests/hidden_app.rs
           sw_vers -productVersion
-          H=src-tauri/src/platform/hidden_app.rs
-          cp ways.rs src-tauri/tests/full_screen.rs
-          cp $H keep.rs
-          for how in new old; do
-            cp keep.rs $H
-            [[ $how == new ]] || { sed -i '' 's/window.canHide() \&\& !window.isMiniaturized()/!window.isVisible() \&\& !window.isMiniaturized()/' $H; cmp -s $H keep.rs && echo "STRESS not planted"; }
-            echo "STRESS condition: $how"
-            cargo test --locked --manifest-path src-tauri/Cargo.toml --test full_screen 2>&1 | grep -E "^error|WAY|STRESS|^Error"
-          done
-          exit 0
-          END_OF_FILE
-          bash ways.sh
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --test hidden_app 2>&1 | grep -E "^error|^COVER|^Error|hidden app:"
 
   app:
     runs-on: macos-latest
@@ -490,7 +401,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        n: [1, 2]
+        n: [1, 2, 3]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -504,7 +415,7 @@ jobs:
         env:
           APPLE_SIGNING_IDENTITY: "-"
         run: |
-          cat >examine-probe.patch <<'END_OF_FILE'
+          cat >examine2-probe.patch <<'END_OF_FILE'
           diff --git a/src-tauri/src/app_lifecycle/mod.rs b/src-tauri/src/app_lifecycle/mod.rs
           index ac80019..f1b4daa 100644
           --- a/src-tauri/src/app_lifecycle/mod.rs
@@ -570,10 +481,10 @@ jobs:
            mod system_settings;
           diff --git a/src-tauri/src/platform/probe.rs b/src-tauri/src/platform/probe.rs
           new file mode 100644
-          index 0000000..d2e5aa2
+          index 0000000..f47479e
           --- /dev/null
           +++ b/src-tauri/src/platform/probe.rs
-          @@ -0,0 +1,83 @@
+          @@ -0,0 +1,90 @@
           +//! Temporary: writes down what happens to the window.
           +use std::{cell::RefCell, ffi::{c_char, c_void, CStr}, ptr::NonNull, sync::OnceLock, time::Instant};
           +use block2::RcBlock;
@@ -586,6 +497,7 @@ jobs:
           +    fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
           +    fn dlopen(name: *const c_char, mode: i32) -> *mut c_void;
           +}
+          +static IS_BACK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
           +static START: OnceLock<Instant> = OnceLock::new();
           +thread_local!(static LAST: RefCell<String> = const { RefCell::new(String::new()) });
           +
@@ -626,7 +538,13 @@ jobs:
           +}
           +pub(crate) fn note(what: &str, window: &NSWindow) {
           +    let state = state(window);
-          +    if what.contains("BecomeActive") || what == "IS BACK" || what.contains("OcclusionState") {
+          +    if what == "IS BACK" { IS_BACK.store(true, std::sync::atomic::Ordering::SeqCst); }
+          +    if IS_BACK.load(std::sync::atomic::Ordering::SeqCst) {
+          +        let frame = window.frame();
+          +        let point = objc2_foundation::NSPoint::new(frame.origin.x + frame.size.width / 2.0, frame.origin.y + frame.size.height / 2.0);
+          +        // SAFETY: a trial, all on the main thread.
+          +        let hit: isize = unsafe { msg_send![objc2::class!(NSWindow), windowNumberAtPoint: point, belowWindowWithWindowNumber: 0_isize] };
+          +        eprintln!("COVERDETAILS {what}: a click hits #{hit}, prompter is #{}", window.windowNumber());
           +        for other in NSApplication::sharedApplication(window.mtm()).windows() {
           +            // SAFETY: a trial, all on the main thread.
           +            let (index, own): (isize, isize) = unsafe { (msg_send![&*other, orderedIndex], msg_send![window, orderedIndex]) };
@@ -658,8 +576,8 @@ jobs:
           +    }
           +}
           END_OF_FILE
-          git apply examine-probe.patch
-          cat >examine.sh <<'END_OF_FILE'
+          git apply examine2-probe.patch
+          cat >examine2.sh <<'END_OF_FILE'
           #!/usr/bin/env bash
           # Runs check-app.sh anew each time, up to the way back from full screen, and leaves out one step.
           clang -fobjc-arc -framework AppKit look.m -o look || exit 1
@@ -683,7 +601,7 @@ jobs:
             if grep "DidExitFullScreen" "$output" | grep -q "TransitionOverlayWindow#[0-9]*:V"; then echo "EXAMINE stuck"; elif [[ -z "${CONTROL:-}" ]]; then return 0; else echo "EXAMINE control"; fi
             shot back; click_settings back
             echo "EXAMINE $(grep COVERDETAILS "$output" | tail -1)"
-            press "set position of $window to {300, 200}" || true; sleep 2; echo "EXAMINE moved $("$LOOK" "$pid")"; shot moved; click_settings moved
+            press "set position of $window to {300, 60}" || true; sleep 2; echo "EXAMINE moved $("$LOOK" "$pid")"; shot moved; click_settings moved
             press "set position of $window to {0, 31}" || true; sleep 1
             close_window; sleep 3; shot closed; bring_prompter_to_front; sleep 3
             echo "EXAMINE second return $("$LOOK" "$pid"), windows $(tell "System Events" "count windows of $prompter")"; shot second; click_settings second
@@ -719,7 +637,7 @@ jobs:
             start=$((start + 1)) result=well; [[ $start == 1 ]] && export CONTROL=1 || unset CONTROL
             bash scripts/real.sh src-tauri/target/release/bundle/macos/Prompter.app --hands-on >real.log 2>&1 || { result=FAILED; lost=$((lost + 1)); }
             if grep "DidExitFullScreen" real.log | grep -q "TransitionOverlayWindow#[0-9]*:V"; then result="$result, STUCK"; stuck=$((stuck + 1)); fi
-            echo "STRESS $1 $start: $result $(grep -E '^WELL|^LOST|^This never|saved the frame' real.log | head -1 | cut -c1-200)"; grep '^EXAMINE' real.log | sed 's/^/STRESS /' | cut -c1-400
+            echo "STRESS $1 $start: $result $(grep -E '^WELL|^LOST|^This never|saved the frame' real.log | head -1 | cut -c1-200)"; grep -E '^EXAMINE' real.log | sed 's/^/STRESS /' | cut -c1-400; if [[ $result == *STUCK* ]]; then grep COVERDETAILS real.log | sort | uniq -c | sed 's/^/STRESS /' | cut -c1-330; fi
             if [[ $result != well ]] || ((start == 1)); then sed "s/Notification//" real.log | cut -c1-120000; fi
           done
           echo "STRESS $1 failed $lost of $start, stuck $stuck on $(sw_vers -productVersion)"
@@ -748,4 +666,4 @@ jobs:
           }
           END_OF_FILE
           npm run tauri build -- --bundles app --config '{"bundle":{"targets":["app"]}}' >build.log 2>&1 || { tail -50 build.log; exit 1; }
-          bash examine.sh all 4500
+          bash examine2.sh all 4500
