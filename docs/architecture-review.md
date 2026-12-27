@@ -432,9 +432,9 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
   again, Prompter puts the window back.
 - **Why.** AppKit does not name a window that is off the screen, so WebKit gets the right answer whenever it
   asks. macOS announces both moments, for every way to close and to return. On GitHub's Intel and Apple-silicon
-  Macs, a page of Prompter went on in 107 of 285 closings before and in none of 373 now, and Prompter needs
+  Macs, a page of Prompter went on in 123 of 344 closings before and in none of 493 now, and Prompter needs
   about 0.5 % of one core with its window closed. On Apple silicon, WebKit was told to draw in a process of
-  its own, as for decision 13. In 337 returns with ⌘Tab, the Dock, a second start, a click or a command to
+  its own, as for decision 13. In 457 returns with ⌘Tab, the Dock, a second start, a click or a command to
   the app, the keyboard and the text cursor were where they had been. In the other 36, the trial had not made
   Prompter the active app, and the version before did the same. The window comes back all at once and to its
   place among the others. If it comes later than before, that could not be told from the spread.
@@ -446,10 +446,12 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
 - **Risks.** The window depends on a message of macOS to come back. It came each time: when a display was
   unplugged meanwhile, on another desktop, with Stage Manager, with an open question, and, tried on macOS 15
   only, behind an app in full screen and with an open file dialog. A window that is still on its way into the
-  Dock is left to macOS. At first it was taken as well, and when it came back, AppKit stood still for six
-  seconds. That was on GitHub's Intel Macs with macOS 26, where minimising does not end. macOS before 15 was
-  not tried. A test hides a real app, and looks for a key window at the last moment before the app is
-  inactive.
+  Dock is left to macOS. On GitHub's Intel Macs with macOS 26, minimising often does not end, and AppKit then
+  stands still for six seconds when the window is opened from the Dock. When Prompter took such a window off
+  the screen as well, this happened at every return. A page in it can go on as before, and no test looks at
+  it, because the window reaches the Dock on the Mac that runs the tests. When Prompter itself is in full
+  screen, macOS does not hide it for ⌘W or ⌘H, so this changes nothing there. macOS before 15 was not tried.
+  A test hides a real app, and looks for a key window at the last moment before the app is inactive.
 - **Migration.** None.
 
 ### Considered and left alone
@@ -499,10 +501,11 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
   in a window of the default size, and 62 % of it lies beneath the pane. But WebKit never leaves the page's
   own layer without a picture [30], and a web view cannot leave out its middle.
 - **Closing the provider's page together with the window.** It would free its memory, but an unsent text or
-  a running answer would be lost. WebKit does part of it by itself: before decision 16, all of Prompter's
-  processes together took about 0.5 % of one core with the window closed, on GitHub's Intel Macs. After
-  eight minutes the pages were put to sleep. Then it was 0.0 %, and ChatGPT's page took 110 MB instead of
-  145 to 175.
+  a running answer would be lost. WebKit does part of it by itself. On GitHub's Intel Macs, all of
+  Prompter's processes together take 0.4 to 0.9 % of one core with the window closed. After eight minutes the
+  pages are put to sleep. Then it is 0.1 % at most, and ChatGPT's page went from 165 to 106 MB on one of them
+  and from 135 to 101 on the other. In four returns after ten minutes, the page was there within 0.3 seconds
+  after macOS had shown the app, with its text and its text cursor.
 - **The provider's page in one process from the start.** WebKit begins it in one process and goes on in
   another, as it does whenever a page asks to be kept apart from others [31]. The first one is thrown away
   after about 0.5 seconds of processor time on Apple silicon and 0.1 on Intel. Only WebKit's private
