@@ -1,0 +1,152 @@
+# Temporary: finds out why the app sometimes does not get hidden after full screen. Removed again afterwards.
+name: Trial
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/trial.yml]
+
+jobs:
+  hang:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, n: 1 }
+          - { os: macos-latest, n: 2 }
+          - { os: macos-latest, n: 3 }
+          - { os: macos-15-intel, n: 4 }
+          - { os: macos-15-intel, n: 5 }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22.23.1
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Hide the app after full screen, again and again
+        run: |
+          cat >hang2.patch <<'END_OF_FILE'
+          diff --git a/src-tauri/src/app_lifecycle/closing.rs b/src-tauri/src/app_lifecycle/closing.rs
+          index d026959..069229d 100644
+          --- a/src-tauri/src/app_lifecycle/closing.rs
+          +++ b/src-tauri/src/app_lifecycle/closing.rs
+          @@ -58,7 +58,10 @@ pub(crate) fn close<R: Runtime>(window: &Window<R>) {
+               // Recorded before the app hides, so a hide that fails cannot also cost the
+               // user the frame they left the window at.
+               window_geometry::persist(app);
+          -    match app.hide() {
+          +    eprintln!("LOG {} calls hide", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 10_000_000);
+          +    let hiding = app.hide();
+          +    eprintln!("LOG {} hide returned", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 10_000_000);
+          +    match hiding {
+                   // `scripts/measure-app.sh` waits for this event.
+                   Ok(()) => info!(
+                       target: "prompter::lifecycle",
+          diff --git a/src-tauri/src/platform/hidden_app.rs b/src-tauri/src/platform/hidden_app.rs
+          index c0e33b7..f0e6886 100644
+          --- a/src-tauri/src/platform/hidden_app.rs
+          +++ b/src-tauri/src/platform/hidden_app.rs
+          @@ -44,7 +44,9 @@ pub(crate) fn rest_while_hidden<R: Runtime>(window: &Window<R>) -> Result<(), St
+                       // takes it for visible, and nobody else puts it back.
+                       let hidden_by_macos = window.canHide() && !window.isMiniaturized();
+                       if hidden_by_macos && app.keyWindow().as_ref() == Some(&window) {
+          +                eprintln!("LOG {} orders out", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 10_000_000);
+                           window.orderOut(None);
+          +                eprintln!("LOG {} ordered out", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 10_000_000);
+                           taken.set(true);
+                       }
+                   } else if taken.take() {
+          diff --git a/src-tauri/tests/full_screen.rs b/src-tauri/tests/full_screen.rs
+          index b0f73e0..4ec2c60 100644
+          --- a/src-tauri/tests/full_screen.rs
+          +++ b/src-tauri/tests/full_screen.rs
+          @@ -47,7 +47,7 @@ use std::{
+           use block2::RcBlock;
+           use objc2::{sel, MainThreadMarker};
+           use objc2_app_kit::{
+          -    NSApplication, NSApplicationDidHideNotification, NSApplicationDidUnhideNotification, NSWindow,
+          +    NSApplication, NSApplicationWillHideNotification, NSApplicationDidHideNotification, NSApplicationDidUnhideNotification, NSWindow,
+               NSWindowCollectionBehavior, NSWindowDidEnterFullScreenNotification,
+               NSWindowDidExitFullScreenNotification, NSWindowWillEnterFullScreenNotification,
+               NSWindowWillExitFullScreenNotification,
+          @@ -101,7 +101,9 @@ struct Events(Mutex<Vec<String>>);
+           
+           impl Events {
+               fn add(&self, event: impl Into<String>) {
+          -        self.list().push(event.into());
+          +        let event = event.into();
+          +        eprintln!("LOG {} {event}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 10_000_000);
+          +        self.list().push(event);
+               }
+           
+               fn has(&self, event: &str) -> bool {
+          @@ -113,7 +115,7 @@ impl Events {
+               fn take(&self) -> Vec<String> {
+                   let mut known = HashSet::new();
+                   let mut events = std::mem::take(&mut *self.list());
+          -        events.retain(|event| known.insert(event.clone()));
+          +        events.retain(|event| event != "WILLHIDE" && known.insert(event.clone()));
+                   events
+               }
+           
+          @@ -358,6 +360,7 @@ fn note_events(app: &AppHandle) {
+                       (NSWindowDidEnterFullScreenNotification, ARRIVED),
+                       (NSWindowWillExitFullScreenNotification, COMING_OUT),
+                       (NSWindowDidExitFullScreenNotification, BACK),
+          +            (NSApplicationWillHideNotification, "WILLHIDE"),
+                       (NSApplicationDidHideNotification, HIDDEN),
+                       (NSApplicationDidUnhideNotification, SHOWN),
+                   ] {
+          END_OF_FILE
+          git apply hang2.patch
+          cat >hang.sh <<'END_OF_FILE'
+          #!/usr/bin/env bash
+          # Runs the full-screen test like CI does, and looks into it when it stands still.
+          sw_vers -productVersion; end=$((SECONDS + $1))
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --test appearance --test full_screen --no-run 2>&1 | tee build.log | grep -E "^error"
+          of() { local p; p="$(sed -nE "s/.*Executable tests\/$1.*\((.*)\).*/\1/p" build.log)"; [[ $p == /* && -x $p ]] || p="$PWD/src-tauri/${p#"$PWD"/}"; [[ -x $p ]] || p="$PWD/${p#"$PWD"/src-tauri/}"; echo "$p"; }
+          first="$(of appearance)" program="$(of full_screen)"; [[ -x $first && -x $program ]] || { cat build.log; exit 1; }
+          stack() { sudo sample "$1" 2 -file s.txt >/dev/null 2>&1; echo "SAMPLE of $2"; sudo cat s.txt | sed -n '/Call graph/,/Total number/p' | awk '/Thread_/{n++} n<=1' | cut -c1-260 | head -150; }
+          once() { # name
+            local pid waited=0 status began; began="$(date '+%Y-%m-%d %H:%M:%S')"
+            "$program" >out.log 2>&1 & pid=$!
+            while kill -0 $pid 2>/dev/null; do
+              sleep 1; waited=$((waited + 1))
+              if ((waited == 40 || waited == 60)); then
+                echo "HANG $1 after $waited s"; tail -4 out.log; stack $pid "the test"
+                if ((waited == 40)); then
+                  stack "$(pgrep -x WindowServer)" WindowServer; stack "$(pgrep -x Dock)" Dock
+                  screencapture -x shot.png && sips -Z 640 shot.png --setProperty format jpeg --setProperty formatOptions 50 --out shot.jpg >/dev/null; echo "SHOT hang $(base64 -i shot.jpg | tr -d '\n')"
+                fi
+              fi
+            done
+            wait $pid; status=$?; hides="$(grep -c 'calls hide' out.log)"
+            if ((status == 0)); then echo "STRESS $1: well, $waited s, longest hide $(awk '/calls hide/{a=$2} /hide returned/{if ($2-a>m) m=$2-a} END {print m}' out.log) ms"; return 0; fi
+            bad=$((bad + 1)); echo "STRESS $1: FAILED with $status after $waited s: $(grep -E '^Error' out.log | cut -c1-300)"; grep -E "^LOG|^Error" out.log | uniq -c -f 2 | head -70 | cut -c1-300
+            if ((bad < 3)); then echo "SYSTEM LOG"; sudo log show --start "$began" --style compact --predicate "processID == $pid OR (process IN {\"WindowServer\", \"Dock\", \"loginwindow\", \"launchservicesd\", \"talagentd\"} AND messageType IN {\"error\", \"fault\"})" 2>/dev/null | grep -vE "com.apple.(network|CFNetwork|xpc:connection|runningboard)" | tail -160 | cut -c1-260; fi
+            return 1
+          }
+          bad=0 run=0
+          "$first" >/dev/null 2>&1; once "cold"
+          while ((SECONDS < end && bad < 4)); do
+            run=$((run + 1)); load=()
+            case $((run % 3)) in
+              0) kind=warm ;;
+              1) kind=busy; for ((n = 0; n < $(sysctl -n hw.ncpu) * 2; n++)); do yes >/dev/null & load+=($!); done ;;
+              2) kind=restarted; killall Dock; sudo killall AppleSpell NSSpellServer cfprefsd TextInputMenuAgent 2>/dev/null; sudo purge; sleep 4 ;;
+            esac
+            once "$kind $run"; [[ ${#load[@]} == 0 ]] || { kill "${load[@]}"; wait "${load[@]}" 2>/dev/null; }
+          done
+          echo "STRESS total: failed $bad of $((run + 1)) on $(sw_vers -productVersion)"
+          exit 0
+          END_OF_FILE
+          bash hang.sh 2700
