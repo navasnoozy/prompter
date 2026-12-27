@@ -17,7 +17,7 @@ pub(crate) const MAIN_WINDOW_LABEL: &str = "main";
 
 use app_lifecycle::{
     get_app_lifecycle_status, open_text_cursor_settings, set_launch_at_login, ActivationSource,
-    AppLifecycleCoordinator, Closing,
+    AppLifecycleCoordinator, PendingClose,
 };
 use provider::{
     control_provider_navigation, get_provider_navigation_state, open_provider_new_chat,
@@ -66,7 +66,7 @@ pub fn run() {
         .manage(ProviderPanes::default())
         .manage(ProviderPlacement::default())
         .manage(AppLifecycleCoordinator::default())
-        .manage(Closing::default())
+        .manage(PendingClose::default())
         .manage(QuickCaptureCoordinator::default())
         .manage(SettingsCoordinator::default())
         .invoke_handler(app_command_handler!())

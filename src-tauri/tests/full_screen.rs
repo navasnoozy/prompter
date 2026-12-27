@@ -21,7 +21,7 @@ mod main_window;
 
 /// What `closing` takes from the rest of Prompter.
 mod platform {
-    pub(crate) use crate::full_screen::{follow_full_screen, leave_full_screen, FullScreenStep};
+    pub(crate) use crate::full_screen::{leave_full_screen, when_full_screen_settles};
 }
 
 /// Stands in for the settings, where Prompter saves the frame at this moment.
@@ -45,7 +45,7 @@ use std::{
 };
 
 use block2::RcBlock;
-use objc2::{sel, MainThreadMarker, MainThreadOnly};
+use objc2::{sel, MainThreadMarker};
 use objc2_app_kit::{
     NSApplication, NSApplicationDidHideNotification, NSApplicationDidUnhideNotification, NSWindow,
     NSWindowCollectionBehavior, NSWindowDidEnterFullScreenNotification,
@@ -126,7 +126,7 @@ fn main() -> Outcome<()> {
     let (sender, outcome) = mpsc::channel();
     tauri::Builder::default()
         .manage(Events::default())
-        .manage(closing::Closing::default())
+        .manage(closing::PendingClose::default())
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
@@ -145,7 +145,7 @@ fn main() -> Outcome<()> {
             )?;
             follow_the_user(&window)?;
             hidden_app::rest_while_hidden(&window)?;
-            closing::follow_full_screen(&window)?;
+            closing::wait_for_full_screen(&window)?;
             app_menu::let_appkit_check_the_app_menu()?;
             note_events(app.handle());
 
@@ -216,51 +216,7 @@ fn the_window_comes_back(app: &AppHandle, window: &Window, page: &Webview) -> Ou
     window.set_focus()?;
     wait_for(app, BACK)?;
     expect(app, &[GOING_IN, ARRIVED, COMING_OUT, BACK])?;
-    expect_page_and_frame(window, page, &normal)?;
-
-    // Back under another window. AppKit's own can still be there at this moment,
-    // and macOS 26 can lose the window if the application is hidden under it.
-    let cover = close_under_a_cover(app, window)?;
-    send(window, |window| window.performClose(None))?;
-    expect(app, &[])?;
-    cover.destroy()?;
-    wait_for(app, HIDDEN)?;
-    expect(app, &[&saved, HIDDEN])?;
-    come_back(app, window, page, &normal)?;
-
-    // Wanted back while it was there, by somebody who was in another application.
-    let cover = close_under_a_cover(app, window)?;
-    send(window, |window| {
-        NSApplication::sharedApplication(window.mtm()).deactivate();
-    })?;
-    wait_until("another application is active", || Ok(!is_active(app)?))?;
-    wait_until("the application is active again", || {
-        window.set_focus()?;
-        is_active(app)
-    })?;
-    cover.destroy()?;
-    expect(app, &[])?;
     expect_page_and_frame(window, page, &normal)
-}
-
-/// Closes the window in full screen, and leaves it where nobody can see it.
-fn close_under_a_cover(app: &AppHandle, window: &Window) -> Outcome<Window> {
-    let cover = cover_the_screen(app)?;
-    send(window, |window| window.toggleFullScreen(None))?;
-    wait_for(app, ARRIVED)?;
-    send(window, |window| window.performClose(None))?;
-    wait_for(app, BACK)?;
-    expect(app, &[GOING_IN, ARRIVED, COMING_OUT, BACK])?;
-    Ok(cover)
-}
-
-fn is_active(app: &AppHandle) -> Outcome<bool> {
-    let (sender, answer) = mpsc::channel();
-    app.run_on_main_thread(move || {
-        let main_thread = MainThreadMarker::new().expect("this is the main thread");
-        let _ = sender.send(NSApplication::sharedApplication(main_thread).isActive());
-    })?;
-    Ok(answer.recv()?)
 }
 
 /// Presses ⌘W again and again, as impatient people do.
@@ -411,17 +367,4 @@ fn note_events(app: &AppHandle) {
             );
         }
     }
-}
-
-/// Puts a window over the whole screen, on the desktop the user is on.
-fn cover_the_screen(app: &AppHandle) -> Outcome<Window> {
-    let screen = app.primary_monitor()?.ok_or("there is no screen")?;
-    let cover = WindowBuilder::new(app, "cover")
-        .decorations(false)
-        .always_on_top(true)
-        .focused(false)
-        .build()?;
-    cover.set_position(*screen.position())?;
-    cover.set_size(*screen.size())?;
-    Ok(cover)
 }

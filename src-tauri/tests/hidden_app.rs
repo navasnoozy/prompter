@@ -15,7 +15,10 @@ mod main_window;
 use std::{
     error::Error,
     ptr::NonNull,
-    sync::mpsc::{self, Receiver},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -63,6 +66,9 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// macOS moves the keyboard a moment after it hid or showed the application.
 const SETTLE_TIME: Duration = Duration::from_secs(1);
 
+/// Asks for `forget_the_window_when_asked` at the next hide.
+static FORGET: AtomicBool = AtomicBool::new(false);
+
 fn main() -> Outcome<()> {
     let (sender, outcome) = mpsc::channel();
     tauri::Builder::default()
@@ -77,6 +83,8 @@ fn main() -> Outcome<()> {
                 LogicalPosition::new(0.0, 0.0),
                 LogicalSize::new(400.0, 300.0),
             )?;
+            // Before Prompter looks at the window, so that it finds it like this.
+            forget_the_window_when_asked(&window)?;
             hidden_app::rest_while_hidden(&window)?;
             // SAFETY: These are constants of AppKit.
             let announcements = unsafe {
@@ -90,6 +98,7 @@ fn main() -> Outcome<()> {
             let app = app.handle().clone();
             thread::spawn(move || {
                 let outcome = the_page_rests(&app, &window, &page, &announcements)
+                    .and_then(|()| a_forgotten_window_returns(&app, &window, &page, &announcements))
                     .and_then(|()| a_window_on_the_screen_stays(&app, &window, &announcements));
                 sender.send(outcome).expect("`main` waits for the outcome");
                 app.exit(0);
@@ -146,6 +155,29 @@ fn the_page_rests(
     Ok(())
 }
 
+/// After full screen, macOS 26 can lose the window, and AppKit goes on taking it
+/// for visible. So AppKit neither hides it with the application nor puts it back.
+/// This window is not lost, but AppKit leaves it alone in the same way.
+fn a_forgotten_window_returns(
+    app: &AppHandle,
+    window: &Window,
+    page: &Webview,
+    announcements: &Announcements,
+) -> Outcome<()> {
+    set_can_hide(window, false)?;
+    FORGET.store(true, Ordering::Release);
+    announcements.hidden.try_iter().for_each(drop);
+    app.hide()?;
+    next(&announcements.hidden, "it has hidden the application")?;
+    if window.is_visible()? {
+        return Err("nobody noticed that AppKit has forgotten the window".into());
+    }
+    app.show()?;
+    wait_for(page, IN_USE, "AppKit forgot the window", || {
+        window.set_focus()
+    })
+}
+
 /// If macOS hides the application while its window goes into full screen, the
 /// window stays on the screen, and the user goes on there. A window that cannot
 /// be hidden stays in the same way.
@@ -154,17 +186,43 @@ fn a_window_on_the_screen_stays(
     window: &Window,
     announcements: &Announcements,
 ) -> Outcome<()> {
-    let stays = window.clone();
-    app.run_on_main_thread(move || {
-        main_window::native_window(&stays)
-            .expect("the window is open")
-            .setCanHide(false);
-    })?;
+    set_can_hide(window, false)?;
     announcements.hidden.try_iter().for_each(drop);
     app.hide()?;
     next(&announcements.hidden, "it has hidden the application")?;
     if !window.is_visible()? {
         return Err("a window that macOS left on the screen has gone".into());
+    }
+    Ok(())
+}
+
+fn set_can_hide(window: &Window, can_hide: bool) -> tauri::Result<()> {
+    let changed = window.clone();
+    window.run_on_main_thread(move || {
+        main_window::native_window(&changed)
+            .expect("the window is open")
+            .setCanHide(can_hide);
+    })
+}
+
+/// Lets a window that AppKit has just left on the screen look like one that AppKit
+/// should have hidden.
+fn forget_the_window_when_asked(window: &Window) -> Result<(), String> {
+    let window = main_window::native_window(window)?;
+    let forget = RcBlock::new(move |_: NonNull<NSNotification>| {
+        if FORGET.swap(false, Ordering::AcqRel) {
+            window.setCanHide(true);
+        }
+    });
+    // SAFETY: This is a constant of AppKit, which posts it on the main thread.
+    // Without a queue the block runs right there, so the window never leaves it.
+    unsafe {
+        NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+            Some(NSApplicationDidHideNotification),
+            None,
+            None,
+            &forget,
+        );
     }
     Ok(())
 }
