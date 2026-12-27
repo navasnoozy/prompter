@@ -146,23 +146,25 @@ fn the_page_rests(
     Ok(())
 }
 
-/// In full screen, macOS leaves the window of a hidden application on the
-/// screen, and the user goes on there. So does a window that cannot be hidden.
+/// If macOS hides the application while its window goes into full screen, the
+/// window stays on the screen, and the user goes on there. A window that cannot
+/// be hidden stays in the same way.
 fn a_window_on_the_screen_stays(
     app: &AppHandle,
     window: &Window,
     announcements: &Announcements,
 ) -> Outcome<()> {
-    let window = window.clone();
+    let stays = window.clone();
     app.run_on_main_thread(move || {
-        main_window::native_window(&window)
+        main_window::native_window(&stays)
             .expect("the window is open")
             .setCanHide(false);
     })?;
     announcements.hidden.try_iter().for_each(drop);
     app.hide()?;
-    if !next(&announcements.hidden, "it has hidden the application")? {
-        return Err("a window that macOS left on the screen lost the keyboard".into());
+    next(&announcements.hidden, "it has hidden the application")?;
+    if !window.is_visible()? {
+        return Err("a window that macOS left on the screen has gone".into());
     }
     Ok(())
 }
