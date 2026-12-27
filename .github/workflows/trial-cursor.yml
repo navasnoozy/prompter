@@ -1,0 +1,284 @@
+# Temporary: measures what a blinking cursor and other small things cost. Removed again afterwards.
+name: Trial cursor
+
+permissions:
+  actions: read
+  contents: read
+
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/trial-cursor.yml]
+
+jobs:
+  cursor:
+    name: cursor ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15-intel, app: final-x86_64-apple-darwin }
+          - { os: macos-26-intel, app: final-x86_64-apple-darwin }
+          - { os: macos-latest, app: final-aarch64-apple-darwin }
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ matrix.app }}
+          run-id: 52040213570
+          github-token: ${{ github.token }}
+      - run: |
+          set +e
+          cat >trial.m <<'END_OF_FILE'
+          // For a trial only. Says when the interface and the provider's page have reached what a person waits for, and can tell
+          // WebKit whether to draw pages in a process of its own, as it does on Macs with four cores or more.
+          #import <WebKit/WebKit.h>
+          #import <QuartzCore/QuartzCore.h>
+          #import <objc/runtime.h>
+          #import <fcntl.h>
+          #import <dlfcn.h>
+          @interface _WKFeature : NSObject
+          @property (nonatomic, readonly, copy) NSString *key;
+          @end
+          @interface WKPreferences (Trial)
+          + (NSArray<_WKFeature *> *)_features;
+          - (BOOL)_isEnabledForFeature:(_WKFeature *)feature;
+          - (void)_setEnabled:(BOOL)value forFeature:(_WKFeature *)feature;
+          @end
+          @interface WKWebView (Trial)
+          - (void)_doAfterNextPresentationUpdate:(void (^)(void))block;
+          - (void)_setOverrideDeviceScaleFactor:(CGFloat)scale;
+          @end
+          static double launched;
+          static double now(void) { return [NSDate date].timeIntervalSince1970 * 1000; }
+          static void say(NSString *name, double time) { fprintf(stderr, "trial %.0f %s\n", time - launched, name.UTF8String); }
+          static void later(void (^block)(void)) { dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_MSEC), dispatch_get_main_queue(), block); }
+          static void watchInterface(WKWebView *view) {
+              if (!view.URL || view.loading) { later(^{ watchInterface(view); }); return; }
+              [view evaluateJavaScript:@"!!document.querySelector('.sidebar')" completionHandler:^(id there, NSError *error) {
+                  if (![there boolValue]) { later(^{ watchInterface(view); }); return; }
+                  say(@"interface_built", now());
+                  [view _doAfterNextPresentationUpdate:^{ say(@"interface_on_screen", now()); }];
+              }];
+          }
+          @interface PageWatch : NSObject <WKScriptMessageHandler>
+          @end
+          @implementation PageWatch
+          - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
+              if ([message.body isKindOfClass:NSArray.class] && [message.body count] == 2) say([message.body[0] description], [message.body[1] doubleValue]);
+          }
+          - (void)observeValueForKeyPath:(NSString *)path ofObject:(WKWebView *)view change:(NSDictionary *)change context:(void *)context {
+              say(view.loading ? @"loading" : @"loaded", now());
+          }
+          @end
+          static NSString *const probe = @"(() => {"
+              "if (location.protocol !== 'https:') return;"
+              "const at = (time) => performance.timeOrigin + time, say = (name, time) => webkit.messageHandlers.trial.postMessage([name, time]);"
+              "say('page_start', at(0)); say('page_' + document.visibilityState, at(performance.now()));"
+              "try { new PerformanceObserver((list) => { for (const e of list.getEntries()) say(e.name.replace('first-contentful-paint', 'page_paint'), at(e.startTime)); }).observe({ type: 'paint', buffered: true }); } catch {}"
+              "addEventListener('DOMContentLoaded', () => say('page_dom', at(performance.now())));"
+              "addEventListener('load', () => { const n = performance.getEntriesByType('navigation')[0]; say('page_load', at(performance.now()));"
+              "  if (n) { say('page_request', at(n.requestStart)); say('page_answer', at(n.responseStart)); say('page_received', at(n.responseEnd)); }"
+              "  setTimeout(() => say('page_is ' + JSON.stringify({ at: location.hostname + location.pathname, title: document.title, elements: document.querySelectorAll('*').length, seen: document.visibilityState,"
+              "    boxes: Object.fromEntries(boxes.map((s) => [s, document.querySelectorAll(s).length])), now: document.activeElement && document.activeElement.localName + '#' + document.activeElement.id }), at(performance.now())), 1500); });"
+              "const boxes = location.hostname === 'gemini.google.com' ? [\"rich-textarea .ql-editor[contenteditable='true']\", \".ql-editor[contenteditable='true']\", \"div[contenteditable='true']\", 'textarea']"
+              "  : ['#prompt-textarea', \"div.ProseMirror[contenteditable='true']\", \"div[contenteditable='true'][data-virtualkeyboard]\", \"main div[contenteditable='true']\", 'textarea'];"
+              "const usable = (e) => e.getClientRects().length && !e.disabled && !e.readOnly && (e.isContentEditable || e.localName === 'textarea');"
+              "const look = () => { for (const s of boxes) for (const e of document.querySelectorAll(s)) if (usable(e)) { watch.disconnect(); say('editor', at(performance.now())); say('editor_is ' + s + ' ' + e.localName, at(performance.now())); return; } };"
+              "const watch = new MutationObserver(look); watch.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['contenteditable', 'id'] });"
+              "})();";
+          static NSString *const counter = @"window.__frames = 0; { const ask = window.requestAnimationFrame.bind(window); window.requestAnimationFrame = (f) => { window.__frames++; return ask(f); }; }";
+          static NSMutableArray<WKWebView *> *all;
+          static void listLayers(CALayer *layer, NSMutableArray<NSString *> *rows, double *sum) {
+              if (layer.contents) {
+                  CGSize size = layer.bounds.size; CGFloat scale = layer.contentsScale; double megabytes = size.width * size.height * scale * scale * 4 / 1e6; *sum += megabytes;
+                  [rows addObject:[NSString stringWithFormat:@"%@ %@ %.0fx%.0f@%.0f %@ %.2f MB", NSStringFromClass(layer.class), layer.name ?: @"-", size.width, size.height, scale, NSStringFromClass([layer.contents class]), megabytes]];
+              }
+              for (CALayer *child in layer.sublayers) listLayers(child, rows, sum);
+          }
+          // Obeys what the script writes into the pipe TRIAL_COMMANDS: "<number of the web view> hide | show | minimize | restore | close | js <code>".
+          static void obey(NSString *line) {
+              static int orders; int order_number = ++orders;
+              NSUInteger space = [line rangeOfString:@" "].location; if (space == NSNotFound) return;
+              NSUInteger number = [line substringToIndex:space].integerValue; NSString *order = [line substringFromIndex:space + 1];
+              if (number >= all.count) { fprintf(stderr, "answer %d no web view %lu\n", order_number, (unsigned long)number); return; }
+              WKWebView *view = all[number]; NSWindow *window = all[0].window;
+              if ([order isEqualToString:@"hide"]) view.hidden = YES;
+              else if ([order isEqualToString:@"show"]) view.hidden = NO;
+              else if ([order hasPrefix:@"corners "]) { CGFloat radius = [order substringFromIndex:8].doubleValue; view.layer.cornerRadius = radius; view.layer.masksToBounds = radius > 0; }
+              else if ([order isEqualToString:@"focus"]) [window makeFirstResponder:view];
+              else if ([order isEqualToString:@"minimize"]) [window miniaturize:nil];
+              else if ([order isEqualToString:@"restore"]) [window deminiaturize:nil];
+              else if ([order isEqualToString:@"close"]) [window performClose:nil];
+              else if ([order isEqualToString:@"steady"]) {
+                  // What macOS answers to WebKit in this app.
+                  Boolean (*asked)(void) = dlsym(dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW), "_AXSPrefersNonBlinkingCursorIndicator");
+                  fprintf(stderr, "answer %d steady cursor wished: %s\n", order_number, asked ? (asked() ? "yes" : "no") : "unknown to macOS"); return;
+              }
+              else if ([order isEqualToString:@"screen"]) {
+                  fprintf(stderr, "answer %d window %s visible=%d key=%d, screen %s, usable %s\n", order_number, NSStringFromRect(window.frame).UTF8String, window.visible, window.keyWindow, NSStringFromRect(window.screen.frame).UTF8String, NSStringFromRect(window.screen.visibleFrame).UTF8String); return;
+              }
+              else if ([order isEqualToString:@"layers"]) {
+                  NSMutableArray<NSString *> *rows = [NSMutableArray new]; double sum = 0; listLayers(view.layer, rows, &sum);
+                  fprintf(stderr, "answer %d %lu %lu layers with a picture, %.1f MB: %s\n", order_number, (unsigned long)number, (unsigned long)rows.count, sum, [rows componentsJoinedByString:@" | "].UTF8String); return;
+              }
+              else if ([order hasPrefix:@"js "]) { [view evaluateJavaScript:[order substringFromIndex:3] completionHandler:^(id result, NSError *error) { fprintf(stderr, "answer %d %lu %s\n", order_number, (unsigned long)number, [error ?: result description].UTF8String); }]; return; }
+              fprintf(stderr, "answer %d done %s\n", order_number, line.UTF8String);
+          }
+          static void listenTo(const char *path) {
+              dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                  // Open for writing too, so that the pipe never ends. Closing it after each writer lost what the next one had written.
+                  FILE *file = fdopen(open(path, O_RDWR), "r"); if (!file) return; char line[8000];
+                  while (fgets(line, sizeof line, file)) { NSString *order = [@(line) stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet]; dispatch_async(dispatch_get_main_queue(), ^{ obey(order); }); }
+              });
+          }
+          static IMP original;
+          static int views;
+          static id replacement(id self, SEL command, CGRect frame, WKWebViewConfiguration *configuration) {
+              static PageWatch *watch; views++;
+              NSString *wanted = NSProcessInfo.processInfo.environment[@"DRAWING"];
+              for (_WKFeature *feature in [WKPreferences _features]) {
+                  if (![feature.key isEqualToString:@"UseGPUProcessForDOMRenderingEnabled"]) continue;
+                  BOOL before = [configuration.preferences _isEnabledForFeature:feature];
+                  if (wanted) [configuration.preferences _setEnabled:[wanted isEqualToString:@"separate"] forFeature:feature];
+                  if (views == 1) fprintf(stderr, "drawing in a process of its own: %d, by itself %d\n", [configuration.preferences _isEnabledForFeature:feature], before);
+              }
+              if (views == 2) {
+                  say(@"pane_begun", now()); watch = [PageWatch new];
+                  WKContentWorld *world = [WKContentWorld worldWithName:@"trial"];
+                  [configuration.userContentController addScriptMessageHandler:watch contentWorld:world name:@"trial"];
+                  [configuration.userContentController addUserScript:[[WKUserScript alloc] initWithSource:probe injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES inContentWorld:world]];
+              }
+              int number = views;
+              if (getenv("TRIAL_COMMANDS")) [configuration.userContentController addUserScript:[[WKUserScript alloc] initWithSource:counter injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
+              WKWebView *view = ((id (*)(id, SEL, CGRect, id))original)(self, command, frame, configuration);
+              if (getenv("TRIAL_COMMANDS")) { if (!all) all = [NSMutableArray new]; [all addObject:view]; }
+              if (getenv("TRIAL_SCALE")) [view _setOverrideDeviceScaleFactor:atof(getenv("TRIAL_SCALE"))];
+              if (number == 1 && !getenv("TRIAL_QUIET")) dispatch_async(dispatch_get_main_queue(), ^{ watchInterface(view); });
+              if (number == 2) {
+                  say(@"pane_made", now()); [view addObserver:watch forKeyPath:@"loading" options:0 context:NULL]; __block NSString *last = nil;
+                  [NSNotificationCenter.defaultCenter addObserverForName:NSViewFrameDidChangeNotification object:view queue:nil usingBlock:^(NSNotification *note) {
+                      NSRect place = view.frame, room = view.superview.bounds; NSString *text = [NSString stringWithFormat:@"pane_place x=%.0f y=%.0f w=%.0f h=%.0f in %.0fx%.0f flipped=%d hidden=%d", place.origin.x, place.origin.y, place.size.width, place.size.height, room.size.width, room.size.height, view.superview.flipped, view.hidden];
+                      if (![text isEqualToString:last]) { last = text; say(text, now()); }
+                  }];
+                  say([NSString stringWithFormat:@"pane_first x=%.0f w=%.0f h=%.0f", frame.origin.x, frame.size.width, frame.size.height], now());
+              }
+              return view;
+          }
+          __attribute__((constructor)) static void prepare(void) {
+              launched = atof(getenv("LAUNCHED") ?: "0") * 1000;
+              if (getenv("TRIAL_COMMANDS")) listenTo(getenv("TRIAL_COMMANDS"));
+              Method method = class_getInstanceMethod(WKWebView.class, @selector(initWithFrame:configuration:));
+              original = method_setImplementation(method, (IMP)replacement);
+          }
+          END_OF_FILE
+          cat >steady.c <<'END_OF_FILE'
+          // steady <yes|no>: the switch "Prefer non-blinking cursor" of macOS, as System Settings turns it.
+          #include <CoreFoundation/CoreFoundation.h>
+          #include <dlfcn.h>
+          #include <stdio.h>
+          #include <unistd.h>
+          int main(int count, char **words) {
+              void *library = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW);
+              Boolean (*asked)(void) = dlsym(library, "_AXSPrefersNonBlinkingCursorIndicator");
+              void (*set)(Boolean) = dlsym(library, "_AXSSetPrefersNonBlinkingCursorIndicator");
+              if (count > 1 && set) { set(words[1][0] == 'y'); usleep(300000); }
+              printf("library %d, can ask %d, can set %d, now %d\n", library != NULL, asked != NULL, set != NULL, asked ? asked() : -1);
+              return 0;
+          }
+          END_OF_FILE
+          cat >pictures.py <<'END_OF_FILE'
+          """pictures.py <file ...>: how many of these pictures of the screen differ, without the menu bar and its clock."""
+          import hashlib, struct, sys
+          seen = set()
+          for name in sys.argv[1:]:
+              data = open(name, "rb").read()
+              if data[:2] != b"BM": print("not a BMP", data[:8]); break
+              start, = struct.unpack_from("<I", data, 10); width, height = struct.unpack_from("<ii", data, 18); bits, = struct.unpack_from("<H", data, 28)
+              row = (width * bits // 8 + 3) // 4 * 4; body = data[start:start + row * abs(height)]; top = 40 * row
+              seen.add(hashlib.md5(body[:-top] if height > 0 else body[top:]).hexdigest())
+          print(len(seen))
+          END_OF_FILE
+          cat >cursor.sh <<'END_OF_FILE'
+          #!/usr/bin/env bash
+          # cursor.sh <rounds>: what the processor does for Prompter while a cursor blinks, stands still or is not there, and what other small things cost.
+          set -uo pipefail
+          rounds="$1"; work="$(mktemp -d)"; output="$work/output.txt"; pid=""; sent=0; said=""; server="$(pgrep -x WindowServer)"
+          trap './steady no >/dev/null; [[ -n "$pid" ]] && kill "$pid" 2>/dev/null; rm -rf "$work"' EXIT
+          mkfifo "$work/commands"
+          helpers() { launchctl print "pid/$pid" | awk '$1 == "services" { l = 1; next } $1 == "}" { l = 0 } l && $1 > 0 { print $1 }'; }
+          name_of() { basename "$(ps -o comm= -p "$1")" | sed -e 's/com.apple.WebKit.//' -e 's/com.apple.SafariPlatformSupport.//'; }
+          used() { local p; for p in $everyone; do echo "$p $(ps -o cputime= -p "$p" | awk '{ split($1, t, ":"); print (t[1] * 60 + t[2]) * 1000 }')"; done; }
+          clock() { perl -MTime::HiRes=time -e 'printf "%.0f", time * 1000'; }
+          tell() { local end=$((SECONDS + 20)) line; sent=$((sent + 1)); echo "$1" >"$work/commands"; until line="$(grep -m 1 "^[0-9]* answer $sent " "$output")"; do ((SECONDS < end)) || { said="no answer"; echo "!! no answer to order $sent: ${1:0:60}"; return 1; }; sleep 0.05; done; said="$(cut -d' ' -f4- <<<"$line" | cut -c1-400)"; }
+          wait_for() { local end=$((SECONDS + $2)); until grep -qF "$1" "$output"; do ((SECONDS < end)) || { echo "!! '$1' did not come"; return 1; }; sleep 0.2; done; }
+          free() { top -l 2 -s 1 -n 0 | awk '/^CPU usage/ { v = $7 } END { print int(v) }'; }
+          quiet() { local end=$((SECONDS + $1)) f; while f="$(free)"; ((f < 85)); do ((SECONDS < end)) || break; sleep 2; done; echo "$f"; }
+          moving() { local i; rm -f "$work"/p*.bmp; for i in 1 2 3 4 5 6 7 8; do screencapture -x -t bmp "$work/p$i.bmp"; sleep 0.07; done; python3 pictures.py "$work"/p*.bmp; }
+          rest() { # <round> <situation>
+            local from to; sleep 1.5; used >"$work/a.txt"; from="$(clock)"; sleep 10; used >"$work/b.txt"; to="$(clock)"
+            echo "REST $1 $provider $2$(awk -v ms=$((to - from)) -v names="$names" 'BEGIN { split(names, n, " "); for (i in n) { split(n[i], q, "="); name[q[1]] = q[2] } } FILENAME ~ /a.txt/ { a[$1] = $2; next } { printf " %s=%.2f", name[$1], ($2 - a[$1]) / ms * 100 }' "$work/a.txt" "$work/b.txt")"
+          }
+          start() { # <provider>
+            local home="$work/home-$1" app; app="$(ls -d apps/*/Prompter.app | head -1)"; mkdir -p "$home/Library/Application Support/app.prompter.desktop"
+            echo "{ \"provider\": \"$1\" }" >"$home/Library/Application Support/app.prompter.desktop/settings.json"; : >"$output"; sent=0; LAUNCHED="$(perl -MTime::HiRes=time -e 'printf "%.3f", time')"; export LAUNCHED
+            env HOME="$home" TRIAL_COMMANDS="$work/commands" DRAWING=separate DYLD_INSERT_LIBRARIES="$PWD/trial.dylib" "$app/Contents/MacOS/prompter" > >(perl -MTime::HiRes=time -ne 'BEGIN { $| = 1 } printf "%d %s", (time - $ENV{LAUNCHED}) * 1000, $_' >"$output") 2>&1 &
+            pid=$!; wait_for "event=provider_pane_created" 60; wait_for " page_load" 40; sleep "$2"
+            everyone="$pid $(helpers | tr '\n' ' ') $server"; names=""; local p; for p in $everyone; do names+="$p=$(name_of "$p"),$p "; done; grep -m 1 "drawing in" "$output"
+          }
+          stop() { kill "$pid"; wait "$pid" 2>/dev/null; pid=""; sleep 1; }
+          page="(document.querySelector('#prompt-textarea') || document.querySelector('.ql-editor') || document.querySelector('[contenteditable=true], textarea'))"
+          box="document.querySelector('.dock-text-box textarea')"; veil="document.querySelector('.modal-backdrop')"; dot="document.querySelector('.status-dot')"
+          state="js JSON.stringify({ focus: document.hasFocus(), at: document.activeElement.localName + '#' + document.activeElement.id, moving: document.getAnimations().filter((a) => a.playState === 'running').length })"
+          situation() { # <round> <name>
+            local view=0
+            case "$2" in
+              page-*) view=1; tell "1 focus"; tell "1 js ($page.focus(), 1)";;
+              text-*) tell "0 focus"; tell "0 js ($box.focus(), 1)";;
+              dialog-*) tell "0 focus"; tell "0 js (document.querySelector('[aria-label=\"Create instruction\"]').click(), 1)"; sleep 0.5;;
+              dot-*) tell "0 focus"; tell "0 js (document.activeElement.blur(), 1)";;
+            esac
+            case "$2" in
+              page-none*) tell "1 js (document.activeElement.blur(), 1)";;
+              page-layer) tell "1 js ($page.parentElement.style.willChange = 'transform')";;
+              text-none) tell "0 js (document.activeElement.blur(), 1)";;
+              text-layer) tell "0 js ($box.style.willChange = 'transform')";;
+              text-layer3) tell "0 js ($box.parentElement.style.willChange = 'transform')";;
+              dialog-clear*) tell "0 js ($veil.style.webkitBackdropFilter = $veil.style.backdropFilter = 'none')";;
+            esac
+            case "$2" in
+              dialog-*-none) tell "0 js (document.activeElement.blur(), 1)";;
+              dot-pulse) tell "0 js ($dot.className = 'status-dot progress')";;
+              dot-still) tell "0 js ($dot.className = 'status-dot info')";;
+              *-steady) ./steady yes >/dev/null; sleep 0.5;;
+            esac
+            rest "$1" "$2"
+            if (($1 == 1)); then
+              tell "$view $state"; local where="$said"; tell "$view steady"; echo "STATE $provider $2: $(moving) of 8 pictures differ, $where, $said"
+              case "$2" in text-cursor|text-layer*|dialog-blur|dialog-clear) tell "0 layers"; echo "LAYERS $2: $said";; esac
+            fi
+            case "$2" in
+              *-steady) ./steady no >/dev/null; sleep 0.5;;
+            esac
+            case "$2" in
+              page-layer) tell "1 js ($page.parentElement.style.willChange = '')";;
+              text-layer) tell "0 js ($box.style.willChange = '')";;
+              text-layer3) tell "0 js ($box.parentElement.style.willChange = '')";;
+              dialog-*) tell "0 js (document.querySelector('.modal-backdrop [aria-label=\"Close\"]').click(), 1)"; sleep 0.5;;
+              dot-pulse) tell "0 js ($dot.className = 'status-dot info')";;
+            esac
+          }
+          sudo -n mdutil -a -i off >/dev/null 2>&1; ./steady; echo "FREE $(quiet 240) after $SECONDS s"
+          all=(page-cursor page-none page-layer page-steady text-cursor text-none text-layer text-layer3 text-steady dialog-blur dialog-clear dialog-blur-none dialog-clear-none dialog-blur-steady dot-pulse dot-still)
+          provider=chatgpt; start chatgpt 25
+          for ((round = 1; round <= rounds; round++)); do for ((i = 0; i < ${#all[@]}; i++)); do situation "$round" "${all[$(((i * 7 + round * 5) % ${#all[@]}))]}"; done; done
+          echo "== Another app in front"; tell "1 focus"; tell "1 js ($page.focus(), 1)"; osascript -e 'tell application "Finder" to activate' >/dev/null; sleep 1; rest 1 page-behind; tell "1 $state"; echo "STATE page-behind: $(moving) of 8 pictures differ, $said"
+          stop; ./steady yes; start chatgpt 25; tell "1 focus"; tell "1 js ($page.focus(), 1)"; rest 1 page-steady-from-the-start; tell "1 steady"; echo "STATE steady from the start: $(moving) of 8 pictures differ, $said"; ./steady no; stop
+          provider=gemini; start gemini 25; for round in 1 2; do for what in page-cursor page-none page-steady; do situation "$round" "$what"; done; done; stop
+          END_OF_FILE
+          sw_vers -productVersion; sysctl -n machdep.cpu.brand_string hw.physicalcpu
+          clang -dynamiclib -fobjc-arc -framework WebKit -framework AppKit -framework QuartzCore trial.m -o trial.dylib || exit 1
+          clang -framework CoreFoundation steady.c -o steady || exit 1
+          for file in *.tgz; do tar -xzf "$file"; done; ls -d apps/*; for app in apps/*/Prompter.app; do codesign --force --sign - "$app"; done
+          bash cursor.sh 3; exit 0
