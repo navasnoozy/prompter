@@ -225,6 +225,7 @@ fn press_close_until_hidden(app: &AppHandle, window: &Window) -> Outcome<()> {
         send(window, |window| window.performClose(None))?;
         Ok(app.state::<Events>().has(HIDDEN))
     })
+    .map_err(|error| but(app, &*error))
 }
 
 fn come_back(app: &AppHandle, window: &Window, page: &Webview, normal: &str) -> Outcome<()> {
@@ -293,7 +294,12 @@ fn expect(app: &AppHandle, wanted: &[&str]) -> Outcome<()> {
 }
 
 fn wait_for(app: &AppHandle, event: &str) -> Outcome<()> {
-    wait_until(event, || Ok(app.state::<Events>().has(event)))
+    wait_until(event, || Ok(app.state::<Events>().has(event))).map_err(|error| but(app, &*error))
+}
+
+/// Adds what has happened instead, which tells where it went wrong.
+fn but(app: &AppHandle, error: &dyn Error) -> Box<dyn Error + Send + Sync> {
+    format!("{error}, only {:?}", app.state::<Events>().take()).into()
 }
 
 /// Waits until the page is in use, as before.
