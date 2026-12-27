@@ -38,6 +38,7 @@ mod window_geometry {
 use std::{
     collections::HashSet,
     error::Error,
+    process,
     ptr::NonNull,
     sync::{mpsc, Mutex, MutexGuard, PoisonError},
     thread,
@@ -52,7 +53,7 @@ use objc2_app_kit::{
     NSWindowDidExitFullScreenNotification, NSWindowWillEnterFullScreenNotification,
     NSWindowWillExitFullScreenNotification,
 };
-use objc2_foundation::{NSNotification, NSNotificationCenter};
+use objc2_foundation::{NSNotification, NSNotificationCenter, NSOperationQueue};
 use tauri::{
     test::{mock_context, noop_assets},
     AppHandle, LogicalPosition, LogicalSize, Manager, Runtime, Webview, WebviewBuilder, WebviewUrl,
@@ -123,17 +124,17 @@ impl Events {
 }
 
 fn main() -> Outcome<()> {
-    let (sender, outcome) = mpsc::channel();
     tauri::Builder::default()
         .manage(Events::default())
         .manage(closing::PendingClose::default())
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
+                leave_something_to_draw(window);
                 closing::close(window);
             }
         })
-        .setup(move |app| {
+        .setup(|app| {
             let window = WindowBuilder::new(app, "main")
                 .position(120.0, 130.0)
                 .inner_size(400.0, 300.0)
@@ -151,21 +152,30 @@ fn main() -> Outcome<()> {
 
             let app = app.handle().clone();
             thread::spawn(move || {
-                sender
-                    .send(the_window_comes_back(&app, &window, &page))
-                    .expect("`main` waits for the outcome");
+                if let Err(error) = the_window_comes_back(&app, &window, &page) {
+                    // `app.exit` needs the main thread, which may stand still,
+                    // and Tauri drops the status.
+                    eprintln!("Error: {error}");
+                    process::exit(1);
+                }
+                println!("full screen: a closed window leaves it first and comes back as it was");
                 app.exit(0);
             });
             Ok(())
         })
         .build(mock_context(noop_assets()))?
-        // `run` would end the process, and always as a success: Tauri drops the
-        // status that is passed to `exit`.
-        .run_return(|_, _| {});
-
-    outcome.recv()??;
-    println!("full screen: a closed window leaves it first and comes back as it was");
+        .run(|_, _| {});
     Ok(())
+}
+
+/// As when a page has just changed. AppKit then draws the window before it does
+/// anything else, which must not stop the app.
+fn leave_something_to_draw(window: &Window) {
+    main_window::native_window(window)
+        .expect("the window is open")
+        .contentView()
+        .expect("the window shows its pages")
+        .setNeedsDisplay(true);
 }
 
 /// Prompter's window moves to the Space the user is in, and full screen is one.
@@ -186,14 +196,14 @@ fn the_window_comes_back(app: &AppHandle, window: &Window, page: &Webview) -> Ou
     })?;
     let normal = frame_of(window)?;
     let saved = format!("saved {normal}");
-    expect_hide_to_be(app, true)?;
+    expect_hide_to_be(true)?;
 
     // Twice, because the second time has to find everything as it was.
     for _ in 0..2 {
         send(window, |window| window.toggleFullScreen(None))?;
         wait_for(app, ARRIVED)?;
         expect(app, &[GOING_IN, ARRIVED])?;
-        expect_hide_to_be(app, false)?;
+        expect_hide_to_be(false)?;
         press_close_until_hidden(app, window)?;
         expect(app, &[COMING_OUT, BACK, &saved, HIDDEN])?;
         come_back(app, window, page, &normal)?;
@@ -255,12 +265,8 @@ fn expect_page_and_frame(window: &Window, page: &Webview, normal: &str) -> Outco
 }
 
 /// Whether ⌘H works. In full screen, macOS offers it in no app.
-fn expect_hide_to_be(app: &AppHandle, wanted: bool) -> Outcome<()> {
-    let (sender, answer) = mpsc::channel();
-    app.run_on_main_thread(move || {
-        let _ = sender.send(hide_is_enabled());
-    })?;
-    let enabled = answer.recv()?;
+fn expect_hide_to_be(wanted: bool) -> Outcome<()> {
+    let enabled = on_main_thread(hide_is_enabled)?;
     if enabled != Some(wanted) {
         return Err(format!("⌘H is enabled: {enabled:?}, instead of {wanted}").into());
     }
@@ -333,19 +339,30 @@ fn wait_until(what: &str, mut reached: impl FnMut() -> Outcome<bool>) -> Outcome
     Err(format!("this never came: {what}").into())
 }
 
+fn send(window: &Window, order: impl Fn(&NSWindow) + Send + 'static) -> Outcome<()> {
+    let window = window.clone();
+    on_main_thread(move || {
+        order(&main_window::native_window(&window).expect("the window is open"));
+    })
+}
+
 /// Waits until the order is carried out, as macOS does with one key after the
-/// other. tao does nothing else while orders are waiting, so if they came faster
-/// than they are carried out, macOS could never hide the application.
-fn send(window: &Window, order: impl FnOnce(&NSWindow) + Send + 'static) -> Outcome<()> {
-    let (sender, done) = mpsc::channel();
-    let addressed = window.clone();
-    window.run_on_main_thread(move || {
-        order(&main_window::native_window(&addressed).expect("the window is open"));
-        let _ = sender.send(());
-    })?;
-    done.recv_timeout(TIME_LIMIT)
-        .map_err(|_| "the main thread has not carried out an order")?;
-    Ok(())
+/// other. If they came faster than they are carried out, the main thread would
+/// do nothing else, and macOS could never hide the application.
+///
+/// Tauri's `run_on_main_thread` would be wrong here. It carries out orders inside
+/// tao, where no key of a user is ever handled.
+fn on_main_thread<T: Send + 'static>(order: impl Fn() -> T + Send + 'static) -> Outcome<T> {
+    let (sender, answer) = mpsc::channel();
+    let order = RcBlock::new(move || {
+        let _ = sender.send(order());
+    });
+    // SAFETY: The main queue may run the block on the main thread, because
+    // everything it holds is `Send`.
+    unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&order) };
+    answer
+        .recv_timeout(TIME_LIMIT)
+        .map_err(|_| "the main thread stands still".into())
 }
 
 fn frame_of<R: Runtime>(window: &Window<R>) -> tauri::Result<String> {

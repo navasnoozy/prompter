@@ -8,6 +8,7 @@
 use std::{ptr::NonNull, rc::Rc};
 
 use block2::RcBlock;
+use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSResponder, NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
     NSWindowStyleMask,
@@ -25,10 +26,15 @@ use super::main_window::native_window;
 /// until macOS says that the window is back.
 pub(crate) fn leave_full_screen<R: Runtime>(window: &Window<R>) -> Result<(), String> {
     let window = native_window(window)?;
-    // AppKit takes this mark away as soon as the window begins to leave.
-    if window.styleMask().contains(NSWindowStyleMask::FullScreen) {
-        window.toggleFullScreen(None);
-    }
+    // Right here, the app could stop for good. If there is something to draw,
+    // AppKit draws the window before the animation. tao takes a lock for that,
+    // and before tao 0.37.3 it is the one it holds while it tells of ⌘W.
+    after_tao(window.mtm(), move || {
+        // AppKit takes this mark away as soon as the window begins to leave.
+        if window.styleMask().contains(NSWindowStyleMask::FullScreen) {
+            window.toggleFullScreen(None);
+        }
+    });
     Ok(())
 }
 
@@ -49,7 +55,7 @@ pub(crate) fn when_full_screen_settles<R: Runtime>(
         // then, `is_fullscreen` can still be true. And after full screen, tao
         // gives the keyboard to the view behind the pages, where typing does
         // nothing.
-        let next = RcBlock::new(move || {
+        after_tao(window.mtm(), move || {
             let behind_the_pages = window.contentView();
             if window.firstResponder().as_deref()
                 == behind_the_pages
@@ -60,9 +66,6 @@ pub(crate) fn when_full_screen_settles<R: Runtime>(
             }
             settled();
         });
-        // SAFETY: The main queue runs the block on the main thread, where it was
-        // made, so nothing it holds ever leaves that thread.
-        unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&next) };
     });
 
     let center = NSNotificationCenter::defaultCenter();
@@ -83,4 +86,12 @@ pub(crate) fn when_full_screen_settles<R: Runtime>(
         }
     }
     Ok(())
+}
+
+/// Does `work` on the main thread, once tao is through with what it does now.
+fn after_tao(_main_thread: MainThreadMarker, work: impl Fn() + 'static) {
+    let work = RcBlock::new(work);
+    // SAFETY: The main queue runs the block on the main thread, where it was
+    // made, so nothing it holds ever leaves that thread.
+    unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&work) };
 }
