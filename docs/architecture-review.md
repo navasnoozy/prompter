@@ -472,7 +472,7 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
 - **Why.** After the message of macOS, the window is an ordinary one again. Hiding it, decision 17 and the way
   back work as always, and AppKit has restored the normal frame itself. For ⌘H, macOS has a rule: in TextEdit and
   Safari, the command is off in full screen. It was on in Prompter only because Tauri's menu library tells
-  AppKit not to check [35].
+  AppKit not to check [37].
 - **Alternatives.** Hiding the app as soon as the window begins to leave: macOS 26 can lose the window then. A
   fixed delay: the way into full screen or back took about 0.7 seconds in most tries and 2.2 in one, so any
   delay is a guess. Tauri's `set_fullscreen(false)`: Tauri takes the window for a normal one from then on,
@@ -482,7 +482,7 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
   ⌘H no longer hides Prompter in full screen when another app has a window. If the window was moved, then put
   into full screen, and Prompter was quit there, it opens where it was before the move.
 - **Risks.** Prompter depends on the message of macOS to hide the app. After full screen, tao gives the
-  keyboard to the view behind the pages [34], where typing does nothing. Prompter gives it back to the page
+  keyboard to the view behind the pages [36], where typing does nothing. Prompter gives it back to the page
   that had it, but a rich editor may have forgotten where its text cursor was. While the window is on its way
   into full screen or back, for less than a second, AppKit still allows ⌘H. On the way back, macOS 26 can then
   lose the window until the next click in the Dock. On GitHub's Intel Macs with macOS 26, the way into full
@@ -529,9 +529,19 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
   seconds, in TextEdit as well. macOS fills the Services menu for it and asks the Shortcuts service, which
   does not answer there. Without that menu it would be quick, but people expect it in every Mac app.
 - **A text cursor that does not blink.** While nobody touches Prompter, WebKit's blinking cursor is all that
-  takes processor time: 5 to 11 % of one core on GitHub's Intel Macs, 4 to 6 on one with Apple silicon, and
-  less than 0.3 while no cursor is shown. WebKit draws every step of its fading again [29]. Most of the time
-  it is the cursor of the provider's page, and how it blinks is a setting of macOS, not of an app.
+  takes processor time in it: 4 to 12 % of one core on GitHub's Macs, and 2 to 3 more in the window server.
+  WebKit draws every step of its fading again [29]. With a steady cursor, it is 0.1 to 0.2 % with ChatGPT and
+  0.7 with Gemini, about as much as without any cursor. But that is one switch of macOS for all apps, "Prefer
+  non-blinking cursor", and an app can only read it [34]. WebKit follows it [35], and offers apps nothing of
+  their own: it does not know `caret-animation`, the CSS for this. If Prompter turned the switch, the cursor
+  would change in every other app too. So the README names it. An app that is open already follows at once on
+  macOS 15, but on macOS 26 only after it has been started again.
+- **Cheaper drawing of a blinking cursor.** A layer of its own for the text box, or for the box around it, made
+  no difference at rest that could be told from the spread, on an Intel Mac.
+- **Dialogs without the blur behind them, and a status dot that does not pulse.** Neither would save anything
+  that could be told from the spread. With the cursor in a dialog, Prompter needed 5.0 % of one core with the
+  blur and 5.9 without, the medians of six measurements each on an Intel Mac. With and without the pulsing dot,
+  it was 0.2 % at most.
 - **No drawing beneath the provider's page.** On a Retina screen, each picture of the interface takes 19 MB
   in a window of the default size, and 62 % of it lies beneath the pane. But WebKit never leaves the page's
   own layer without a picture [30], and a web view cannot leave out its middle.
@@ -651,9 +661,15 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
     after a window has changed, WebKit waits for the end of the drawing in progress. Then it asks the window
     and AppKit which one is the key window. If it draws in a process of its own [25], it goes on drawing a
     page that nobody sees.
-34. tao 0.35.3, `src/platform_impl/macos/window.rs` (`restore_state_from_fullscreen`) and `util/async.rs`
+34. Apple,
+    [`prefersNonBlinkingTextInsertionIndicator`](https://developer.apple.com/documentation/accessibility/accessibilitysettings/prefersnonblinkingtextinsertionindicator):
+    apps can read the switch, from macOS 15 on, but not set it.
+35. WebKit 7624.5.1.11.3,
+    [`AccessibilityPreferences.mm`](https://github.com/WebKit/WebKit/blob/WebKit-7624.5.1.11.3/Source/WebKit/Shared/Cocoa/AccessibilityPreferences.mm)
+    (`prefersNonBlinkingCursor`): the app's process asks macOS for the switch and tells its pages.
+36. tao 0.35.3, `src/platform_impl/macos/window.rs` (`restore_state_from_fullscreen`) and `util/async.rs`
     (`set_style_mask`): after full screen, tao sets the style of the window again and makes its own view the
     first responder.
-35. muda 0.19.3, `src/platform_impl/macos/mod.rs` (`create_ns_item_for_submenu`), and Apple,
+37. muda 0.19.3, `src/platform_impl/macos/mod.rs` (`create_ns_item_for_submenu`), and Apple,
     [`autoenablesItems`](https://developer.apple.com/documentation/appkit/nsmenu/autoenablesitems): without it,
     AppKit asks nobody whether a command can work.
