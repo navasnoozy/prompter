@@ -1,0 +1,227 @@
+# Temporary: looks at what macOS does before a change goes into the code. Removed again afterwards.
+name: Trial
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/trial.yml]
+
+jobs:
+  look:
+    name: look ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15, macos-15-intel]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build
+        run: |
+          sw_vers -productVersion; sysctl -n hw.physicalcpu
+          mkdir -p dist; echo '<html></html>' >dist/index.html
+          printf '\n[[test]]\nname = "trial"\nharness = false\n' >>src-tauri/Cargo.toml
+          cat >src-tauri/tests/trial.rs <<'END_OF_FILE'
+          //! For a trial only: what AppKit and tao say while a window goes into full screen and out of it.
+          #![allow(clippy::all, dead_code)]
+          #[path = "../src/platform/hidden_app.rs"]
+          mod hidden_app;
+          #[path = "../src/platform/main_window.rs"]
+          mod main_window;
+
+          use std::{
+              ptr::NonNull,
+              sync::{atomic::{AtomicBool, AtomicU8, Ordering::SeqCst}, mpsc, OnceLock},
+              thread,
+              time::{Duration, Instant},
+          };
+
+          use block2::RcBlock;
+          use objc2::MainThreadMarker;
+          use objc2_app_kit::*;
+          use objc2_foundation::*;
+          use tauri::{test::{mock_context, noop_assets}, *};
+
+          static START: OnceLock<Instant> = OnceLock::new();
+          static CLOSING: AtomicBool = AtomicBool::new(false);
+          static WAY: AtomicU8 = AtomicU8::new(0); // 0 nothing, 1 hide at once, 2 hide in the next turn, 3 the same and give the keyboard back
+          static NOTES: OnceLock<mpsc::Sender<String>> = OnceLock::new();
+
+          fn say(text: &str) { println!("{:>7} {text}", START.get().unwrap().elapsed().as_millis()); }
+          fn ms(n: u64) { thread::sleep(Duration::from_millis(n)); }
+
+          fn on_main<T: Send + 'static>(window: &Window, f: impl FnOnce(&Window) -> T + Send + 'static) -> T {
+              let (s, r) = mpsc::channel(); let w = window.clone();
+              window.run_on_main_thread(move || { let _ = s.send(f(&w)); }).unwrap();
+              r.recv_timeout(Duration::from_secs(60)).expect("the main thread answers")
+          }
+
+          fn look(window: &Window) -> String {
+              let native = main_window::native_window(window).unwrap();
+              let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+              let f = native.frame();
+              let responder = native.firstResponder().map(|r| r.class().name().to_string_lossy().into_owned()).unwrap_or("none".into());
+              format!("tao={} mask={} frame={:.0},{:.0} {:.0}x{:.0} visible={} key={} seen={} space={} | hidden={} active={} | responder={responder}",
+                  window.is_fullscreen().unwrap() as u8, native.styleMask().contains(NSWindowStyleMask::FullScreen) as u8,
+                  f.origin.x, f.origin.y, f.size.width, f.size.height, native.isVisible() as u8, native.isKeyWindow() as u8,
+                  native.occlusionState().contains(NSWindowOcclusionState::Visible) as u8, native.isOnActiveSpace() as u8,
+                  app.isHidden() as u8, app.isActive() as u8)
+          }
+
+          fn page_says(page: &Webview) -> String {
+              let (s, r) = mpsc::channel();
+              page.eval_with_callback("[document.hasFocus() ? 'keyboard' : 'no keyboard', document.hidden ? 'hidden' : 'visible', document.activeElement === globalThis.editor ? 'rich ' + getSelection().anchorOffset + '/' + getSelection().rangeCount : document.activeElement === globalThis.plain ? 'plain ' + plain.selectionStart : 'elsewhere'].join(', ')", move |a| { let _ = s.send(a); }).unwrap();
+              r.recv_timeout(Duration::from_secs(5)).unwrap_or("nothing".into())
+          }
+
+          const WRITE: &str = "
+              globalThis.editor ??= document.documentElement.appendChild(document.createElement('div'));
+              globalThis.plain ??= document.documentElement.appendChild(document.createElement('textarea'));
+              editor.contentEditable = 'true'; editor.textContent = 'one two three'; plain.value = 'one two three';
+          ";
+          const RICH: &str = "editor.focus(); getSelection().collapse(editor.firstChild, 5);";
+          const PLAIN: &str = "plain.focus(); plain.setSelectionRange(5, 5);";
+
+          fn close(window: &Window, native: &NSWindow) {
+              if window.is_fullscreen().unwrap() { CLOSING.store(true, SeqCst); native.toggleFullScreen(None); }
+              else { CLOSING.store(false, SeqCst); say(&format!("  hides: {}", look(window))); window.app_handle().hide().unwrap(); }
+          }
+
+          fn wait_note(notes: &mpsc::Receiver<String>, name: &str, seconds: u64) -> bool {
+              let end = Instant::now() + Duration::from_secs(seconds);
+              while let Some(left) = end.checked_duration_since(Instant::now()) {
+                  match notes.recv_timeout(left) { Ok(n) if n == name => return true, Ok(_) => (), Err(_) => break }
+              }
+              say(&format!("  !! no {name} in {seconds} s")); false
+          }
+
+          /// Says every change that is seen by looking all the time.
+          fn follow(window: &Window, millis: u64) {
+              let end = Instant::now() + Duration::from_millis(millis); let mut last = String::new();
+              while Instant::now() < end { let now = on_main(window, look); if now != last { say(&format!("  look {now}")); last = now; } ms(8); }
+          }
+
+          fn toggle(window: &Window) { on_main(window, |w| main_window::native_window(w).unwrap().toggleFullScreen(None)); }
+          fn press_close(window: &Window) { on_main(window, |w| main_window::native_window(w).unwrap().performClose(None)); }
+          fn front(window: &Window) { let _ = window.app_handle().show(); let _ = window.show(); let _ = window.set_focus(); ms(700); }
+          fn normal(window: &Window, notes: &mpsc::Receiver<String>) {
+              CLOSING.store(false, SeqCst); front(window);
+              if on_main(window, |w| main_window::native_window(w).unwrap().styleMask().contains(NSWindowStyleMask::FullScreen)) { toggle(window); wait_note(notes, "DidExitFullScreen", 10); ms(800); }
+              notes.try_iter().for_each(drop);
+          }
+          fn enter(window: &Window, notes: &mpsc::Receiver<String>) -> bool { notes.try_iter().for_each(drop); toggle(window); let ok = wait_note(notes, "DidEnterFullScreen", 15); ms(500); ok }
+
+          fn trial(window: &Window, page: &Webview, notes: &mpsc::Receiver<String>) {
+              window.show().unwrap(); ms(3000); front(window); page.set_focus().unwrap(); page.eval(WRITE).unwrap(); page.eval(RICH).unwrap(); ms(1000);
+              say(&format!("START {} page {}", on_main(window, look), page_says(page)));
+
+              say("ONE in and out, looking all the time");
+              notes.try_iter().for_each(drop); toggle(window); follow(window, 3500);
+              say(&format!("  descriptor in full screen: {}", on_main(window, |w| { let n = main_window::native_window(w).unwrap(); n.stringWithSavedFrame().to_string() })));
+              say(&format!("  page {}", page_says(page)));
+              if !on_main(window, |w| main_window::native_window(w).unwrap().styleMask().contains(NSWindowStyleMask::FullScreen)) { say("  !! never in full screen"); return; }
+              toggle(window); follow(window, 2500); say(&format!("  page {}", page_says(page)));
+
+              for wait in [0u64, 100, 400] {
+                  normal(window, notes); say(&format!("TWO toggled again {wait} ms after entering began")); toggle(window); ms(wait); toggle(window); ms(2500); say(&format!("  then {}", on_main(window, look)));
+                  normal(window, notes); if !enter(window, notes) { return; }
+                  say(&format!("TWO toggled again {wait} ms after leaving began")); toggle(window); ms(wait); toggle(window); ms(2500); say(&format!("  then {}", on_main(window, look)));
+              }
+              for wait in [0u64, 300] {
+                  normal(window, notes); say(&format!("TAO asked to leave {wait} ms after entering began")); toggle(window); ms(wait); window.set_fullscreen(false).unwrap(); follow(window, 2500);
+              }
+              for way in [1u8, 2, 3, 1, 2, 3] {
+                  for editor in [RICH, PLAIN] {
+                      WAY.store(way, SeqCst); normal(window, notes); page.set_focus().unwrap(); page.eval(editor).unwrap(); ms(300);
+                      let first = on_main(window, look); let before = page_says(page);
+                      if !enter(window, notes) { return; }
+                      say(&format!("CLOSE way {way}: first {first} page {before}"));
+                      press_close(window);
+                      for _ in 0..3 { ms(120); press_close(window); }
+                      let hidden = wait_note(notes, "DidHide", 8); ms(1500);
+                      let closed = on_main(window, look); let _ = window.app_handle().show(); let _ = window.set_focus(); ms(1500);
+                      let back = on_main(window, look);
+                      say(&format!("CLOSED way {way} hid={hidden}: {closed}")); say(&format!("BACK way {way}: {back} page {}", page_says(page)));
+                  }
+              }
+              WAY.store(2, SeqCst);
+              for wait in [0u64, 300] {
+                  normal(window, notes); say(&format!("EARLY closed {wait} ms after entering began")); toggle(window); ms(wait); press_close(window);
+                  let hidden = wait_note(notes, "DidHide", 10); ms(1500); let closed = on_main(window, look); front(window); ms(800); say(&format!("  hid={hidden}: {closed} | back {}", on_main(window, look)));
+                  normal(window, notes); if !enter(window, notes) { return; }
+                  say(&format!("LATE closed {wait} ms after leaving began")); toggle(window); ms(wait); press_close(window);
+                  let hidden = wait_note(notes, "DidHide", 10); ms(1500); let closed = on_main(window, look); front(window); ms(800); say(&format!("  hid={hidden}: {closed} | back {}", on_main(window, look)));
+              }
+              WAY.store(0, SeqCst); normal(window, notes); if !enter(window, notes) { return; }
+              say("HIDE in full screen, as with ⌘H"); let _ = window.app_handle().hide(); ms(3000); say(&format!("  then {}", on_main(window, look)));
+          }
+
+          fn main() {
+              START.set(Instant::now()).unwrap();
+              let (sender, notes) = mpsc::channel(); NOTES.set(sender).unwrap();
+              tauri::Builder::default()
+                  .on_window_event(|window, event| if let WindowEvent::CloseRequested { api, .. } = event {
+                      api.prevent_close(); say(&format!("  close asked: {}", look(window))); close(window, &main_window::native_window(window).unwrap());
+                  })
+                  .setup(move |app| {
+                      let window = tauri::window::WindowBuilder::new(app, "main").inner_size(700.0, 500.0).position(120.0, 130.0).visible(false).build()?;
+                      let page = window.add_child(WebviewBuilder::new("page", WebviewUrl::default()), LogicalPosition::new(0.0, 0.0), LogicalSize::new(700.0, 500.0))?;
+                      hidden_app::rest_while_hidden(&window)?;
+                      let native = main_window::native_window(&window).unwrap();
+                      native.setCollectionBehavior(native.collectionBehavior() | NSWindowCollectionBehavior::MoveToActiveSpace);
+                      for (name, short) in unsafe { [(NSWindowWillEnterFullScreenNotification, "WillEnterFullScreen"), (NSWindowDidEnterFullScreenNotification, "DidEnterFullScreen"),
+                          (NSWindowWillExitFullScreenNotification, "WillExitFullScreen"), (NSWindowDidExitFullScreenNotification, "DidExitFullScreen"),
+                          (NSWindowDidResizeNotification, "DidResize"), (NSApplicationDidHideNotification, "DidHide"), (NSApplicationDidUnhideNotification, "DidUnhide"), (NSApplicationDidResignActiveNotification, "DidResignActive")] } {
+                          let window = window.clone(); let native = native.clone();
+                          let block = RcBlock::new(move |_: NonNull<NSNotification>| {
+                              say(&format!("  note {short} {}", look(&window))); let _ = NOTES.get().unwrap().send(short.into());
+                              if !matches!(short, "DidEnterFullScreen" | "DidExitFullScreen") { return; }
+                              let responder = native.firstResponder();
+                              if CLOSING.load(SeqCst) && WAY.load(SeqCst) == 1 {
+                                  if short == "DidExitFullScreen" { CLOSING.store(false, SeqCst); window.app_handle().hide().unwrap(); }
+                                  return;
+                              }
+                              let window = window.clone(); let native = native.clone();
+                              let later = RcBlock::new(move || {
+                                  say(&format!("  next turn {}", look(&window)));
+                                  if WAY.load(SeqCst) == 3 { let ok = native.makeFirstResponder(responder.as_deref()); say(&format!("  gave the keyboard back {ok} {}", look(&window))); }
+                                  if WAY.load(SeqCst) >= 2 && CLOSING.swap(false, SeqCst) { close(&window, &native); }
+                              });
+                              unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&later) };
+                          });
+                          unsafe { NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(Some(name), None, None, &block) };
+                      }
+                      let app = app.handle().clone();
+                      thread::spawn(move || { trial(&window, &page, &notes); say("END"); app.exit(0); });
+                      Ok(())
+                  })
+                  .build(mock_context(noop_assets())).unwrap()
+                  .run_return(|_, _| {});
+          }
+          END_OF_FILE
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --test trial --no-run
+      - name: Another app
+        run: |
+          cat >others.sh <<'END_OF_FILE'
+          #!/usr/bin/env bash
+          # What an app of Apple does with ⌘H and ⌘W in full screen.
+          events() { osascript -e "tell application \"System Events\" to $1" 2>&1; }
+          printf 'one' >note.txt; open -a TextEdit note.txt; sleep 6
+          look() { echo "OTHER $1: visible=$(events 'get visible of process "TextEdit"') front=$(events 'get name of first process whose frontmost is true') windows=$(events 'get {value of attribute "AXFullScreen", position, size} of every window of process "TextEdit"')"; }
+          events 'set frontmost of process "TextEdit" to true'; sleep 1; look "open"
+          events 'set value of attribute "AXFullScreen" of window 1 of process "TextEdit" to true'; sleep 5; look "in full screen"
+          events 'keystroke "h" using command down'; sleep 5; look "after ⌘H"; screencapture -x other.png
+          events 'set frontmost of process "TextEdit" to true'; sleep 4; look "in front again"
+          events 'keystroke "w" using command down'; sleep 5; look "after ⌘W"
+          killall TextEdit; exit 0
+          END_OF_FILE
+          bash others.sh
+      - name: Look
+        timeout-minutes: 8
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --test trial
