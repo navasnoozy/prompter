@@ -89,9 +89,9 @@ fn main() -> Outcome<()> {
 
             let app = app.handle().clone();
             thread::spawn(move || {
-                sender
-                    .send(the_page_rests(&app, &window, &page, &announcements))
-                    .expect("`main` waits for the outcome");
+                let outcome = the_page_rests(&app, &window, &page, &announcements)
+                    .and_then(|()| a_window_on_the_screen_stays(&app, &window, &announcements));
+                sender.send(outcome).expect("`main` waits for the outcome");
                 app.exit(0);
             });
             Ok(())
@@ -142,6 +142,27 @@ fn the_page_rests(
         // asks for it like Prompter. Tauri does that only for a window that is
         // on the screen, so the window has to come back by itself.
         wait_for(page, IN_USE, "macOS showed it again", || window.set_focus())?;
+    }
+    Ok(())
+}
+
+/// In full screen, macOS leaves the window of a hidden application on the
+/// screen, and the user goes on there. So does a window that cannot be hidden.
+fn a_window_on_the_screen_stays(
+    app: &AppHandle,
+    window: &Window,
+    announcements: &Announcements,
+) -> Outcome<()> {
+    let window = window.clone();
+    app.run_on_main_thread(move || {
+        main_window::native_window(&window)
+            .expect("the window is open")
+            .setCanHide(false);
+    })?;
+    announcements.hidden.try_iter().for_each(drop);
+    app.hide()?;
+    if !next(&announcements.hidden, "it has hidden the application")? {
+        return Err("a window that macOS left on the screen lost the keyboard".into());
     }
     Ok(())
 }

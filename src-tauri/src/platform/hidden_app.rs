@@ -34,10 +34,12 @@ pub(crate) fn rest_while_hidden<R: Runtime>(window: &Window<R>) -> Result<(), St
     let taken = Cell::new(false);
     let follow = RcBlock::new(move |_: NonNull<NSNotification>| {
         if app.isHidden() {
-            // A window that is still on its way into the Dock belongs to macOS.
-            // Putting it back would undo that, and AppKit was seen to stand
-            // still for seconds then.
-            if app.keyWindow().as_ref() == Some(&window) && !window.isMiniaturized() {
+            // Two kinds of windows belong to macOS alone. One on its way into or
+            // out of full screen stays on the screen, and needs the keyboard
+            // there. Putting back one on its way into the Dock would undo that,
+            // and AppKit was seen to stand still for seconds then.
+            let off_the_screen = !window.isVisible() && !window.isMiniaturized();
+            if off_the_screen && app.keyWindow().as_ref() == Some(&window) {
                 window.orderOut(None);
                 taken.set(true);
             }
