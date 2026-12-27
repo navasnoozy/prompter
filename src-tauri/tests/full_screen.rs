@@ -48,8 +48,9 @@ use block2::RcBlock;
 use objc2::{sel, MainThreadMarker};
 use objc2_app_kit::{
     NSApplication, NSApplicationDidHideNotification, NSApplicationDidUnhideNotification, NSWindow,
-    NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
-    NSWindowWillEnterFullScreenNotification, NSWindowWillExitFullScreenNotification,
+    NSWindowCollectionBehavior, NSWindowDidEnterFullScreenNotification,
+    NSWindowDidExitFullScreenNotification, NSWindowWillEnterFullScreenNotification,
+    NSWindowWillExitFullScreenNotification,
 };
 use objc2_foundation::{NSNotification, NSNotificationCenter};
 use tauri::{
@@ -78,6 +79,8 @@ const STATE: &str = "
     ].join(', ')
 ";
 const IN_USE: &str = "keyboard, visible, 5";
+/// All a page says that is on the screen, whoever has the keyboard.
+const SEEN: &str = "document.hidden ? 'hidden' : 'visible'";
 
 const GOING_IN: &str = "going into full screen";
 const ARRIVED: &str = "in full screen";
@@ -140,6 +143,7 @@ fn main() -> Outcome<()> {
                 LogicalPosition::new(0.0, 0.0),
                 LogicalSize::new(400.0, 300.0),
             )?;
+            follow_the_user(&window)?;
             hidden_app::rest_while_hidden(&window)?;
             closing::wait_for_full_screen(&window)?;
             app_menu::let_appkit_check_the_app_menu()?;
@@ -161,6 +165,15 @@ fn main() -> Outcome<()> {
 
     outcome.recv()??;
     println!("full screen: a closed window leaves it first and comes back as it was");
+    Ok(())
+}
+
+/// Prompter's window moves to the Space the user is in, and full screen is one.
+fn follow_the_user(window: &Window) -> Result<(), String> {
+    let window = main_window::native_window(window)?;
+    window.setCollectionBehavior(
+        window.collectionBehavior() | NSWindowCollectionBehavior::MoveToActiveSpace,
+    );
     Ok(())
 }
 
@@ -220,6 +233,11 @@ fn come_back(app: &AppHandle, window: &Window, page: &Webview, normal: &str) -> 
     }
     app.show()?;
     wait_for(app, SHOWN)?;
+    // Before anybody asks for the window, because asking also puts back one that
+    // macOS has lost.
+    wait_until("the window is on the screen by itself", || {
+        Ok(ask(page, SEEN)? == "\"visible\"")
+    })?;
     expect(app, &[SHOWN])?;
     expect_page_and_frame(window, page, normal)
 }
@@ -285,14 +303,17 @@ fn wait_for_page(
 ) -> Outcome<()> {
     wait_until("the page is in use", || {
         before_each_try()?;
-        let (sender, answer) = mpsc::channel();
-        page.eval_with_callback(STATE, move |state| {
-            let _ = sender.send(state);
-        })?;
-        // A page that is still loading says nothing.
-        let state = answer.recv_timeout(SETTLE_TIME).unwrap_or_default();
-        Ok(state == format!("\"{IN_USE}\""))
+        Ok(ask(page, STATE)? == format!("\"{IN_USE}\""))
     })
+}
+
+/// A page that is still loading says nothing.
+fn ask(page: &Webview, question: &str) -> tauri::Result<String> {
+    let (sender, answer) = mpsc::channel();
+    page.eval_with_callback(question, move |state| {
+        let _ = sender.send(state);
+    })?;
+    Ok(answer.recv_timeout(SETTLE_TIME).unwrap_or_default())
 }
 
 fn wait_until(what: &str, mut reached: impl FnMut() -> Outcome<bool>) -> Outcome<()> {
