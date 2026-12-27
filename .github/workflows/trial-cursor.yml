@@ -202,42 +202,46 @@ jobs:
           END_OF_FILE
           cat >switch.applescript <<'END_OF_FILE'
           -- switch.applescript <pane>: opens a pane of System Settings, says what is on it, and clicks "Prefer non-blinking cursor" if it is there.
-          on run words
-          	set pane to item 1 of words
-          	do shell script "open 'x-apple.systempreferences:com.apple.Accessibility-Settings.extension?" & pane & "'"
-          	delay 6
+          on run argv
+          	set thePane to item 1 of argv
+          	do shell script "open 'x-apple.systempreferences:com.apple.Accessibility-Settings.extension?" & thePane & "'"
+          	delay 5
+          	set wasFound to "no"
+          	set lastTexts to ""
           	tell application "System Events" to tell process "System Settings"
-          		set found to "no"
-          		set everything to entire contents of window 1
-          		repeat with thing in everything
+          		set everyThing to entire contents of window 1
+          		repeat with aThing in everyThing
+          			set theRole to ""
           			try
-          				set kind to role of thing
-          				if kind is in {"AXCheckBox", "AXSwitch"} then
-          					set label to ""
-          					try
-          						set label to label & " " & (name of thing)
-          					end try
-          					try
-          						set label to label & " " & (description of thing)
-          					end try
-          					try
-          						set label to label & " " & (value of attribute "AXIdentifier" of thing)
-          					end try
-          					log "SWITCH " & pane & " |" & label & " | " & (value of thing)
-          					if label contains "blink" or label contains "Blink" then
-          						if (count of words) > 1 then click thing
-          						set found to "yes"
-          						delay 1
-          						log "NOW " & (value of thing)
-          					end if
-          				end if
+          				set theRole to role of aThing
           			end try
+          			if theRole is "AXStaticText" then
+          				try
+          					set lastTexts to lastTexts & " " & (value of aThing)
+          				end try
+          			else if theRole is "AXCheckBox" then
+          				set theLabel to ""
+          				try
+          					set theLabel to theLabel & " " & (name of aThing)
+          				end try
+          				try
+          					set theLabel to theLabel & " " & (description of aThing)
+          				end try
+          				log "SWITCH in " & thePane & ": " & theLabel & " | " & lastTexts
+          				if (theLabel contains "blink" or lastTexts contains "blinking cursor") and wasFound is "no" then
+          					set wasFound to "yes"
+          					click aThing
+          					delay 1
+          					log "CLICKED, its value is now " & (value of aThing)
+          				end if
+          				set lastTexts to ""
+          			end if
           		end repeat
-          		return "PANE " & pane & " window " & (name of window 1) & " found " & found
+          		return "PANE " & thePane & ", window " & (name of window 1) & ", found " & wasFound
           	end tell
           end run
           END_OF_FILE
-          cat >blur.sh <<'END_OF_FILE'
+          cat >switch.sh <<'END_OF_FILE'
           #!/usr/bin/env bash
           # blur.sh: what the processor does for Prompter while a cursor blinks, stands still or is not there, and what other small things cost.
           set -uo pipefail
@@ -254,7 +258,7 @@ jobs:
           quiet() { local end=$((SECONDS + $1)) f; while f="$(free)"; ((f < 85)); do ((SECONDS < end)) || break; sleep 2; done; echo "$f"; }
           moving() { local i; rm -f "$work"/p*.bmp; for i in 1 2 3 4 5 6 7 8; do screencapture -x -t bmp "$work/p$i.bmp"; sleep 0.07; done; python3 pictures.py "$work"/p*.bmp; }
           rest() { # <round> <situation>
-            local from to; sleep 1.5; used >"$work/a.txt"; from="$(clock)"; sleep 10; used >"$work/b.txt"; to="$(clock)"
+            local from to; sleep 1; used >"$work/a.txt"; from="$(clock)"; sleep 8; used >"$work/b.txt"; to="$(clock)"
             echo "REST $1 $provider $2$(awk -v ms=$((to - from)) -v names="$names" 'BEGIN { split(names, n, " "); for (i in n) { split(n[i], q, "="); name[q[1]] = q[2] } } FILENAME ~ /a.txt/ { a[$1] = $2; next } { printf " %s=%.2f", name[$1], ($2 - a[$1]) / ms * 100 }' "$work/a.txt" "$work/b.txt")"
           }
           start() { # <provider>
@@ -306,23 +310,21 @@ jobs:
               dot-pulse) tell "0 js ($dot.className = 'status-dot info')";;
             esac
           }
-          sudo -n mdutil -a -i off >/dev/null 2>&1; echo "FREE $(quiet 150) after $SECONDS s"
+          sudo -n mdutil -a -i off >/dev/null 2>&1; echo "FREE $(quiet 60) after $SECONDS s"
           provider=chatgpt; start chatgpt 20
-          echo "== What moves in the page by itself"
-          tell "1 js JSON.stringify(document.getAnimations().filter((a) => a.playState === 'running').map((a) => { const e = a.effect, t = e.target, r = t.getBoundingClientRect(), s = getComputedStyle(t); return [a.animationName || a.transitionProperty || a.constructor.name, t.localName + '.' + String(t.className.baseVal ?? t.className).slice(0, 30), Math.round(r.width) + 'x' + Math.round(r.height), s.visibility, s.opacity, e.getComputedTiming().iterations].join(' ') }).slice(0, 4))"; echo "ANIMATIONS $said"
-          echo "== Blur"
-          for ((round = 2; round <= 7; round++)); do if ((round % 2)); then situation "$round" dialog-blur; situation "$round" dialog-clear; else situation "$round" dialog-clear; situation "$round" dialog-blur; fi; done
           echo "== The switch in System Settings, while Prompter runs"
           look() { osascript -e "tell application \"System Events\" to set frontmost of (first process whose unix id is $pid) to true" >/dev/null; sleep 1; tell "0 focus"; tell "0 js ($box.focus(), 1)"; tell "0 steady"; local w="$said"; tell "0 $state"; echo "SWITCHED $1: $(moving) of 8 pictures differ, $w, $said"; situation 2 text-cursor; }
           look before
-          for pane in Seeing_Display Seeing_Motion Motion Display AX_FEATURE_MOTION; do osascript switch.applescript "$pane" click 2>&1 | tail -12; [[ "$(./steady)" == *"now 1"* ]] && { echo "TURNED ON in $pane"; screencapture -x settings.png; break; }; done
+          osacompile -o /tmp/switch.scpt switch.applescript || exit 1
+          for pane in AX_FEATURE_MOTION Motion Seeing_Motion Seeing_Display AX_FEATURE_DISPLAY Display; do osascript switch.applescript "$pane" 2>&1 | cut -c1-260 | tail -25; [[ "$(./steady)" == *"now 1"* ]] && { echo "TURNED ON in $pane"; screencapture -x settings.png; break; }; done
           defaults read com.apple.Accessibility 2>/dev/null | grep -i blink
           look "just after"; sleep 5; look "a little later"
           stop; start chatgpt 20; look "after a new start"
+          echo "== Off again, while Prompter runs"; ./steady no; look "after switching it off"
           stop; echo "MADE $(ls apps)"
           END_OF_FILE
           sw_vers -productVersion; sysctl -n machdep.cpu.brand_string hw.physicalcpu
           clang -dynamiclib -fobjc-arc -framework WebKit -framework AppKit -framework QuartzCore trial.m -o trial.dylib || exit 1
           clang -framework CoreFoundation steady.c -o steady || exit 1
           for file in *.tgz; do tar -xzf "$file"; done; for app in apps/*/Prompter.app; do codesign --force --sign - "$app"; done
-          bash blur.sh; exit 0
+          bash switch.sh; exit 0
