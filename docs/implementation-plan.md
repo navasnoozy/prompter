@@ -622,8 +622,9 @@ brought the page back. The cause was removed (decision 16). It also found that t
 without a word, would have missed a page that comes back over a dialog later, and could have taken a closed
 window for one that was back. All of this is corrected. Last, it read the change for hidden apps
 (decision 17). It found no fault in it, but named uses that nobody had tried, such as a display that goes
-away while the window is closed, or an open question. They were tried on two Macs, and only one of them
-differs from before: a window that was still being minimised when the app was hidden. It also found closings
+away while the window is closed, an open question, or an app that is hidden while its window is still being
+minimised. The last one showed a fault, and only on a Mac where minimising does not end: when the window came
+back, Prompter stood still for six seconds. Such a window is left alone now. The reviewer also found closings
 that had been counted although the window had stayed open.
 
 **Quick Capture on a Mac.** On macOS 26.7.3 in CI, in two runs, the packaged app read the selected text in

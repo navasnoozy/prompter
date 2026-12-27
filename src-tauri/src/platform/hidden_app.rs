@@ -34,7 +34,10 @@ pub(crate) fn rest_while_hidden<R: Runtime>(window: &Window<R>) -> Result<(), St
     let taken = Cell::new(false);
     let follow = RcBlock::new(move |_: NonNull<NSNotification>| {
         if app.isHidden() {
-            if app.keyWindow().as_ref() == Some(&window) {
+            // A window that is still on its way into the Dock belongs to macOS.
+            // Putting it back would bring it out of the Dock, and AppKit was
+            // seen to stand still for seconds then.
+            if app.keyWindow().as_ref() == Some(&window) && !window.isMiniaturized() {
                 window.orderOut(None);
                 taken.set(true);
             }

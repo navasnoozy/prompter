@@ -444,10 +444,12 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
   well, but that message is AppKit's to send.
 - **Trade-offs.** Other programs do not see the window while the app is hidden, and before they did.
 - **Risks.** The window depends on a message of macOS to come back. It came each time: when a display was
-  unplugged meanwhile, on another desktop, with an open question, and, tried on macOS 15 only, behind an app
-  in full screen and with an open file dialog. If the app is hidden while the window is still being
-  minimised, the window comes back to the screen and not to the Dock. macOS before 15 was not tried. A test
-  hides a real app, and looks for a key window at the last moment before the app is inactive.
+  unplugged meanwhile, on another desktop, with Stage Manager, with an open question, and, tried on macOS 15
+  only, behind an app in full screen and with an open file dialog. A window that is still on its way into the
+  Dock is left to macOS. At first it was taken as well, and when it came back, AppKit stood still for six
+  seconds. That was on GitHub's Intel Macs with macOS 26, where minimising does not end. macOS before 15 was
+  not tried. A test hides a real app, and looks for a key window at the last moment before the app is
+  inactive.
 - **Migration.** None.
 
 ### Considered and left alone
