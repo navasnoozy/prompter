@@ -184,6 +184,17 @@ A provider page is a remote website inside the app, so treat everything it sends
 - A page goes on blinking its text cursor while WebKit takes its window for the key window, seen or not. AppKit
   still names the window right after it has hidden the app, so `platform/hidden_app.rs` takes the window off
   the screen until macOS shows the app again. Ask whether the app is hidden, not whether the window is there.
+- Never hide the app while its window is in full screen or on its way there or back. The window can stay on the
+  screen without the keyboard, or be lost. `app_lifecycle/closing.rs` waits until macOS says that the window is
+  back.
+- `toggleFullScreen:` is ignored while the window goes into full screen, but it sends a window that is coming
+  out back in. After `set_fullscreen(false)`, `is_fullscreen` is false at once, although the window has yet to
+  leave **(version)**. Use `platform::leave_full_screen`.
+- After full screen, tao gives the keyboard to its own view behind the pages **(version)**.
+  `platform/full_screen.rs` gives it back to the page.
+- Tauri's menus turn off AppKit's check of which commands can work **(version)**. `platform/app_menu.rs` turns it
+  on again for the app's own menu, because ⌘H must not work in full screen. AppKit decides there now, so
+  `set_enabled` has no effect in that menu.
 - ⌘Q, Quit in the Dock and a logout do not raise `RunEvent::ExitRequested` **(version)**. They send
   `terminate:` to AppKit, and tao has no `applicationShouldTerminate:`, so Tauri only learns of them
   at `RunEvent::Exit`. `platform/system_quit.rs` adds that method. Anything that must delay a quit
@@ -228,8 +239,8 @@ and `appearance.rs`. Judge the outcome after `run_return`: Tauri drops the statu
 
 `scripts/check-app.sh` tries the packaged app. With `--hands-on`, as CI runs it, it looks where the pane
 is after a new layout, behind a dialog, after a switch of the provider, and when a closed window comes
-back. And it captures from TextEdit, the Finder and Prompter itself, once with nothing selected and once
-from an app that hangs.
+back, also if it was closed in full screen. It captures from TextEdit, the Finder and Prompter itself,
+once with nothing selected and once from an app that hangs. Then it quits in full screen.
 
 Then tell the owner what still needs trying on a Mac. Name only what the change could affect:
 

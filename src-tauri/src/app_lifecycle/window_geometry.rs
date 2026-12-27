@@ -255,16 +255,17 @@ fn work_area_of(monitor: &Monitor) -> WorkArea {
 /// means nothing.
 ///
 /// A minimized window reports the frame it will be restored to on some
-/// platforms and the dock tile's on others, and a zero-sized window is one the
-/// window server has not placed yet. Neither is worth remembering, and refusing
-/// to record them leaves the last good frame on disk.
+/// platforms and the dock tile's on others, one in full screen the frame of the
+/// whole display, and a zero-sized window is one the window server has not
+/// placed yet. None of them is worth remembering, and refusing to record them
+/// leaves the last good frame on disk.
 ///
 /// `outer_position` and `inner_size` are read as a pair because they are the
 /// pair that can be set back: `set_position` takes an outer position and
 /// `set_size` an inner size. Storing what can be restored keeps the round trip
 /// exact and stops the title bar's height from ever needing to be guessed.
 fn current_frame<R: Runtime>(window: &Window<R>) -> Option<Frame> {
-    if window.is_minimized().unwrap_or(false) {
+    if window.is_minimized().unwrap_or(false) || window.is_fullscreen().unwrap_or(false) {
         return None;
     }
 

@@ -40,7 +40,8 @@ any app and brings it into Prompter's text box.
   and works out the place from the window.
 - Provider pages have no access to native commands. The script that fills in the prompt answers by
   navigating to a `prompter://` address, which Rust intercepts and checks.
-- Closing the window hides the app. The global shortcut keeps working.
+- Closing the window hides the app. If it is in full screen, it leaves that first. The global shortcut keeps
+  working.
 
 ### Placing a prompt
 
@@ -530,7 +531,7 @@ put back by hand. `README.md` says how.
 | Permissions | Command list, capability and generated files must agree |
 | Stores and components | Vitest with Testing Library, native calls mocked at `invoke` |
 | Fill script | Runs the real script against a page in jsdom |
-| AppKit and WebKit | Real apps on macOS CI: quitting, hiding, appearance, keyboard focus, new windows, start-up of the packaged app |
+| AppKit and WebKit | Real apps on macOS CI: quitting, hiding, full screen, appearance, keyboard focus, new windows, start-up of the packaged app |
 | Quick Capture | The packaged app captures from TextEdit, the Finder and itself on macOS CI |
 | Size, start and memory | The packaged app is measured on macOS CI. Only the size has a limit, because the rest depends on the machine |
 | Provider websites | By hand. They change without notice, and automated logins are not acceptable |
@@ -563,6 +564,12 @@ run the checks before changing anything.
 | 10 | Done | 292 frontend tests. Eight planted mistakes, such as a forgotten promise, a function that is too new, or a misspelled test option, are each found by the compiler or ESLint, and a correct line as a control is accepted. Built without shortening, the app differs from the one before only in the functions that were changed on purpose. ESLint still judges the 36 trial imports correctly. Limiting the functions showed that the app could never open on macOS 10.15, which led to decision 12. macOS CI passed (141 Rust tests). |
 | 11 | Done | 320 frontend tests. The app takes 7.1 MB instead of 20.5 MB. On GitHub's Apple-silicon Macs, the interface is on the screen 0.3 seconds after its settings instead of 1.2, whichever way WebKit draws. The old and the new schemas agree on 500,000 generated messages. Two changes that showed no gain on a Mac were taken out again: asking for the state of the window before the settings are there, and a sidebar without a layer of its own. macOS CI passed (154 Rust tests), and it now reports the size, the time to start and the memory at every push. On GitHub's Intel Macs, tried once, the app opens ChatGPT on macOS 15 and 26. The Rust tests pass on macOS 26, and Quick Capture works on macOS 15. On 26 it could not be tried, because TextEdit opened no window there. |
 | 12 | Done | 340 frontend tests. ChatGPT's text box can be used after 2.2 seconds instead of 2.7 on GitHub's Apple-silicon Macs, and after 1.9 instead of 2.1 on its Intel Macs, in 416 pairs of starts. The page opened in all 305 quiet starts. The check on a Mac finds the fault of decision 16, and three planted mistakes that no test notices: a page that does not follow the layout, one that stays over a dialog, and two pages at once. With its window closed, Prompter needs about 0.5 % of one core. Before, it could be 5 % for eight minutes. A new test hides a real app, and finds five planted mistakes. Ideas that showed no gain were taken out again, such as cheaper typing. macOS CI passed (155 Rust tests). |
+
+**After the slices.** Closing the window in full screen was left open at first, and works now (decision 18). A
+new test does it with a real window: again and again, on the way into full screen, and with a change of mind on
+the way out. On macOS 15.8, it finds nine planted mistakes, such as hiding the app too soon. The check of the
+packaged app closes and quits it in full screen, on macOS 15.8 and 26.7. The window comes back in its old
+place, and its frame stays in the settings.
 
 Before the first change, at `d523ca6`: 173 frontend tests, ESLint, build, version check, `cargo fmt` and
 Clippy for macOS passed on Linux. The Rust tests, `cargo audit` and the universal build passed on macOS CI.
@@ -643,12 +650,13 @@ there. The clipboard stayed as it was, also after the app that hung went on, and
 
 Nobody has used the app by hand on a Mac since this work began. CI proves on a Mac that the packaged app
 starts and captures text from other apps, and that the provider's page follows the layout, makes way for a
-dialog and for the other provider, and is back after the window was closed. It also proves that a real app
-follows the chosen appearance, passes the keyboard on, rests while it is hidden, lets a page open windows
-only after a click, and quits properly. The rest needs a person:
+dialog and for the other provider, and is back after the window was closed, also in full screen. It also
+proves that a real app follows the chosen appearance, passes the keyboard on, rests while it is hidden,
+lets a page open windows only after a click, and quits properly. The rest needs a person:
 
 - **Panes:** drag an edge of the window, maximise it, move it to another display. Close it with the red
-  button and come back with ⌘Tab.
+  button and come back with ⌘Tab, also in full screen. Is the text cursor in ChatGPT's text box still where it
+  was?
 - **Desktops:** close the window, go to another desktop and open it again. It should appear there. On GitHub's
   Intel Mac with macOS 26, macOS went back to the first desktop instead, also without decision 17.
 - **Processor time:** click into ChatGPT's text box, then close or minimise the window, and look at Prompter
@@ -678,9 +686,6 @@ Besides R4 to R6 in the review. All of it was so before this work.
 - Quick Capture sends its copy with the key where C is on a US keyboard. On layouts such as Dvorak, that is not
   ⌘C, so only apps that publish the selected text work.
 - ⌘Q discards an instruction that is being edited, without asking.
-- In full screen, ⌘W and ⌘H do not hide Prompter. Its window stays on the screen, but the keyboard goes to
-  another app. If the app is hidden just when its window begins to leave full screen, macOS 26 can lose the
-  window. A click in the Dock brings it back.
 - If a prompt could not be placed, the keyboard stays in the provider page.
 - If the page is replaced while a prompt is being placed, Prompter waits for its time limit, up to 22 seconds,
   before it says so.

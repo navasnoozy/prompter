@@ -448,8 +448,8 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
   only, behind an app in full screen and with an open file dialog. macOS before 15 was not tried. Prompter
   leaves two kinds of windows to macOS, because taking them did harm in the trials:
   - *On its way into full screen.* If the app is hidden just then, the window stays on the screen, and macOS
-    makes the app active again. When Prompter took such a window, its page had no keyboard after that. In full
-    screen itself, macOS does not hide the app for ⌘W or ⌘H.
+    makes the app active again. When Prompter took such a window, its page had no keyboard after that. Since
+    decision 18, closing the window no longer hides the app at that moment, but ⌘H still can.
   - *On its way into the Dock.* On GitHub's Intel Macs with macOS 26, minimising often does not end, and AppKit
     stands still for six seconds when the window is opened from the Dock then. When Prompter took such a
     window, this happened at every return. A page in it can go on as before.
@@ -457,6 +457,36 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
   A test hides a real app. It looks for a key window at the last moment before the app is inactive, and
   whether a window that stays on the screen is left there. No test looks at the way into the Dock, because
   the window is there too soon on the Mac that runs the tests.
+- **Migration.** None.
+
+### 18. In full screen, closing the window leaves full screen first, and ⌘H is off (necessary)
+
+- **Problem.** ⌘W and the red button hide the app, and so does ⌘H. In full screen, that went wrong. If no other
+  app had a window, the window stayed on the screen, and only the keyboard went to another app. If another app
+  had one, Prompter was hidden, but it came back in full screen. *Reproduced* on macOS 15.8 and 26.7. Prompter
+  also saved the size of the whole screen as the size of its window.
+- **Choice.** If the window is closed in full screen, Prompter lets it leave full screen, and hides the app when
+  macOS says that the window is back. If Prompter is opened again before that, the window stays. The frame of a
+  window in full screen is not saved, so the last normal one is kept. ⌘H does nothing in full screen: AppKit
+  checks again which commands of the app's menu can work, and it turns this one off there.
+- **Why.** After the message of macOS, the window is an ordinary one again. Hiding it, decision 17 and the way
+  back work as always, and AppKit has restored the normal frame itself. For ⌘H, macOS has a rule: in TextEdit and
+  Safari, the command is off in full screen. It was on in Prompter only because Tauri's menu library tells
+  AppKit not to check [35].
+- **Alternatives.** Hiding the app as soon as the window begins to leave: macOS 26 can lose the window then. A
+  fixed delay: the way into full screen or back took about 0.7 seconds in most tries and 2.2 in one, so any
+  delay is a guess. Tauri's `set_fullscreen(false)`: Tauri takes the window for a normal one from then on,
+  although it is still on its way, and a second ⌘W hides the app too soon. ⌘H that leaves full screen like ⌘W:
+  no other app does that, and it would need a command of our own in place of the one of macOS.
+- **Trade-offs.** In full screen, the app is hidden about 0.7 seconds after ⌘W, when macOS has moved the window.
+  ⌘H no longer hides Prompter in full screen when another app has a window. If the window was moved, then put
+  into full screen, and Prompter was quit there, it opens where it was before the move.
+- **Risks.** Prompter depends on the message of macOS to hide the app. After full screen, tao gives the
+  keyboard to the view behind the pages [34], where typing does nothing. Prompter gives it back to the page
+  that had it, but a rich editor may have forgotten where its text cursor was. While the window is on its way
+  into full screen or back, for less than a second, AppKit still allows ⌘H. On the way back, macOS 26 can then
+  lose the window until the next click in the Dock. On GitHub's Intel Macs with macOS 26, the way into full
+  screen often does not end, so nothing of this was tried there.
 - **Migration.** None.
 
 ### Considered and left alone
@@ -621,3 +651,9 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
     after a window has changed, WebKit waits for the end of the drawing in progress. Then it asks the window
     and AppKit which one is the key window. If it draws in a process of its own [25], it goes on drawing a
     page that nobody sees.
+34. tao 0.35.3, `src/platform_impl/macos/window.rs` (`restore_state_from_fullscreen`) and `util/async.rs`
+    (`set_style_mask`): after full screen, tao sets the style of the window again and makes its own view the
+    first responder.
+35. muda 0.19.3, `src/platform_impl/macos/mod.rs` (`create_ns_item_for_submenu`), and Apple,
+    [`autoenablesItems`](https://developer.apple.com/documentation/appkit/nsmenu/autoenablesitems): without it,
+    AppKit asks nobody whether a command can work.

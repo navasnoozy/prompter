@@ -1,3 +1,5 @@
+mod app_menu;
+mod full_screen;
 mod hidden_app;
 mod keyboard_focus;
 mod macos;
@@ -6,6 +8,8 @@ mod provider_pane;
 mod system_quit;
 mod webview_navigation;
 
+pub(crate) use app_menu::let_appkit_check_the_app_menu;
+pub(crate) use full_screen::{leave_full_screen, when_full_screen_settles};
 pub(crate) use hidden_app::rest_while_hidden;
 pub(crate) use keyboard_focus::{focus_interface, hide_provider_pane};
 pub(crate) use macos::{configure_main_window_active_space, open_in_default_browser};

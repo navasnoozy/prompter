@@ -12,11 +12,11 @@
 # app gets its own home folder, so it does not touch your settings.
 #
 # With --hands-on, it also uses the app as a person would: it closes a message,
-# opens a dialog, switches the provider, closes the window and comes back, and
-# captures text from other apps. That takes over the keyboard and replaces what
-# you copied, so use it where nobody is working. The program that runs it needs
-# the Accessibility permission, which GitHub's machines have, and hands it down
-# to the app.
+# opens a dialog, switches the provider, closes the window and comes back, also
+# in full screen, captures text from other apps, and quits. That takes over the
+# keyboard and replaces what you copied, so use it where nobody is working. The
+# program that runs it needs the Accessibility permission, which GitHub's
+# machines have, and hands it down to the app.
 set -euo pipefail
 
 USAGE="Usage: check-app.sh <path to Prompter.app> [--hands-on]"
@@ -276,6 +276,31 @@ close_window() {
     press_until 'keystroke "w" using command down' prompter_visibility_is false
 }
 
+is_in_full_screen() {
+  [[ "$(tell "System Events" "get value of attribute \"AXFullScreen\" of $window")" == true ]]
+}
+
+# As the green button does it.
+go_into_full_screen() {
+  wait_until "Prompter is in front" bring_prompter_to_front
+  press "set value of attribute \"AXFullScreen\" of $window to true" ||
+    fail "The window did not go into full screen: $(cat "$script_error")"
+  wait_until "the window is in full screen" is_in_full_screen
+  sleep "$SECONDS_TO_SETTLE"
+}
+
+window_is_at() {
+  [[ "$(place_of "$window")" == "$1" ]]
+}
+
+saved_frame() {
+  plutil -extract windowFrame raw "$settings/settings.json"
+}
+
+expect_saved_frame() {
+  [[ "$(saved_frame)" == "$1" ]] || fail "Prompter saved the frame $(saved_frame) $2, and not $1."
+}
+
 # Copying works only if Prompter's text box has the keyboard.
 text_box_holds() {
   prompter_is_in_front || return 1
@@ -320,6 +345,29 @@ close_window
 wait_until "Prompter is in front again" bring_prompter_to_front
 wait_until "the page has come back with the window" page_fills_its_room
 echo "The page came back with the window."
+
+# In full screen, an app cannot be hidden for sure. So ⌘H does nothing there, as
+# in every other app, and a window that is closed leaves full screen first.
+place="$(place_of "$window")" ||
+  fail "The place of the window is unknown: $(cat "$script_error")"
+frame="$(saved_frame)" || fail "Prompter has not saved the frame of its window: $frame"
+go_into_full_screen
+press 'keystroke "h" using command down' || fail "⌘H could not be pressed: $(cat "$script_error")"
+sleep "$SECONDS_TO_SETTLE"
+prompter_is_in_front || fail "⌘H has taken the keyboard from the window in full screen. $(situation)"
+close_window
+sleep "$SECONDS_TO_SETTLE"
+expect_saved_frame "$frame" "when it was closed in full screen"
+wait_until "Prompter is in front again" bring_prompter_to_front
+wait_until "the window is back at $place" window_is_at "$place"
+wait_until "the page is back in the window" page_fills_its_room
+echo "The window left full screen to be closed, and came back at $place."
+
+wait_until "⌘H works again" \
+  press_until 'keystroke "h" using command down' prompter_visibility_is false
+wait_until "Prompter is in front again" bring_prompter_to_front
+wait_until "the page is back in the window" page_fills_its_room
+echo "⌘H did nothing in full screen, and hid the app outside it."
 
 SELECTED="Selected in another app"
 COPIED="Copied before the capture"
@@ -367,3 +415,13 @@ nothing_is_left_behind
 
 grep -o "event=capture_completed.*" "$output"
 echo "Quick Capture worked with TextEdit, the Finder and Prompter itself, and left nothing behind."
+
+go_into_full_screen
+press 'keystroke "q" using command down' || fail "⌘Q could not be pressed: $(cat "$script_error")"
+deadline=$((SECONDS + SECONDS_TO_REACT))
+while kill -0 "$pid" 2>/dev/null; do
+  ((SECONDS < deadline)) || fail "The app did not quit in full screen. $(situation)"
+  sleep 0.5
+done
+expect_saved_frame "$frame" "when it was quit in full screen"
+echo "The app quit in full screen and kept the frame $frame."

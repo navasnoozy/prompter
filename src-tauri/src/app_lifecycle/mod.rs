@@ -1,9 +1,11 @@
 mod appearance;
+mod closing;
 mod quit;
 mod tray;
 mod window_geometry;
 
 pub(crate) use appearance::apply_chosen as apply_chosen_appearance;
+pub(crate) use closing::PendingClose;
 pub(crate) use quit::install_quit_guard;
 pub(crate) use tray::{install_tray, set_tray_shortcut_text};
 pub(crate) use window_geometry::persist as persist_window_geometry;
@@ -230,7 +232,9 @@ fn configure_main_window<R: Runtime>(app: &AppHandle<R>) {
         .ok_or_else(|| "main window not found".to_string())
         .and_then(|window| {
             platform::configure_main_window_active_space(&window)?;
-            platform::rest_while_hidden(&window)
+            platform::rest_while_hidden(&window)?;
+            closing::wait_for_full_screen(&window)?;
+            platform::let_appkit_check_the_app_menu()
         });
 
     match result {
@@ -295,6 +299,7 @@ pub(crate) fn request_activation<R: Runtime>(
     let window = app
         .get_window(MAIN_WINDOW_LABEL)
         .ok_or(AppLifecycleError::MainWindowMissing)?;
+    closing::cancel(app);
     let mut actions = TauriMainWindowActions {
         app,
         window: &window,
@@ -335,23 +340,7 @@ pub(crate) fn handle_window_event<R: Runtime>(window: &Window<R>, event: &Window
 
     if let WindowEvent::CloseRequested { api, .. } = event {
         api.prevent_close();
-        let app = window.app_handle();
-        // Recorded before the app hides, so a hide that fails cannot also cost
-        // the user the frame they left the window at.
-        window_geometry::persist(app);
-
-        match app.hide() {
-            // `scripts/measure-app.sh` waits for this event.
-            Ok(()) => info!(
-                target: "prompter::lifecycle",
-                "event=red_close action=hide outcome=success pid={}",
-                std::process::id()
-            ),
-            Err(error) => warn!(
-                target: "prompter::lifecycle",
-                "event=red_close action=hide outcome=failure reason={error}"
-            ),
-        }
+        closing::close(window);
     }
 }
 

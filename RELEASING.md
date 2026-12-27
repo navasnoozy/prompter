@@ -61,7 +61,7 @@ Quit Prompter, then check that the signed app starts, quietly as at login and as
 scripts/check-app.sh src-tauri/target/universal-apple-darwin/release/bundle/macos/Prompter.app
 ```
 
-With `--hands-on` as a second argument, the script also uses the app as a person would, as CI does: it closes a message, opens a dialog, switches the provider, closes the window and comes back, and captures text from TextEdit, the Finder and Prompter itself. It takes over the keyboard and the clipboard meanwhile. The terminal needs the Accessibility permission, and macOS asks whether it may control System Events and the Finder.
+With `--hands-on` as a second argument, the script also uses the app as a person would, as CI does: it closes a message, opens a dialog, switches the provider, closes the window and comes back, also in full screen, captures text from TextEdit, the Finder and Prompter itself, and quits. It takes over the keyboard and the clipboard meanwhile. The terminal needs the Accessibility permission, and macOS asks whether it may control System Events and the Finder.
 
 `scripts/measure-app.sh` takes the same path and reports the size of the app, the time to start, and what its processes need. It needs the Accessibility permission as well, to close the window, and it fails if the app has grown past its limit.
 
