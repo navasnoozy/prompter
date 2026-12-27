@@ -11,17 +11,85 @@ on:
     paths: [.github/workflows/trial.yml]
 
 jobs:
-  moving:
-    name: moving ${{ matrix.mac.os }}
+  test:
+    name: test ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel, macos-26-intel]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22.23.1
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
+        with:
+          toolchain: 1.88.0
+      - run: |
+          set +e
+          npm ci >/dev/null && npm run build >/dev/null && cargo test --locked --manifest-path src-tauri/Cargo.toml --test hidden_app --no-run 2>&1 | tail -3
+          try() { # <name> <rounds>
+            for ((i = 1; i <= $2; i++)); do
+              start=$SECONDS; cargo test --locked --manifest-path src-tauri/Cargo.toml --test hidden_app >out.txt 2>&1; echo "TEST $1 $i: exit code $? after $((SECONDS - start)) s: $(grep -vE "^ *(Compiling|Finished|Running|Blocking)|^warning|^$|^error: test failed|^Caused by|process didn't exit" out.txt | grep -E "hidden app:|Error:|error|panicked" | head -3 | tr '\n' ' ' | cut -c1-300)"
+            done
+          }
+          sw_vers -productVersion; sysctl -n machdep.cpu.brand_string; git log -1 --format="testing %H"
+          try fixed 4
+          perl -0pi -e 's/if off_the_screen && app\.keyWindow\(\)\.as_ref\(\) == Some\(&window\)/if off_the_screen && false/' src-tauri/src/platform/hidden_app.rs; try nothing 2; git checkout -q src-tauri/src/platform/hidden_app.rs
+          perl -0pi -e 's/app\.keyWindow\(\)\.as_ref\(\) == Some\(&window\)/window.isKeyWindow()/' src-tauri/src/platform/hidden_app.rs; try wrong-moment 2; git checkout -q src-tauri/src/platform/hidden_app.rs
+          perl -0pi -e 's/ else if taken\.take\(\) \{\n\s+window\.makeKeyAndOrderFront\(None\);\n\s+\}//' src-tauri/src/platform/hidden_app.rs; try never-back 1; git checkout -q src-tauri/src/platform/hidden_app.rs
+          perl -0pi -e 's/!window\.isVisible\(\) && //' src-tauri/src/platform/hidden_app.rs; try on-the-screen-too 2; git checkout -q src-tauri/src/platform/hidden_app.rs
+          perl -0pi -e 's/else if taken\.take\(\)/else if { taken.take(); true }/' src-tauri/src/platform/hidden_app.rs; try always-back 1; git checkout -q src-tauri/src/platform/hidden_app.rs
+          exit 0
+
+
+  build:
+    name: build ${{ matrix.target }}
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [x86_64-apple-darwin, aarch64-apple-darwin]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22.23.1
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
+        with:
+          toolchain: 1.88.0
+          targets: ${{ matrix.target }}
+      - env:
+          APPLE_SIGNING_IDENTITY: "-"
+          TARGET: ${{ matrix.target }}
+        run: |
+          git log -1 --format="built from %H" && npm ci && npm run tauri build -- --target "$TARGET" --bundles app
+          mkdir -p apps/final && mv "src-tauri/target/$TARGET/release/bundle/macos/Prompter.app" apps/final/ && tar -czf final.tgz apps
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: final-${{ matrix.target }}
+          path: final.tgz
+          retention-days: 3
+
+  look:
+    needs: [build]
+    name: look ${{ matrix.mac.os }}
     runs-on: ${{ matrix.mac.os }}
-    timeout-minutes: 90
+    timeout-minutes: 100
     strategy:
       fail-fast: false
       matrix:
         mac:
-          - { os: macos-15-intel, kept: pair, run: 52001089917, fix: fix-x86_64-apple-darwin }
-          - { os: macos-26-intel, kept: pair, run: 52001089917, fix: fix-x86_64-apple-darwin }
-          - { os: macos-latest, kept: arm, run: 52006872617, fix: fix-aarch64-apple-darwin }
+          - { os: macos-15-intel, kept: pair, run: 52001089917, final: final-x86_64-apple-darwin }
+          - { os: macos-26-intel, kept: pair, run: 52001089917, final: final-x86_64-apple-darwin }
+          - { os: macos-latest, kept: arm, run: 52006872617, final: final-aarch64-apple-darwin }
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -30,9 +98,7 @@ jobs:
           github-token: ${{ github.token }}
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: ${{ matrix.mac.fix }}
-          run-id: 52030608135
-          github-token: ${{ github.token }}
+          name: ${{ matrix.mac.final }}
       - run: |
           set +e
           cat >trial.m <<'END_OF_FILE'
@@ -435,7 +501,7 @@ jobs:
               second) env HOME="$home" "$app/Contents/MacOS/prompter" & sleep 1 ;;
             esac >/dev/null 2>&1
           }
-          notes() { tail -n +"$1" "$output" | awk '$2 == "trial" && ($4 == "note" || $4 ~ /^page_(now|drawn)/ || $4 == "stood_still") { if (!t) t = $3; printf "%s%s@%.0f", (n++ ? " " : ""), ($4 == "note" ? $5 : $4 == "stood_still" ? "STOOD_STILL_" $5 : $4), $3 - t }'; }
+          notes() { tail -n +"$1" "$output" | awk '$2 == "trial" && ($4 == "note" || $4 ~ /^page_(now|drawn)/ || $4 == "stood_still") { if (!t) t = $3; printf "%s%s@%.0f", (n++ ? " " : ""), ($4 == "note" ? $5 : $4 == "stood_still" ? "STOOD_STILL_" $5 : $4), $3 - t; if ($5 == "ApplicationDidHide") { for (i = 6; i <= NF; i++) if ($i ~ /^(app\.key|visible|mini)=/) printf ",%s", $i } }'; }
           picture() { # <name>: the screen as a small picture, written as text
             screencapture -x -t jpg "$work/shot.jpg"; sips -Z 560 -s formatOptions 45 "$work/shot.jpg" --out "$work/small.jpg" >/dev/null 2>&1; echo "SHOT $1 $(base64 <"$work/small.jpg" | tr -d '\n')"
           }
@@ -484,11 +550,85 @@ jobs:
           done
           exit 0
           END_OF_FILE
+          cat >stage.sh <<'END_OF_FILE'
+          #!/usr/bin/env bash
+          # stage.sh <version ...>: closing and coming back with Stage Manager, which shows one app at a time and the others beside it.
+          set -uo pipefail
+          . ./common.sh
+          stage="${STAGE:-yes}"; [[ "$stage" == yes ]] && { defaults write com.apple.WindowManager GloballyEnabled -bool true; sleep 4; }; echo "STAGE Manager: $(defaults read com.apple.WindowManager GloballyEnabled 2>/dev/null || echo off)"
+          for next in "$@"; do
+            begin "$next"; ./front window >"$work/front.txt" 2>&1 & other=$!; sleep 4; front; sleep 1; picture "stage-$stage-$way-open"
+            backs=(front dock second); [[ "$system" == 15.* ]] && backs+=(tab)
+            for where in editor interface; do
+              front; place "$where"; sleep 1; state; first="$now"; echo "OPEN $way $where $now | order $(./desk order "$pid")"
+              for back in "${backs[@]}"; do
+                for hide in button hide-key others; do
+                  events "set frontmost of (first process whose unix id is $other) to true" >/dev/null; sleep 1; front
+                  lines="$(($(wc -l <"$output") + 1))"; hide_in_some_way "$hide"; sleep 1.5; state; closed="$now"
+                  [[ "$where $back $hide" == "editor dock button" ]] && picture "stage-$stage-$way-closed"
+                  come_back_in_some_way "$back"; sleep 2; state; after="$now"; [[ "$after" == "$first" ]] && after="as before"
+                  echo "STAGE $way $where | $hide | $back | closed: $closed | back: $after order $(./desk order "$pid")"
+                  [[ "$where $back $hide" == "editor dock button" ]] && picture "stage-$stage-$way-back"
+                  if [[ "$after" != "as before" ]]; then echo "   $(notes "$lines")"; front; place "$where"; sleep 1; fi
+                done
+              done
+            done
+            finish
+          done
+          [[ "$stage" == yes ]] && defaults write com.apple.WindowManager GloballyEnabled -bool false
+          exit 0
+          END_OF_FILE
+          cat >desktops.sh <<'END_OF_FILE'
+          #!/usr/bin/env bash
+          # desktops.sh <version ...>: the window is closed on one desktop (Space), the user goes to another one and comes back to Prompter there.
+          set -uo pipefail
+          work="$(mktemp -d)"; pid=""
+          trap '[[ -n "$pid" ]] && kill "$pid" 2>/dev/null; rm -rf "$work"' EXIT
+          events() { osascript -e "tell application \"System Events\" to $1" 2>&1; }
+          look() { ./desk look "$pid" | tr -d '\n'; echo " in front: $(events 'get unix id of first process whose frontmost is true' | sed "s/^$pid$/Prompter/")"; }
+          go() { events "key code $1 using control down" >/dev/null; sleep 2; }
+          open -a "Mission Control"; sleep 2
+          osascript 2>&1 <<'APPLESCRIPT'
+          tell application "System Events" to tell process "Dock"
+            set seen to ""
+            repeat with e in (get entire contents of group 1)
+              try
+                set seen to seen & (role of e) & ":" & (description of e) & "; "
+                if (role of e) is "AXButton" and (description of e) contains "add" then
+                  click e
+                  return "added a desktop: " & (description of e)
+                end if
+              end try
+            end repeat
+            return "no button found: " & seen
+          end tell
+          APPLESCRIPT
+          sleep 1; events 'key code 53' >/dev/null; sleep 2
+          for way in "$@"; do
+            app="$PWD/apps/$way/Prompter.app"; home="$work/home-$way"; settings="$home/Library/Application Support/app.prompter.desktop"; mkdir -p "$settings"
+            echo '{"provider":"chatgpt","windowFrame":"900x600@40,60"}' >"$settings/settings.json"
+            HOME="$home" "$app/Contents/MacOS/prompter" >"$work/$way.txt" 2>&1 & pid=$!; sleep 20; it="(first process whose unix id is $pid)"
+            for back in front dock second tab show front; do
+              events "set frontmost of $it to true" >/dev/null; sleep 1; echo "DESK $way $back open: $(look)"
+              events 'keystroke "w" using command down' >/dev/null; sleep 1.5; go 124; echo "DESK $way $back closed, next desktop: $(look)"
+              case "$back" in
+                front) events "set frontmost of $it to true" >/dev/null ;;
+                dock) open "$app" ;;
+                second) HOME="$home" "$app/Contents/MacOS/prompter" >/dev/null 2>&1 & sleep 1 ;;
+                tab) events 'key code 48 using command down' >/dev/null ;;
+                show) events "set visible of $it to true" >/dev/null ;;
+              esac
+              sleep 2.5; echo "DESK $way $back AFTERWARDS: $(look)"; go 123; echo "DESK $way $back first desktop again: $(look)"
+            done
+            kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; pid=""; sleep 2
+          done
+          exit 0
+          END_OF_FILE
           sw_vers -productVersion; sysctl -n machdep.cpu.brand_string hw.physicalcpu
           clang -dynamiclib -fobjc-arc -framework WebKit -framework AppKit -framework QuartzCore trial.m -o trial.dylib || exit 1
           clang -fobjc-arc -framework AppKit desk.m -o desk || exit 1; clang -fobjc-arc -framework AppKit front.m -o front || exit 1
           for file in *.tgz; do tar -xzf "$file"; done; rm -rf apps/now; for app in apps/*/Prompter.app; do codesign --force --sign - "$app"; done; ls apps
           # WebKit draws in a process of its own if the Mac has four cores or more. GitHub's Apple silicon has three.
           [[ "$(uname -m)" == arm64 ]] && export DRAWING=separate
-          bash moving.sh kept fix; exit 0
+          STAGE=no bash stage.sh final; bash moving.sh kept final; STAGE=yes bash stage.sh final; bash desktops.sh final; exit 0
 
