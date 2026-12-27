@@ -1,7 +1,7 @@
 //! Closes the main window, which hides the app.
 //!
-//! That goes wrong in full screen. If no other app has a window, macOS leaves
-//! the window there and only gives the keyboard to another app. If the app is
+//! That goes wrong in full screen. If the next app has no window, macOS leaves
+//! this one on the screen and only gives the keyboard to that app. If the app is
 //! hidden while the window is on its way out, macOS 26 can lose the window. So a
 //! window that is closed in full screen leaves it first, and the app is hidden
 //! when macOS says that the window is back.

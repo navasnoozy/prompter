@@ -7,8 +7,8 @@ use objc2_app_kit::NSApplication;
 /// in other apps.
 ///
 /// Tauri's menu library keeps AppKit from it. "Hide Prompter" could then be
-/// chosen in full screen too. If no other app has a window at that moment, macOS
-/// leaves the window on the screen and gives the keyboard to another app.
+/// chosen in full screen too. If the next app has no window, macOS leaves this
+/// one on the screen and only gives the keyboard to that app.
 pub(crate) fn let_appkit_check_the_app_menu() -> Result<(), String> {
     let main_thread =
         MainThreadMarker::new().ok_or_else(|| "the menu belongs to the main thread".to_string())?;

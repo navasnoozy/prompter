@@ -461,10 +461,11 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
 
 ### 18. In full screen, closing the window leaves full screen first, and ⌘H is off (necessary)
 
-- **Problem.** ⌘W and the red button hide the app, and so does ⌘H. In full screen, that went wrong. If no other
-  app had a window, the window stayed on the screen, and only the keyboard went to another app. If another app
-  had one, Prompter was hidden, but it came back in full screen. *Reproduced* on macOS 15.8 and 26.7. Prompter
-  also saved the size of the whole screen as the size of its window.
+- **Problem.** ⌘W and the red button hide the app, and so does ⌘H. In full screen, that went wrong. If the next
+  app had no window, as the Finder often has none, Prompter's window stayed on the screen, and only the
+  keyboard went to that app. If the next app had one, Prompter was hidden, but it came back in full screen.
+  *Reproduced* on macOS 15.8 and 26.7. Prompter also saved the size of the whole screen as the size of its
+  window.
 - **Choice.** If the window is closed in full screen, Prompter lets it leave full screen, and hides the app when
   macOS says that the window is back. If Prompter is opened again before that, the window stays. The frame of a
   window in full screen is not saved, so the last normal one is kept. ⌘H does nothing in full screen: AppKit
@@ -479,8 +480,8 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
   although it is still on its way, and a second ⌘W hides the app too soon. ⌘H that leaves full screen like ⌘W:
   no other app does that, and it would need a command of our own in place of the one of macOS.
 - **Trade-offs.** In full screen, the app is hidden about 0.7 seconds after ⌘W, when macOS has moved the window.
-  ⌘H no longer hides Prompter in full screen when another app has a window. If the window was moved, then put
-  into full screen, and Prompter was quit there, it opens where it was before the move.
+  ⌘H no longer hides Prompter in full screen, which had worked if the next app had a window. If the window was
+  moved, then put into full screen, and Prompter was quit there, it opens where it was before the move.
 - **Risks.** Prompter depends on the message of macOS to hide the app. After full screen, tao gives the
   keyboard to the view behind the pages [36], where typing does nothing. Prompter gives it back to the page
   that had it, but a rich editor may have forgotten where its text cursor was. While the window is on its way
