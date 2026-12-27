@@ -38,28 +38,57 @@ jobs:
             done
           }
           sw_vers -productVersion; sysctl -n machdep.cpu.brand_string; git log -1 --format="testing %H"
-          try fixed 6
-          perl -0pi -e 's/if app\.keyWindow\(\)\.as_ref\(\) == Some\(&window\)/if false/' src-tauri/src/platform/hidden_app.rs; try nothing 3; git checkout -q src-tauri/src/platform/hidden_app.rs
-          perl -0pi -e 's/app\.keyWindow\(\)\.as_ref\(\) == Some\(&window\)/window.isKeyWindow()/' src-tauri/src/platform/hidden_app.rs; try wrong-moment 3; git checkout -q src-tauri/src/platform/hidden_app.rs
+          try fixed 4
+          perl -0pi -e 's/if app\.keyWindow\(\)\.as_ref\(\) == Some\(&window\)/if false/' src-tauri/src/platform/hidden_app.rs; try nothing 2; git checkout -q src-tauri/src/platform/hidden_app.rs
+          perl -0pi -e 's/app\.keyWindow\(\)\.as_ref\(\) == Some\(&window\)/window.isKeyWindow()/' src-tauri/src/platform/hidden_app.rs; try wrong-moment 2; git checkout -q src-tauri/src/platform/hidden_app.rs
           perl -0pi -e 's/ else if taken\.take\(\) \{\n\s+window\.makeKeyAndOrderFront\(None\);\n\s+\}//' src-tauri/src/platform/hidden_app.rs; try never-back 1; git checkout -q src-tauri/src/platform/hidden_app.rs
           perl -0pi -e 's/else if taken\.take\(\)/else if { taken.take(); true }/' src-tauri/src/platform/hidden_app.rs; try always-back 1; git checkout -q src-tauri/src/platform/hidden_app.rs
           exit 0
 
 
+  build:
+    name: build ${{ matrix.target }}
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [x86_64-apple-darwin, aarch64-apple-darwin]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22.23.1
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
+        with:
+          toolchain: 1.88.0
+          targets: ${{ matrix.target }}
+      - env:
+          APPLE_SIGNING_IDENTITY: "-"
+          TARGET: ${{ matrix.target }}
+        run: |
+          git log -1 --format="built from %H" && npm ci && npm run tauri build -- --target "$TARGET" --bundles app
+          mkdir -p apps/fix && mv "src-tauri/target/$TARGET/release/bundle/macos/Prompter.app" apps/fix/ && tar -czf fix.tgz apps
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: fix-${{ matrix.target }}
+          path: fix.tgz
+          retention-days: 3
+
   look:
-    name: ${{ matrix.part }} ${{ matrix.mac.os }}
+    needs: [build]
+    name: look ${{ matrix.mac.os }}
     runs-on: ${{ matrix.mac.os }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        part: [long, small]
         mac:
           - { os: macos-15-intel, kept: pair, run: 52001089917, fix: fix-x86_64-apple-darwin }
           - { os: macos-26-intel, kept: pair, run: 52001089917, fix: fix-x86_64-apple-darwin }
           - { os: macos-latest, kept: arm, run: 52006872617, fix: fix-aarch64-apple-darwin }
-    env:
-      PART: ${{ matrix.part }}
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -69,8 +98,6 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: ${{ matrix.mac.fix }}
-          run-id: 52010661285
-          github-token: ${{ github.token }}
       - run: |
           set +e
           cat >trial.m <<'END_OF_FILE'
@@ -399,84 +426,6 @@ jobs:
             return 0;
           }
           END_OF_FILE
-          cat >watch.m <<'END_OF_FILE'
-          // watch <pid> <seconds>: when is the app's window on the screen, and does it grow or fade in? Asks the window server every two milliseconds, and looks at
-          // every new picture of the screen at the window's centre and close to its four edges. Times are milliseconds since 1970.
-          #import <AppKit/AppKit.h>
-          #import <CoreMedia/CoreMedia.h>
-          #import <ScreenCaptureKit/ScreenCaptureKit.h>
-          #import <mach/mach_time.h>
-          static double now(void) { struct timespec t; clock_gettime(CLOCK_REALTIME, &t); return t.tv_sec * 1000.0 + t.tv_nsec / 1e6; }
-          static double at(uint64_t host) { // a time of the display as milliseconds since 1970
-            mach_timebase_info_data_t base; mach_timebase_info(&base); int64_t late = (int64_t)(mach_absolute_time() - host);
-            return now() - (double)late * base.numer / base.denom / 1e6;
-          }
-          static NSDictionary *window_of(int pid, CGRect *frame) { // the app's window, seen or not: its largest one, because it has a hidden helper as well
-            NSArray *all = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionAll | kCGWindowListExcludeDesktopElements, kCGNullWindowID)); NSDictionary *found = nil;
-            for (NSDictionary *w in all) {
-              CGRect r; if ([w[(id)kCGWindowOwnerPID] intValue] != pid || [w[(id)kCGWindowLayer] intValue] != 0) continue;
-              CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(id)kCGWindowBounds], &r);
-              if (!found || r.size.width * r.size.height > frame->size.width * frame->size.height) { found = w; *frame = r; }
-            }
-            return found;
-          }
-          @interface Watch : NSObject <SCStreamOutput, SCStreamDelegate>
-          @end
-          @implementation Watch {
-            NSString *_last; BOOL _ready;
-          }
-          - (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)buffer ofType:(SCStreamOutputType)type {
-            CFArrayRef list = CMSampleBufferGetSampleAttachmentsArray(buffer, false); if (!list || CFArrayGetCount(list) == 0) return;
-            NSDictionary *about = (__bridge NSDictionary *)CFArrayGetValueAtIndex(list, 0); CVImageBufferRef image = CMSampleBufferGetImageBuffer(buffer);
-            if ([about[SCStreamFrameInfoStatus] integerValue] != SCFrameStatusComplete || !image) return;
-            double shown = at([about[SCStreamFrameInfoDisplayTime] unsignedLongLongValue]);
-            CVPixelBufferLockBaseAddress(image, kCVPixelBufferLock_ReadOnly);
-            const uint8_t *pixels = CVPixelBufferGetBaseAddress(image); size_t row = CVPixelBufferGetBytesPerRow(image), w = CVPixelBufferGetWidth(image), h = CVPixelBufferGetHeight(image);
-            struct { const char *name; size_t x, y; } points[] = {{"left", 3, h * 2 / 5}, {"right", w - 4, h * 2 / 5}, {"top", w / 2, 3}, {"bottom", w / 2, h - 4}, {"centre", w * 3 / 5, h * 2 / 3}};
-            NSMutableString *line = [NSMutableString string];
-            for (size_t i = 0; i < 5; i++) { const uint8_t *p = pixels + points[i].y * row + points[i].x * 4; [line appendFormat:@" %s=%d,%d,%d", points[i].name, p[2], p[1], p[0]]; }
-            CVPixelBufferUnlockBaseAddress(image, kCVPixelBufferLock_ReadOnly);
-            @synchronized(self) {
-              if (!_ready) { _ready = YES; printf("READY %.1f\n", now()); }
-              if (![line isEqualToString:_last]) { _last = line; printf("PICTURE %.1f%s\n", shown, line.UTF8String); }
-              fflush(stdout);
-            }
-          }
-          - (void)stream:(SCStream *)stream didStopWithError:(NSError *)error { printf("STOPPED %s\n", error.description.UTF8String); fflush(stdout); }
-          @end
-          int main(int argc, char **argv) {
-            @autoreleasepool {
-              int pid = atoi(argv[1]); double end = now() + atof(argv[2]) * 1000; __block CGRect frame = CGRectZero; NSDictionary *window = window_of(pid, &frame);
-              if (!window) { printf("NO WINDOW\nREADY %.1f\n", now()); return 1; }
-              // GitHub's Apple machine has a screen that is smaller than the window.
-              CGRect seen = CGRectIntersection(frame, CGDisplayBounds(CGMainDisplayID())); BOOL whole = CGRectEqualToRect(seen, frame);
-              CGWindowID number = [window[(id)kCGWindowNumber] unsignedIntValue]; Watch *watch = [Watch new]; __block SCStream *stream = nil;
-              printf("WATCHING window %u at %.0f,%.0f %.0fx%.0f, %s\n", number, frame.origin.x, frame.origin.y, frame.size.width, frame.size.height, whole ? "all of it" : "cut off by the screen"); fflush(stdout);
-              [SCShareableContent getShareableContentWithCompletionHandler:^(SCShareableContent *content, NSError *error) {
-                if (!content.displays.count) { printf("NO PICTURES %s\nREADY %.1f\n", error.description.UTF8String, now()); fflush(stdout); return; }
-                SCStreamConfiguration *settings = [SCStreamConfiguration new]; settings.sourceRect = seen; settings.width = seen.size.width; settings.height = seen.size.height;
-                settings.minimumFrameInterval = CMTimeMake(1, 120); settings.queueDepth = 8; settings.pixelFormat = kCVPixelFormatType_32BGRA; settings.showsCursor = NO;
-                stream = [[SCStream alloc] initWithFilter:[[SCContentFilter alloc] initWithDisplay:content.displays[0] excludingWindows:@[]] configuration:settings delegate:watch];
-                NSError *wrong = nil; [stream addStreamOutput:watch type:SCStreamOutputTypeScreen sampleHandlerQueue:dispatch_queue_create("pictures", DISPATCH_QUEUE_SERIAL) error:&wrong];
-                [stream startCaptureWithCompletionHandler:^(NSError *failed) { if (failed || wrong) { printf("NO PICTURES %s\nREADY %.1f\n", (failed ?: wrong).description.UTF8String, now()); fflush(stdout); } }];
-              }];
-              dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
-                NSString *last = nil;
-                while (now() < end) {
-                  @autoreleasepool {
-                    NSArray *found = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, number)); NSDictionary *w = found.firstObject; CGRect r = CGRectZero;
-                    if (w) CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(id)kCGWindowBounds], &r);
-                    NSString *line = [NSString stringWithFormat:@"%s alpha %.2f at %.0f,%.0f %.0fx%.0f", [w[(id)kCGWindowIsOnscreen] boolValue] ? "ONSCREEN" : "off", [w[(id)kCGWindowAlpha] doubleValue], r.origin.x, r.origin.y, r.size.width, r.size.height];
-                    if (![line isEqualToString:last]) { last = line; printf("SERVER %.1f %s\n", now(), line.UTF8String); fflush(stdout); }
-                    usleep(2000);
-                  }
-                }
-                exit(0);
-              });
-              dispatch_main();
-            }
-          }
-          END_OF_FILE
           cat >common.sh <<'END_OF_FILE'
           # common.sh: what the scripts of this trial share. They read it with ".".
           # shellcheck shell=bash disable=SC2034
@@ -552,30 +501,6 @@ jobs:
           }
           finish() { kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; pid=""; [[ -n "$other" ]] && { kill "$other" 2>/dev/null; wait "$other" 2>/dev/null; other=""; }; sleep 2; }
           END_OF_FILE
-          cat >long.sh <<'END_OF_FILE'
-          #!/usr/bin/env bash
-          # long.sh <minutes> <version:way back ...>: closes the window with the text cursor in the provider's page, waits until macOS has long put the pages to sleep, and
-          # comes back. What does it cost meanwhile, when is the page there again, is everything as before, and does a key still arrive?
-          set -uo pipefail
-          minutes="$1"; shift; . ./common.sh; running=""
-          for turn in "$@"; do
-            next="${turn%%:*}"; back="${turn#*:}"
-            if [[ "$next" != "$running" ]]; then [[ -n "$pid" ]] && finish; begin "$next"; running="$next"; fi
-            front; place editor; sleep 1; state; first="$now"; echo "LONG $way $back open: $now | $(cost 20) |$(memory)"; picture "long-$way-$back-before"
-            lines="$(($(wc -l <"$output") + 1))"; events 'keystroke "w" using command down' >/dev/null; closed=$SECONDS; sleep 3
-            while ((SECONDS - closed < minutes * 60)); do spent="$(cost 50)"; echo "LONG $way $back closed for $((SECONDS - closed)) s: $spent |$(memory)"; done
-            echo "LONG $way $back closing: $(notes "$lines")"; lines="$(($(wc -l <"$output") + 1))"
-            ./watch "$pid" 5 >"$work/watch.txt" 2>&1 & watching=$!; end=$((SECONDS + 8)); until grep -q READY "$work/watch.txt"; do ((SECONDS < end)) || break; sleep 0.05; done; sleep 0.3
-            come_back_in_some_way "$back"; wait "$watching"
-            echo "LONG $way $back coming: $(notes "$lines")"; tail -n +"$lines" "$output" | awk '$2 == "trial" && ($5 ~ /Unhide/ || $4 ~ /^page_/) { printf "SEEN   %s %s=%s\n", $4, $5, $3 }'; sed 's/^/SEEN   /' "$work/watch.txt" | head -30
-            picture "long-$way-$back-after"; state; after="$now"; [[ "$after" == "$first" ]] && after="as before"; echo "LONG $way $back back: $after"
-            events 'keystroke "x"' >/dev/null; sleep 1; tell "1 js document.getElementById('trial').textContent"; echo "LONG $way $back typed: $said"
-            # And once more at once, now that the pages have been asleep.
-            events 'keystroke "h" using command down' >/dev/null; sleep 2; state; echo "LONG $way $back closed again: $now | $(cost 10)"; come_back_in_some_way "$back"; sleep 2; state; echo "LONG $way $back back again: $now"
-          done
-          finish
-          exit 0
-          END_OF_FILE
           cat >small.sh <<'END_OF_FILE'
           #!/usr/bin/env bash
           # small.sh <version ...>: ⌘M, and ⌘H while the window is still on its way into the Dock. Where is the window after coming back, and do the pages know that they
@@ -605,9 +530,9 @@ jobs:
           # stage.sh <version ...>: closing and coming back with Stage Manager, which shows one app at a time and the others beside it.
           set -uo pipefail
           . ./common.sh
-          defaults write com.apple.WindowManager GloballyEnabled -bool true; sleep 4; echo "STAGE switched on: $(defaults read com.apple.WindowManager GloballyEnabled)"
+          stage="${STAGE:-yes}"; [[ "$stage" == yes ]] && { defaults write com.apple.WindowManager GloballyEnabled -bool true; sleep 4; }; echo "STAGE Manager: $(defaults read com.apple.WindowManager GloballyEnabled 2>/dev/null || echo off)"
           for next in "$@"; do
-            begin "$next"; ./front window >"$work/front.txt" 2>&1 & other=$!; sleep 4; front; sleep 1; picture "stage-$way-open"
+            begin "$next"; ./front window >"$work/front.txt" 2>&1 & other=$!; sleep 4; front; sleep 1; picture "stage-$stage-$way-open"
             backs=(front dock second); [[ "$system" == 15.* ]] && backs+=(tab)
             for where in editor interface; do
               front; place "$where"; sleep 1; state; first="$now"; echo "OPEN $way $where $now | order $(./desk order "$pid")"
@@ -615,73 +540,46 @@ jobs:
                 for hide in button hide-key others; do
                   events "set frontmost of (first process whose unix id is $other) to true" >/dev/null; sleep 1; front
                   lines="$(($(wc -l <"$output") + 1))"; hide_in_some_way "$hide"; sleep 1.5; state; closed="$now"
-                  [[ "$where $back $hide" == "editor dock button" ]] && picture "stage-$way-closed"
+                  [[ "$where $back $hide" == "editor dock button" ]] && picture "stage-$stage-$way-closed"
                   come_back_in_some_way "$back"; sleep 2; state; after="$now"; [[ "$after" == "$first" ]] && after="as before"
                   echo "STAGE $way $where | $hide | $back | closed: $closed | back: $after order $(./desk order "$pid")"
-                  [[ "$where $back $hide" == "editor dock button" ]] && picture "stage-$way-back"
+                  [[ "$where $back $hide" == "editor dock button" ]] && picture "stage-$stage-$way-back"
                   if [[ "$after" != "as before" ]]; then echo "   $(notes "$lines")"; front; place "$where"; sleep 1; fi
                 done
               done
             done
             finish
           done
-          defaults write com.apple.WindowManager GloballyEnabled -bool false
+          [[ "$stage" == yes ]] && defaults write com.apple.WindowManager GloballyEnabled -bool false
           exit 0
           END_OF_FILE
-          cat >desktops.sh <<'END_OF_FILE'
+          cat >full.sh <<'END_OF_FILE'
           #!/usr/bin/env bash
-          # desktops.sh <version ...>: the window is closed on one desktop (Space), the user goes to another one and comes back to Prompter there.
+          # full.sh <version ...>: Prompter itself in full screen. Closes it in every way and comes back in every way. Is it in full screen again, and does nothing stay behind?
           set -uo pipefail
-          work="$(mktemp -d)"; pid=""
-          trap '[[ -n "$pid" ]] && kill "$pid" 2>/dev/null; rm -rf "$work"' EXIT
-          events() { osascript -e "tell application \"System Events\" to $1" 2>&1; }
-          look() { ./desk look "$pid" | tr -d '\n'; echo " in front: $(events 'get unix id of first process whose frontmost is true' | sed "s/^$pid$/Prompter/")"; }
-          go() { events "key code $1 using control down" >/dev/null; sleep 2; }
-          open -a "Mission Control"; sleep 2
-          osascript 2>&1 <<'APPLESCRIPT'
-          tell application "System Events" to tell process "Dock"
-            set seen to ""
-            repeat with e in (get entire contents of group 1)
-              try
-                set seen to seen & (role of e) & ":" & (description of e) & "; "
-                if (role of e) is "AXButton" and (description of e) contains "add" then
-                  click e
-                  return "added a desktop: " & (description of e)
-                end if
-              end try
-            end repeat
-            return "no button found: " & seen
-          end tell
-          APPLESCRIPT
-          sleep 1; events 'key code 53' >/dev/null; sleep 2
-          for way in "$@"; do
-            app="$PWD/apps/$way/Prompter.app"; home="$work/home-$way"; settings="$home/Library/Application Support/app.prompter.desktop"; mkdir -p "$settings"
-            echo '{"provider":"chatgpt","windowFrame":"900x600@40,60"}' >"$settings/settings.json"
-            HOME="$home" "$app/Contents/MacOS/prompter" >"$work/$way.txt" 2>&1 & pid=$!; sleep 20; it="(first process whose unix id is $pid)"
-            for back in front dock second tab show front; do
-              events "set frontmost of $it to true" >/dev/null; sleep 1; echo "DESK $way $back open: $(look)"
-              events 'keystroke "w" using command down' >/dev/null; sleep 1.5; go 124; echo "DESK $way $back closed, next desktop: $(look)"
-              case "$back" in
-                front) events "set frontmost of $it to true" >/dev/null ;;
-                dock) open "$app" ;;
-                second) HOME="$home" "$app/Contents/MacOS/prompter" >/dev/null 2>&1 & sleep 1 ;;
-                tab) events 'key code 48 using command down' >/dev/null ;;
-                show) events "set visible of $it to true" >/dev/null ;;
-              esac
-              sleep 2.5; echo "DESK $way $back AFTERWARDS: $(look)"; go 123; echo "DESK $way $back first desktop again: $(look)"
+          . ./common.sh
+          backs=(front dock second); [[ "$system" == 15.* ]] && backs+=(tab)
+          for next in "$@"; do
+            begin "$next"; front; tell "0 send window toggleFullScreen:"; sleep 5; echo "FULLSCREEN $way open: $(./desk look "$pid")"; picture "full-$way-open"
+            for back in "${backs[@]}"; do
+              for hide in close-key hide-key button others; do
+                front; sleep 1.5; place editor; sleep 1; state; first="$now"; lines="$(($(wc -l <"$output") + 1))"
+                hide_in_some_way "$hide"; sleep 3; state; closed="$now"; where="$(./desk look "$pid")"; [[ "$back $hide" == "dock close-key" ]] && picture "full-$way-closed"
+                come_back_in_some_way "$back"; sleep 3; state; after="$now"; [[ "$after" == "$first" ]] && after="as before"
+                echo "FULLSCREEN $way | $hide | $back | open: $first | closed: $closed, $where | back: $after, $(./desk look "$pid") | $(notes "$lines")"; [[ "$back $hide" == "dock close-key" ]] && picture "full-$way-back"
+              done
             done
-            kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; pid=""; sleep 2
+            front; sleep 1; tell "0 send window toggleFullScreen:"; sleep 5; state; echo "FULLSCREEN $way left full screen: $now, $(./desk look "$pid")"
+            # Leaves full screen while it is closed, if it can be closed at all then.
+            finish
           done
           exit 0
           END_OF_FILE
           sw_vers -productVersion; sysctl -n machdep.cpu.brand_string hw.physicalcpu
           clang -dynamiclib -fobjc-arc -framework WebKit -framework AppKit -framework QuartzCore trial.m -o trial.dylib || exit 1
           clang -fobjc-arc -framework AppKit desk.m -o desk || exit 1; clang -fobjc-arc -framework AppKit front.m -o front || exit 1
-          clang -fobjc-arc -framework AppKit -framework ScreenCaptureKit -framework CoreMedia -framework CoreVideo watch.m -o watch || exit 1
           for file in *.tgz; do tar -xzf "$file"; done; rm -rf apps/now; for app in apps/*/Prompter.app; do codesign --force --sign - "$app"; done; ls apps
           # WebKit draws in a process of its own if the Mac has four cores or more. GitHub's Apple silicon has three.
-          arm=""; if [[ "$(uname -m)" == arm64 ]]; then arm=yes; export DRAWING=separate; fi
-          away=front; [[ "$(sw_vers -productVersion)" == 15.* ]] && away=tab
-          if [[ "$PART" == long ]]; then bash long.sh 10 kept:dock fix:dock "fix:$away"; else bash small.sh kept fix; bash stage.sh kept fix; [[ -n "$arm" ]] && bash desktops.sh kept fix; fi
-          exit 0
+          [[ "$(uname -m)" == arm64 ]] && export DRAWING=separate
+          bash small.sh fix kept; bash full.sh kept fix; STAGE=no bash stage.sh fix; exit 0
 
