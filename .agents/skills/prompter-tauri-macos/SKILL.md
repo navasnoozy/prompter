@@ -187,6 +187,9 @@ A provider page is a remote website inside the app, so treat everything it sends
 - Never hide the app while its window is in full screen or on its way there or back. The window can stay on the
   screen without the keyboard, or be lost. `app_lifecycle/closing.rs` waits until macOS says that the window is
   back.
+- Even then, macOS 26 sometimes has lost the window, and `isVisible` is true all the same. Do not wait until the
+  window can be seen, because that never comes. While the app is hidden, ask `canHide`, as
+  `platform/hidden_app.rs` does.
 - `toggleFullScreen:` is ignored while the window goes into full screen, but it sends a window that is coming
   out back in. After `set_fullscreen(false)`, `is_fullscreen` is false at once, although the window has yet to
   leave **(version)**. Use `platform::leave_full_screen`.

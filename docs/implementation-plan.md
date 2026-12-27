@@ -569,7 +569,9 @@ run the checks before changing anything.
 new test does it with a real window: again and again, on the way into full screen, and with a change of mind on
 the way out. On macOS 15.8, it finds nine planted mistakes, such as hiding the app too soon. The check of the
 packaged app closes and quits it in full screen, on macOS 15.8 and 26.7. The window comes back in its old
-place, and its frame stays in the settings.
+place, and its frame stays in the settings. This check then failed now and then on macOS 26, because macOS
+sometimes loses the window on its way out of full screen. Prompter now puts it back. The test that hides a
+real app brings about the same state, and finds the old mistake on both versions of macOS.
 
 Before the first change, at `d523ca6`: 173 frontend tests, ESLint, build, version check, `cargo fmt` and
 Clippy for macOS passed on Linux. The Rust tests, `cargo audit` and the universal build passed on macOS CI.

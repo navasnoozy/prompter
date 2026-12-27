@@ -465,29 +465,39 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
   app had no window, as the Finder often has none, Prompter's window stayed on the screen, and only the
   keyboard went to that app. If the next app had one, Prompter was hidden, but it came back in full screen.
   *Reproduced* on macOS 15.8 and 26.7. Prompter also saved the size of the whole screen as the size of its
-  window.
+  window. macOS 26 adds a fault of its own: sometimes it does not finish the way out of full screen. Then
+  Prompter's window is gone, but AppKit takes it for visible. So AppKit does not put it back when the app is
+  shown again, and Prompter is in front of an empty desktop. *Reproduced* in 4 of 53 starts of the packaged app
+  on GitHub's Macs with macOS 26.7, and never with macOS 15.8.
 - **Choice.** If the window is closed in full screen, Prompter lets it leave full screen, and hides the app when
   macOS says that the window is back. If Prompter is opened again before that, the window stays. The frame of a
   window in full screen is not saved, so the last normal one is kept. ⌘H does nothing in full screen: AppKit
-  checks again which commands of the app's menu can work, and it turns this one off there.
+  checks again which commands of the app's menu can work, and it turns this one off there. To find a window that
+  macOS has lost, decision 17 no longer asks AppKit whether the window is visible, but whether macOS can hide
+  it [38]. If it can, the window is off the screen while the app is hidden, and Prompter puts it back.
 - **Why.** After the message of macOS, the window is an ordinary one again. Hiding it, decision 17 and the way
   back work as always, and AppKit has restored the normal frame itself. For ⌘H, macOS has a rule: in TextEdit and
   Safari, the command is off in full screen. It was on in Prompter only because Tauri's menu library tells
-  AppKit not to check [37].
+  AppKit not to check [37]. A window cannot be hidden in full screen or on its way there, where decision 17 has
+  to leave it alone. A window that macOS has lost can be. In 86 starts with this change, macOS lost the window 4
+  times, and it came back each time.
 - **Alternatives.** Hiding the app as soon as the window begins to leave: macOS 26 can lose the window then. A
   fixed delay: the way into full screen or back took about 0.7 seconds in most tries and 2.2 in one, so any
   delay is a guess. Tauri's `set_fullscreen(false)`: Tauri takes the window for a normal one from then on,
-  although it is still on its way, and a second ⌘W hides the app too soon. ⌘H that leaves full screen like ⌘W:
-  no other app does that, and it would need a command of our own in place of the one of macOS.
+  although it is still on its way, and a second ⌘W hides the app too soon. Hiding the app only when the window
+  can be seen again: tried. A window that macOS has lost is never seen, so ⌘W did nothing any more. ⌘H that
+  leaves full screen like ⌘W: no other app does that, and it would need a command of our own in place of the
+  one of macOS.
 - **Trade-offs.** In full screen, the app is hidden about 0.7 seconds after ⌘W, when macOS has moved the window.
   ⌘H no longer hides Prompter in full screen, which had worked if the next app had a window. If the window was
   moved, then put into full screen, and Prompter was quit there, it opens where it was before the move.
 - **Risks.** Prompter depends on the message of macOS to hide the app. After full screen, tao gives the
   keyboard to the view behind the pages [36], where typing does nothing. Prompter gives it back to the page
   that had it, but a rich editor may have forgotten where its text cursor was. While the window is on its way
-  into full screen or back, for less than a second, AppKit still allows ⌘H. On the way back, macOS 26 can then
-  lose the window until the next click in the Dock. On GitHub's Intel Macs with macOS 26, the way into full
-  screen often does not end, so nothing of this was tried there.
+  into full screen or back, for less than a second, AppKit still allows ⌘H. The window and the keyboard came
+  back in 96 tries at such moments on each of the two versions of macOS. If macOS loses the window and nobody
+  closes it, for example after a click on the green button, Prompter does not notice. On GitHub's Intel Macs
+  with macOS 26, the way into full screen often does not end, so nothing of this was tried there.
 - **Migration.** None.
 
 ### Considered and left alone
@@ -675,3 +685,5 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
 37. muda 0.19.3, `src/platform_impl/macos/mod.rs` (`create_ns_item_for_submenu`), and Apple,
     [`autoenablesItems`](https://developer.apple.com/documentation/appkit/nsmenu/autoenablesitems): without it,
     AppKit asks nobody whether a command can work.
+38. Apple, [`canHide`](https://developer.apple.com/documentation/appkit/nswindow/canhide): whether a window can
+    hide when its app is hidden. That it is false in full screen was seen on macOS 15.8 and 26.7.
