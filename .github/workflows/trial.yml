@@ -20,8 +20,8 @@ jobs:
           - { os: macos-15-intel, n: 1 }
           - { os: macos-15-intel, n: 2 }
           - { os: macos-15-intel, n: 3 }
-          - { os: macos-15, n: 4 }
-          - { os: macos-latest, n: 5 }
+          - { os: macos-15-intel, n: 4 }
+          - { os: macos-15, n: 5 }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -34,7 +34,7 @@ jobs:
       - run: npm run build
       - name: Run the test again and again
         run: |
-          cat >hang2.patch <<'END_OF_FILE'
+          cat >crash2.patch <<'END_OF_FILE'
           diff --git a/src-tauri/src/app_lifecycle/closing.rs b/src-tauri/src/app_lifecycle/closing.rs
           index d026959..069229d 100644
           --- a/src-tauri/src/app_lifecycle/closing.rs
@@ -66,7 +66,7 @@ jobs:
                        }
                    } else if taken.take() {
           diff --git a/src-tauri/tests/full_screen.rs b/src-tauri/tests/full_screen.rs
-          index b0f73e0..4ec2c60 100644
+          index d4a7453..56df66f 100644
           --- a/src-tauri/tests/full_screen.rs
           +++ b/src-tauri/tests/full_screen.rs
           @@ -47,7 +47,7 @@ use std::{
@@ -98,7 +98,25 @@ jobs:
                    events
                }
            
-          @@ -358,6 +360,7 @@ fn note_events(app: &AppHandle) {
+          @@ -123,6 +125,9 @@ impl Events {
+           }
+           
+           fn main() -> Outcome<()> {
+          +    // SAFETY: a trial.
+          +    unsafe { for number in [4, 5, 6, 8, 10, 11] { signal(number, tell_the_stack as *const () as usize); } }
+          +    if std::env::var_os("CRASH").is_some() { unsafe { raise(4); } }
+               let (sender, outcome) = mpsc::channel();
+               tauri::Builder::default()
+                   .manage(Events::default())
+          @@ -343,6 +348,7 @@ fn send(window: &Window, order: impl FnOnce(&NSWindow) + Send + 'static) -> Outc
+                   order(&main_window::native_window(&addressed).expect("the window is open"));
+                   let _ = sender.send(());
+               })?;
+          +    if std::env::var_os("FLOOD").is_some() { return Ok(()); }
+               done.recv_timeout(TIME_LIMIT)
+                   .map_err(|_| "the main thread has not carried out an order")?;
+               Ok(())
+          @@ -365,6 +371,7 @@ fn note_events(app: &AppHandle) {
                        (NSWindowDidEnterFullScreenNotification, ARRIVED),
                        (NSWindowWillExitFullScreenNotification, COMING_OUT),
                        (NSWindowDidExitFullScreenNotification, BACK),
@@ -106,9 +124,37 @@ jobs:
                        (NSApplicationDidHideNotification, HIDDEN),
                        (NSApplicationDidUnhideNotification, SHOWN),
                    ] {
+          @@ -381,3 +388,27 @@ fn note_events(app: &AppHandle) {
+                   }
+               }
+           }
+          +
+          +extern "C" {
+          +    fn signal(number: i32, handler: usize) -> usize;
+          +    fn raise(number: i32) -> i32;
+          +    fn backtrace(frames: *mut *mut std::ffi::c_void, size: i32) -> i32;
+          +    fn backtrace_symbols_fd(frames: *const *mut std::ffi::c_void, size: i32, file: i32);
+          +    fn write(file: i32, text: *const u8, size: usize) -> isize;
+          +    fn pthread_main_np() -> i32;
+          +}
+          +
+          +/// Writes down where the program crashes, and lets it crash.
+          +extern "C" fn tell_the_stack(number: i32) {
+          +    // SAFETY: a trial.
+          +    unsafe {
+          +        let text: &[u8] = if pthread_main_np() == 1 { b"CRASH on the main thread\n" } else { b"CRASH on another thread\n" };
+          +        write(2, text.as_ptr(), text.len());
+          +        let mut frames = [std::ptr::null_mut(); 100];
+          +        let count = backtrace(frames.as_mut_ptr(), 100);
+          +        backtrace_symbols_fd(frames.as_ptr(), count, 2);
+          +        write(2, b"CRASH end\n".as_ptr(), 10);
+          +        signal(number, 0);
+          +        raise(number);
+          +    }
+          +}
           END_OF_FILE
-          git apply hang2.patch
-          cat >crash.sh <<'END_OF_FILE'
+          git apply crash2.patch
+          cat >crash2.sh <<'END_OF_FILE'
           #!/usr/bin/env bash
           # Runs the full-screen test again and again, and shows the report of macOS when it crashes.
           sw_vers -productVersion; end=$((SECONDS + $1))
@@ -128,16 +174,26 @@ jobs:
                   for f in t['frames'][:60]:
                       im=images[f['imageIndex']]; print('REPORT   ',(im.get('name') or '?')[:28].ljust(28),(f.get('symbol') or hex(f['imageOffset']))[:150],'+',f.get('symbolLocation',''))
           PY
-          run=0 crashed=0 failed=0
-          while ((SECONDS < end && crashed < 4)); do
-            run=$((run + 1)); touch before; "$program" >out.log 2>&1; status=$?
+          CRASH=1 "$program" 2>&1 | head -12 | cut -c1-160; echo "STRESS the handler: $(CRASH=1 "$program" 2>&1 | grep -c "^[0-9]") frames"
+          run=0 crashed=0 failed=0;
+          while ((SECONDS < end && crashed < 5)); do
+            run=$((run + 1)); load=()
+            case $((run % 3)) in
+              0) kind=warm ;;
+              1) kind=busy; for ((n = 0; n < $(sysctl -n hw.ncpu) * 2; n++)); do yes >/dev/null & load+=($!); done ;;
+              2) kind=restarted; killall Dock; sudo killall AppleSpell NSSpellServer cfprefsd TextInputMenuAgent 2>/dev/null; sudo purge; sleep 4 ;;
+            esac
+            touch before; if ((run / 3 % 3 == 2)); then kind="paced-$kind"; "$program" >out.log 2>&1; else kind="flood-$kind"; FLOOD=1 "$program" >out.log 2>&1; fi; status=$?
+            [[ ${#load[@]} == 0 ]] || { kill "${load[@]}"; wait "${load[@]}" 2>/dev/null; }
+            echo "RUN $kind $status"
             if ((status == 0)); then continue; fi
-            echo "STRESS $run: status $status: $(grep -E '^Error' out.log | cut -c1-300)"; tail -25 out.log | cut -c1-300
+            echo "STRESS $run $kind: status $status: $(grep -E '^Error' out.log | cut -c1-300)"; grep "^LOG" out.log | tail -14 | cut -c1-300
             if ((status < 128)); then failed=$((failed + 1)); continue; fi
+            echo "STACK"; sed -n "/^CRASH/,/^CRASH end/p" out.log | cut -c1-260
             crashed=$((crashed + 1)); sleep 25
             find ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports -name '*.ips' -newer before 2>/dev/null | while read -r report; do echo "REPORT file $report"; sudo cat "$report" >r.ips; python3 report.py r.ips | cut -c1-1600; done
           done
           echo "STRESS total: crashed $crashed, failed $failed of $run on $(sw_vers -productVersion)"
           exit 0
           END_OF_FILE
-          bash crash.sh 3600
+          bash crash2.sh 4200
