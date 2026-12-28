@@ -37,7 +37,7 @@ jobs:
         run: |
           cat >proof.patch <<'END_OF_FILE'
           diff --git a/src-tauri/tests/full_screen.rs b/src-tauri/tests/full_screen.rs
-          index 5c846b5..ff1953f 100644
+          index e1a8bf6..ac7ae1c 100644
           --- a/src-tauri/tests/full_screen.rs
           +++ b/src-tauri/tests/full_screen.rs
           @@ -94,7 +94,7 @@ const SHOWN: &str = "shown";
@@ -93,10 +93,11 @@ jobs:
                                // `app.exit` needs the main thread, which may stand still,
                                // and Tauri drops the status.
                                eprintln!("Error: {error}");
-          @@ -196,11 +205,12 @@ fn the_window_comes_back(app: &AppHandle, window: &Window, page: &Webview) -> Ou
+          @@ -196,11 +205,13 @@ fn the_window_comes_back(app: &AppHandle, window: &Window, page: &Webview) -> Ou
                    page.eval(WRITE)
                })?;
                let normal = frame_of(window)?;
+          +    if mode() == "force" { return force(window); }
           +    if mode() == "probe" { return probe(app, window, page, normal); }
                let saved = format!("saved {normal}");
                expect_hide_to_be(true)?;
@@ -107,7 +108,7 @@ jobs:
                    send(window, |window| window.toggleFullScreen(None))?;
                    wait_for(app, ARRIVED)?;
                    expect(app, &[GOING_IN, ARRIVED])?;
-          @@ -326,7 +336,7 @@ fn ask(page: &Webview, question: &str) -> tauri::Result<String> {
+          @@ -343,7 +354,7 @@ fn ask(page: &Webview, question: &str) -> tauri::Result<String> {
                page.eval_with_callback(question, move |state| {
                    let _ = sender.send(state);
                })?;
@@ -116,7 +117,7 @@ jobs:
            }
            
            fn wait_until(what: &str, mut reached: impl FnMut() -> Outcome<bool>) -> Outcome<()> {
-          @@ -399,3 +409,295 @@ fn note_events(app: &AppHandle) {
+          @@ -416,3 +427,317 @@ fn note_events(app: &AppHandle) {
                    }
                }
            }
@@ -235,9 +236,10 @@ jobs:
           +    if is_mine(this) {
           +        let calls = CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
           +        if calls == 0 { eprintln!("ASKED"); }
+          +        if calls % 50 == 0 { eprintln!("ASKED {calls}"); }
           +        let app: Object = objc2::msg_send![objc2::class!(NSApplication), sharedApplication];
           +        let hidden: bool = objc2::msg_send![app, isHidden];
-          +        if hidden && std::env::var_os("ALTERNATE").is_some() { result = calls & 1; }
+          +        if FORCE.load(std::sync::atomic::Ordering::SeqCst) { let _ = hidden; result = (calls.wrapping_mul(2_654_435_761) >> 13) & 1; }
           +    }
           +    if is_mine(this) && LAST.swap(result, std::sync::atomic::Ordering::SeqCst) != result && std::env::var_os("ALTERNATE").is_none() { eprintln!("IMPLICIT {} {result}, {}", now(), conditions(this)); }
           +    result
@@ -374,6 +376,27 @@ jobs:
           +    exception
           +}
           +
+          +static FORCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+          +
+          +/// Draws the title bar while the answer about full screen changes all the time.
+          +fn force(window: &Window) -> Outcome<()> {
+          +    for round in 0..60 {
+          +        send(window, move |window| unsafe {
+          +            FORCE.store(true, std::sync::atomic::Ordering::SeqCst);
+          +            let name = objc2_foundation::NSString::from_str(if round % 2 == 0 { "NSAppearanceNameDarkAqua" } else { "NSAppearanceNameAqua" });
+          +            let look: Object = objc2::msg_send![objc2::class!(NSAppearance), appearanceNamed: &*name];
+          +            let _: () = objc2::msg_send![window, setAppearance: look];
+          +            let content = window.contentView().unwrap();
+          +            let frame: Object = objc2::msg_send![&content, superview];
+          +            let _: () = objc2::msg_send![frame, setNeedsDisplay: true];
+          +            if round % 4 < 2 { let _: () = objc2::msg_send![window, displayIfNeeded]; }
+          +        })?;
+          +        thread::sleep(Duration::from_millis(50));
+          +    }
+          +    eprintln!("FORCE done");
+          +    Ok(())
+          +}
+          +
           +/// What the green button says it is while the app counts as one without windows.
           +fn probe(app: &AppHandle, window: &Window, page: &Webview, normal: String) -> Outcome<()> {
           +    for policy in [0isize, 2, 0, 1, 0, 2, 0] {
@@ -418,8 +441,22 @@ jobs:
           # Does the window keep its answer about full screen with the fix, also in a real app bundle?
           sw_vers -productVersion; end=$((SECONDS + $1)); variants=($2)
           for _ in 1 2 3 4 5; do rustc --version && break; sleep 20; done
-          cargo test --locked --manifest-path src-tauri/Cargo.toml --test full_screen --no-run 2>&1 | tee build.log | grep -E "^error"
-          plain="$PWD/$(sed -nE "s/.*Executable tests\/full_screen.*\((.*)\).*/\1/p" build.log)"; [[ -f $plain ]] || plain="$PWD/src-tauri/${plain#"$PWD"/}"; [[ -f $plain ]] || { cat build.log; exit 1; }
+          build() { # <copy>
+            cargo test --locked --manifest-path src-tauri/Cargo.toml --test full_screen --no-run 2>&1 | tee build.log | grep -E "^error"
+            local built="$PWD/$(sed -nE "s/.*Executable tests\/full_screen.*\((.*)\).*/\1/p" build.log)"; [[ -f $built ]] || built="$PWD/src-tauri/${built#"$PWD"/}"
+            cp "$built" "$1" || { cat build.log; exit 1; }
+          }
+          try() { # <name> <program> <times>
+            for _ in $(seq "$3"); do
+              "$PWD/$2" >out.log 2>&1 & pid=$!; limit=$((SECONDS + 200))
+              while kill -0 "$pid" 2>/dev/null && ((SECONDS < limit)); do sleep 0.5; done
+              kill -9 "$pid" 2>/dev/null && echo "  hangs"; wait "$pid" 2>/dev/null; echo "TEST $1 ends with $?: $(tail -1 out.log | cut -c1-300)"
+            done
+          }
+          build ./new; try with-the-fix new 8
+          sed -i.bak '/full_screen::allow_full_screen(&window)?;/d' src-tauri/tests/full_screen.rs; git diff --stat; build ./old; try without-the-fix old 3
+          mv src-tauri/tests/full_screen.rs.bak src-tauri/tests/full_screen.rs; git apply proof.patch; touch src-tauri/tests/full_screen.rs
+          build ./recorder; plain="$PWD/recorder"
           mkdir -p Trial.app/Contents/MacOS; cp "$plain" Trial.app/Contents/MacOS/trial; bundle="$PWD/Trial.app/Contents/MacOS/trial"
           cat >Trial.app/Contents/Info.plist <<'P'
           <?xml version="1.0" encoding="UTF-8"?>
@@ -442,16 +479,13 @@ jobs:
             while kill -0 "$pid" 2>/dev/null && ((SECONDS < limit)); do sleep 0.5; done
             kill -9 "$pid" 2>/dev/null && echo "  hangs"; wait "$pid" 2>/dev/null; status=$?
           }
-          for variant in plain-implicit plain-explicit bundle-implicit bundle-explicit; do
-            MODE=probe start $variant 120; echo "PROBE of $variant ends with $status"; grep -E "^PROBE|^VALUE|^ASKED|^Error|IMPLICIT|^LOG" out.log | cut -c1-240
-          done
-          for round in 1 2 3; do for variant in plain-implicit plain-explicit bundle-implicit bundle-explicit; do
-            MODE=full ROUNDS=2 ALTERNATE=1 start $variant 120
-            echo "ALTERNATE $variant ends with $status, $(grep -cE '^LOG [0-9]+ hidden' out.log) times hidden, asked $(grep -c '^ASKED' out.log), $(grep -cE 'mutated while being' out.log) times mutated, $(grep -E '^Error' out.log | cut -c1-200)"
-            if ((round == 1 && status >= 128)); then short <out.log | grep -vE '^(TREE|CHANGE|CALL)' | tail -90; fi
+          for round in 1 2 3 4; do for variant in plain-implicit plain-explicit bundle-implicit bundle-explicit; do
+            MODE=force start $variant 120
+            echo "FORCE $variant ends with $status, $(grep -c '^FORCE done' out.log) done, last asked $(grep '^ASKED [0-9]' out.log | tail -1), $(grep -cE 'mutated while being' out.log) times mutated, $(grep -E '^Error' out.log | cut -c1-200)"
+            if ((round == 1 && status >= 128)); then short <out.log | grep -vE '^(TREE|CHANGE|CALL)' | tail -70; fi
           done; done
           run=0; : >sums; told=0
-          while ((SECONDS < end)); do
+          while ((TIME > 100 && SECONDS < end)); do
             kind=${variants[$((run % ${#variants[@]}))]}; run=$((run + 1))
             MODE=full ROUNDS=20 start $kind
             n="$(grep -cE '^LOG [0-9]+ hidden' out.log)"; flips="$(grep -c 'FLIP' out.log)"
@@ -462,5 +496,4 @@ jobs:
           echo "TOTAL on $(sw_vers -productVersion)"; awk '{n[$1]+=$2} END{for (k in n) print "TOTAL", k, n[k]}' sums | sort
           exit 0
           END_OF_FILE
-          git apply proof.patch
           bash proof.sh "$TIME" "$VARIANTS"
