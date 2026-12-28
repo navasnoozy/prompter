@@ -577,6 +577,11 @@ When the test for full screen was run hundreds of times, it once never ended. Th
 a fault: if the window had something to draw at the moment of ⌘W, the app could stop for good. Nobody had seen
 that in the packaged app. It is corrected, and the test now has something to draw at each ⌘W.
 
+In thousands of further closings on macOS 15, the test program also crashed 8 times. That is a fault of AppKit,
+which can change its mind about full screen while it draws the title bar. Prompter now tells it beforehand
+that its window can go there. The test sends the window into full screen at a moment when AppKit would refuse
+otherwise.
+
 Before the first change, at `d523ca6`: 173 frontend tests, ESLint, build, version check, `cargo fmt` and
 Clippy for macOS passed on Linux. The Rust tests, `cargo audit` and the universal build passed on macOS CI.
 

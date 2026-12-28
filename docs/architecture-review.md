@@ -475,7 +475,8 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
   checks again which commands of the app's menu can work, and it turns this one off there. To find a window that
   macOS has lost, decision 17 no longer asks AppKit whether the window is visible, but whether macOS can hide
   it [38]. If it can, the window is off the screen while the app is hidden, and Prompter puts it back. The
-  window begins to leave full screen only when tao, Tauri's window library, is through with ⌘W.
+  window begins to leave full screen only when tao, Tauri's window library, is through with ⌘W. When Prompter
+  sets up its window, it tells AppKit that the window can go into full screen [40].
 - **Why.** After the message of macOS, the window is an ordinary one again. Hiding it, decision 17 and the way
   back work as always, and AppKit has restored the normal frame itself. For ⌘H, macOS has a rule: in TextEdit and
   Safari, the command is off in full screen. It was on in Prompter only because Tauri's menu library tells
@@ -484,7 +485,12 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
   times, and it came back each time. If tao is not through, the app can stop for good. Before the animation,
   AppKit draws the window if something in it has changed, and tao takes a lock to draw that it already holds
   while it tells the app of ⌘W [39]. *Reproduced* on macOS 15.8 and 26.7: 6 of 6 tries each with something to
-  draw, and none any more with this choice.
+  draw, and none any more with this choice. If the window does not say that it can go into full screen, as
+  Tauri's never does, AppKit works it out each time it draws the title bar. For a moment after it has hidden
+  the app, it takes the app for one that has no windows, and says no. If the answer changes in the middle of
+  the drawing, AppKit adds a button to the views it is going through, and the app crashes. *Reproduced* on
+  macOS 15.8 with a test program, 8 times in about 6,300 closings in full screen. The answer changed about 580
+  times in 1,800 closings, on macOS 26.7 too, and never in 1,700 once the window had said it.
 - **Alternatives.** Hiding the app as soon as the window begins to leave: macOS 26 can lose the window then. A
   fixed delay: the way into full screen or back took about 0.7 seconds in most tries and 2.2 in one, so any
   delay is a guess. Tauri's `set_fullscreen(false)`: Tauri takes the window for a normal one from then on,
@@ -505,7 +511,8 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
   In a trial with a similar window, it was behind Prompter's, and clicks reached Prompter. This
   was not tried with AppKit's own. Nobody has looked at what can be seen beside the window on a larger screen.
   On GitHub's Intel Macs with macOS 26, the way into full screen often does not end, so nothing of this was
-  tried there.
+  tried there. In the test program, macOS did not hide the app while one ⌘W followed the other without a pause,
+  so it may wait until someone who holds the keys down lets go.
 - **Migration.** None.
 
 ### Considered and left alone
@@ -697,3 +704,8 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
     hide when its app is hidden. That it is false in full screen was seen on macOS 15.8 and 26.7.
 39. tao 0.35.3, `src/platform_impl/macos/view.rs` (`draw_rect`) and `app_state.rs` (`handle_redraw`). From
     0.37.3 on, `handle_redraw` first looks whether the app is being told of something, and draws later then.
+40. Apple,
+    [`fullScreenPrimary`](https://developer.apple.com/documentation/appkit/nswindow/collectionbehavior-swift.struct/fullscreenprimary):
+    the window can go into full screen. How AppKit decides without it was read in its machine code on macOS
+    15.8.3 (`_effectiveCollectionBehavior`, `_implicitlyAllowsFullScreenPrimary` and `_updateButtons`), and the
+    changing answers were recorded on macOS 15.8 and 26.7.
