@@ -46,12 +46,12 @@ use std::{
 };
 
 use block2::RcBlock;
-use objc2::{sel, MainThreadMarker};
+use objc2::{sel, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSApplication, NSApplicationDidHideNotification, NSApplicationDidUnhideNotification, NSWindow,
-    NSWindowCollectionBehavior, NSWindowDidEnterFullScreenNotification,
-    NSWindowDidExitFullScreenNotification, NSWindowWillEnterFullScreenNotification,
-    NSWindowWillExitFullScreenNotification,
+    NSApplication, NSApplicationActivationPolicy, NSApplicationDidHideNotification,
+    NSApplicationDidUnhideNotification, NSWindow, NSWindowCollectionBehavior,
+    NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
+    NSWindowWillEnterFullScreenNotification, NSWindowWillExitFullScreenNotification,
 };
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSOperationQueue};
 use tauri::{
@@ -227,7 +227,24 @@ fn the_window_comes_back(app: &AppHandle, window: &Window, page: &Webview) -> Ou
     window.set_focus()?;
     wait_for(app, BACK)?;
     expect(app, &[GOING_IN, ARRIVED, COMING_OUT, BACK])?;
-    expect_page_and_frame(window, page, &normal)
+    expect_page_and_frame(window, page, &normal)?;
+
+    // Last, because macOS also hides and shows the application for this.
+    go_into_full_screen_as_background_app(window)?;
+    wait_for(app, ARRIVED)
+}
+
+/// For a moment after macOS has hidden the application, AppKit takes it for one
+/// that has no windows. The window has to be one for full screen even then. If
+/// AppKit had to work it out, it would say no here, and an answer that changes
+/// while AppKit draws the title bar makes the application crash.
+fn go_into_full_screen_as_background_app(window: &Window) -> Outcome<()> {
+    send(window, |window| {
+        let app = NSApplication::sharedApplication(window.mtm());
+        app.setActivationPolicy(NSApplicationActivationPolicy::Prohibited);
+        window.toggleFullScreen(None);
+        app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+    })
 }
 
 /// Presses ⌘W again and again, as impatient people do.
