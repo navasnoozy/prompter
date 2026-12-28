@@ -14,6 +14,8 @@ jobs:
     name: crash (${{ matrix.os }}, ${{ matrix.n }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
+    env:
+      VARIANTS: ${{ matrix.variants }}
     strategy:
       fail-fast: false
       matrix:
@@ -440,4 +442,4 @@ jobs:
           exit 0
           END_OF_FILE
           git apply proof.patch
-          bash proof.sh 3300 '${{ matrix.variants }}'
+          bash proof.sh 3300 "$VARIANTS"
