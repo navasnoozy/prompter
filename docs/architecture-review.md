@@ -486,11 +486,14 @@ change risky, **low** is small or cosmetic. The slice numbers refer to the imple
   AppKit draws the window if something in it has changed, and tao takes a lock to draw that it already holds
   while it tells the app of ⌘W [39]. *Reproduced* on macOS 15.8 and 26.7: 6 of 6 tries each with something to
   draw, and none any more with this choice. If the window does not say that it can go into full screen, as
-  Tauri's never does, AppKit works it out each time it draws the title bar. For a moment after it has hidden
-  the app, it takes the app for one that has no windows, and says no. If the answer changes in the middle of
-  the drawing, AppKit adds a button to the views it is going through, and the app crashes. *Reproduced* on
-  macOS 15.8 with a test program, 8 times in about 6,300 closings in full screen. The answer changed about 580
-  times in 1,800 closings, on macOS 26.7 too, and never in 1,700 once the window had said it.
+  Tauri's never does, AppKit works it out each time it draws the title bar, and says no while it takes the app
+  for one that has no windows. If the answer changes in the middle of the drawing, AppKit adds a button to the
+  views it is going through, and the app crashes. *Reproduced* on macOS 15.8 with the test for full screen, 8
+  times in about 6,300 closings. For a moment after macOS has hidden this test, the answer is no: it changed
+  about 700 times in 2,200 closings, on macOS 26.7 too, and never in 3,900 once the window had said that it can.
+  The test is a program without an app bundle. Put into one, the answer did not change in 357 closings, so the
+  packaged app was probably never in danger. But its window is one for full screen, and with this it no longer
+  depends on what AppKit makes of the state of the app.
 - **Alternatives.** Hiding the app as soon as the window begins to leave: macOS 26 can lose the window then. A
   fixed delay: the way into full screen or back took about 0.7 seconds in most tries and 2.2 in one, so any
   delay is a guess. Tauri's `set_fullscreen(false)`: Tauri takes the window for a normal one from then on,

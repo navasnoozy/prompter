@@ -21,10 +21,11 @@ use super::main_window::native_window;
 /// Tells AppKit that the window can go into full screen.
 ///
 /// Without this, AppKit works it out each time it draws the title bar, and the
-/// answer is no as long as it takes the app for one that has no windows. As seen
-/// on macOS 15 and 26, that is so for a moment after it has hidden the app. If
-/// the answer changes while AppKit draws the title bar, it adds a button to the
-/// views it is going through, and the app crashes.
+/// answer is no as long as it takes the app for one that has no windows. If the
+/// answer changes while AppKit draws the title bar, it adds a button to the views
+/// it is going through, and the app crashes. As seen on macOS 15 and 26, the
+/// answer changes for a moment when macOS hides a program that is in no app
+/// bundle, like the tests.
 pub(crate) fn allow_full_screen<R: Runtime>(window: &Window<R>) -> Result<(), String> {
     let window = native_window(window)?;
     window.setCollectionBehavior(

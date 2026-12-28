@@ -234,10 +234,11 @@ fn the_window_comes_back(app: &AppHandle, window: &Window, page: &Webview) -> Ou
     wait_for(app, ARRIVED)
 }
 
-/// For a moment after macOS has hidden the application, AppKit takes it for one
-/// that has no windows. The window has to be one for full screen even then. If
-/// AppKit had to work it out, it would say no here, and an answer that changes
-/// while AppKit draws the title bar makes the application crash.
+/// The window has to be one for full screen even while AppKit takes the
+/// application for one that has no windows, as it does for a moment after macOS
+/// has hidden this test. If AppKit had to work it out, it would say no here, and
+/// an answer that changes while AppKit draws the title bar makes the application
+/// crash.
 fn go_into_full_screen_as_background_app(window: &Window) -> Outcome<()> {
     send(window, |window| {
         let app = NSApplication::sharedApplication(window.mtm());

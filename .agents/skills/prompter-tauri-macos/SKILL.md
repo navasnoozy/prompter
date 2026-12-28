@@ -194,8 +194,8 @@ A provider page is a remote website inside the app, so treat everything it sends
   out back in. After `set_fullscreen(false)`, `is_fullscreen` is false at once, although the window has yet to
   leave **(version)**. Use `platform::leave_full_screen`.
 - Tauri does not tell AppKit that a window can go into full screen **(version)**. AppKit then works it out
-  again and again, and can crash while it draws the title bar. `platform::allow_full_screen` tells it, once.
-  Any further window needs that too.
+  again and again, and a program without an app bundle, like a test, can crash while AppKit draws the title
+  bar. `platform::allow_full_screen` tells it, once. Any further window needs that too.
 - After full screen, tao gives the keyboard to its own view behind the pages **(version)**.
   `platform/full_screen.rs` gives it back to the page.
 - Tauri's menus turn off AppKit's check of which commands can work **(version)**. `platform/app_menu.rs` turns it
