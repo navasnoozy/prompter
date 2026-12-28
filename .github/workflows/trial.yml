@@ -21,12 +21,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-15-intel, n: 5, time: 10, variants: plain-implicit plain-explicit bundle-implicit bundle-explicit }
-          - { os: macos-latest, n: 6, time: 10, variants: plain-implicit plain-explicit bundle-implicit bundle-explicit }
-          - { os: macos-15-intel, n: 1, time: 3300, variants: plain-implicit plain-explicit bundle-implicit bundle-explicit }
-          - { os: macos-15-intel, n: 2, time: 3300, variants: plain-explicit bundle-explicit }
-          - { os: macos-15-intel, n: 3, time: 3300, variants: plain-explicit bundle-explicit }
-          - { os: macos-latest, n: 4, time: 3300, variants: plain-implicit plain-explicit bundle-implicit bundle-explicit }
+          - { os: macos-15-intel, n: 1, time: 10, variants: plain-implicit plain-explicit bundle-implicit bundle-explicit }
+          - { os: macos-latest, n: 2, time: 10, variants: plain-implicit plain-explicit bundle-implicit bundle-explicit }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -41,7 +37,7 @@ jobs:
         run: |
           cat >proof.patch <<'END_OF_FILE'
           diff --git a/src-tauri/tests/full_screen.rs b/src-tauri/tests/full_screen.rs
-          index 5c846b5..a6171c8 100644
+          index 5c846b5..ff1953f 100644
           --- a/src-tauri/tests/full_screen.rs
           +++ b/src-tauri/tests/full_screen.rs
           @@ -94,7 +94,7 @@ const SHOWN: &str = "shown";
@@ -92,17 +88,16 @@ jobs:
                        let app = app.handle().clone();
                        thread::spawn(move || {
           -                if let Err(error) = the_window_comes_back(&app, &window, &page) {
-          +                let outcome = if mode() == "full" { the_window_comes_back(&app, &window, &page) } else { quick_rounds(&app, &window, &page) };
+          +                let outcome = if mode() != "quick" { the_window_comes_back(&app, &window, &page) } else { quick_rounds(&app, &window, &page) };
           +                if let Err(error) = outcome {
                                // `app.exit` needs the main thread, which may stand still,
                                // and Tauri drops the status.
                                eprintln!("Error: {error}");
-          @@ -195,12 +204,13 @@ fn the_window_comes_back(app: &AppHandle, window: &Window, page: &Webview) -> Ou
-                   page.set_focus()?;
+          @@ -196,11 +205,12 @@ fn the_window_comes_back(app: &AppHandle, window: &Window, page: &Webview) -> Ou
                    page.eval(WRITE)
                })?;
-          +    if mode() == "probe" { return probe(window); }
                let normal = frame_of(window)?;
+          +    if mode() == "probe" { return probe(app, window, page, normal); }
                let saved = format!("saved {normal}");
                expect_hide_to_be(true)?;
            
@@ -121,7 +116,7 @@ jobs:
            }
            
            fn wait_until(what: &str, mut reached: impl FnMut() -> Outcome<bool>) -> Outcome<()> {
-          @@ -399,3 +409,272 @@ fn note_events(app: &AppHandle) {
+          @@ -399,3 +409,295 @@ fn note_events(app: &AppHandle) {
                    }
                }
            }
@@ -240,7 +235,9 @@ jobs:
           +    if is_mine(this) {
           +        let calls = CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
           +        if calls == 0 { eprintln!("ASKED"); }
-          +        if std::env::var_os("ALTERNATE").is_some() { result = calls & 1; }
+          +        let app: Object = objc2::msg_send![objc2::class!(NSApplication), sharedApplication];
+          +        let hidden: bool = objc2::msg_send![app, isHidden];
+          +        if hidden && std::env::var_os("ALTERNATE").is_some() { result = calls & 1; }
           +    }
           +    if is_mine(this) && LAST.swap(result, std::sync::atomic::Ordering::SeqCst) != result && std::env::var_os("ALTERNATE").is_none() { eprintln!("IMPLICIT {} {result}, {}", now(), conditions(this)); }
           +    result
@@ -378,7 +375,7 @@ jobs:
           +}
           +
           +/// What the green button says it is while the app counts as one without windows.
-          +fn probe(window: &Window) -> Outcome<()> {
+          +fn probe(app: &AppHandle, window: &Window, page: &Webview, normal: String) -> Outcome<()> {
           +    for policy in [0isize, 2, 0, 1, 0, 2, 0] {
           +        send(window, move |window| unsafe {
           +            let app: Object = objc2::msg_send![objc2::class!(NSApplication), sharedApplication];
@@ -391,6 +388,27 @@ jobs:
           +            eprintln!("PROBE policy {policy} set {done} is {now}: button {:?}, value {value:#x}, back {regular}", role.as_ref().map(ToString::to_string));
           +        })?;
           +        thread::sleep(Duration::from_millis(300));
+          +    }
+          +    for round in 0..3 {
+          +        app.state::<Events>().take();
+          +        send(window, |window| unsafe {
+          +            let app: Object = objc2::msg_send![objc2::class!(NSApplication), sharedApplication];
+          +            let done: bool = objc2::msg_send![app, setActivationPolicy: 2isize];
+          +            window.toggleFullScreen(None);
+          +            let regular: bool = objc2::msg_send![app, setActivationPolicy: 0isize];
+          +            eprintln!("PROBE toggled, set {done}, back {regular}");
+          +        })?;
+          +        thread::sleep(Duration::from_secs(5));
+          +        let events = app.state::<Events>().take();
+          +        let hide = expect_hide_to_be(false).map_err(|error| error.to_string());
+          +        eprintln!("PROBE round {round}: {events:?}, hide off {hide:?}");
+          +        if events.iter().any(|event| event == ARRIVED) {
+          +            press_close_until_hidden(app, window)?;
+          +            thread::sleep(Duration::from_secs(1));
+          +            let events = app.state::<Events>().take();
+          +            let back = come_back(app, window, page, &normal).map_err(|error| error.to_string());
+          +            eprintln!("PROBE closed: {events:?}, came back {back:?}");
+          +        }
           +    }
           +    Ok(())
           +}
@@ -425,12 +443,12 @@ jobs:
             kill -9 "$pid" 2>/dev/null && echo "  hangs"; wait "$pid" 2>/dev/null; status=$?
           }
           for variant in plain-implicit plain-explicit bundle-implicit bundle-explicit; do
-            MODE=probe start $variant 60; echo "PROBE of $variant ends with $status"; grep -E "^PROBE|^VALUE|^ASKED|^Error" out.log
+            MODE=probe start $variant 120; echo "PROBE of $variant ends with $status"; grep -E "^PROBE|^VALUE|^ASKED|^Error|IMPLICIT|^LOG" out.log | cut -c1-240
           done
           for round in 1 2 3; do for variant in plain-implicit plain-explicit bundle-implicit bundle-explicit; do
             MODE=full ROUNDS=2 ALTERNATE=1 start $variant 120
             echo "ALTERNATE $variant ends with $status, $(grep -cE '^LOG [0-9]+ hidden' out.log) times hidden, asked $(grep -c '^ASKED' out.log), $(grep -cE 'mutated while being' out.log) times mutated, $(grep -E '^Error' out.log | cut -c1-200)"
-            if ((round == 1 && status >= 128)); then short <out.log | grep -vE '^(TREE|CHANGE|CALL)' | tail -60; fi
+            if ((round == 1 && status >= 128)); then short <out.log | grep -vE '^(TREE|CHANGE|CALL)' | tail -90; fi
           done; done
           run=0; : >sums; told=0
           while ((SECONDS < end)); do
