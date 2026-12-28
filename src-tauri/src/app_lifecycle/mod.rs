@@ -232,6 +232,7 @@ fn configure_main_window<R: Runtime>(app: &AppHandle<R>) {
         .ok_or_else(|| "main window not found".to_string())
         .and_then(|window| {
             platform::configure_main_window_active_space(&window)?;
+            platform::allow_full_screen(&window)?;
             platform::rest_while_hidden(&window)?;
             closing::wait_for_full_screen(&window)?;
             platform::let_appkit_check_the_app_menu()

@@ -145,6 +145,7 @@ fn main() -> Outcome<()> {
                 LogicalSize::new(400.0, 300.0),
             )?;
             follow_the_user(&window)?;
+            full_screen::allow_full_screen(&window)?;
             hidden_app::rest_while_hidden(&window)?;
             closing::wait_for_full_screen(&window)?;
             app_menu::let_appkit_check_the_app_menu()?;

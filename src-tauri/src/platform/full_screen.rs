@@ -10,13 +10,28 @@ use std::{ptr::NonNull, rc::Rc};
 use block2::RcBlock;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSResponder, NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
-    NSWindowStyleMask,
+    NSResponder, NSWindowCollectionBehavior, NSWindowDidEnterFullScreenNotification,
+    NSWindowDidExitFullScreenNotification, NSWindowStyleMask,
 };
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSOperationQueue};
 use tauri::{Runtime, Window};
 
 use super::main_window::native_window;
+
+/// Tells AppKit that the window can go into full screen.
+///
+/// Without this, AppKit works it out each time it draws the title bar, and the
+/// answer is no as long as it takes the app for one that has no windows. As seen
+/// on macOS 15 and 26, that is so for a moment after it has hidden the app. If
+/// the answer changes while AppKit draws the title bar, it adds a button to the
+/// views it is going through, and the app crashes.
+pub(crate) fn allow_full_screen<R: Runtime>(window: &Window<R>) -> Result<(), String> {
+    let window = native_window(window)?;
+    window.setCollectionBehavior(
+        window.collectionBehavior() | NSWindowCollectionBehavior::FullScreenPrimary,
+    );
+    Ok(())
+}
 
 /// Lets the window leave full screen, unless it is already on its way out. While
 /// it is still on its way in, this does nothing.

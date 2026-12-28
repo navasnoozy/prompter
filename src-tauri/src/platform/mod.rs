@@ -10,7 +10,7 @@ mod system_settings;
 mod webview_navigation;
 
 pub(crate) use app_menu::let_appkit_check_the_app_menu;
-pub(crate) use full_screen::{leave_full_screen, when_full_screen_settles};
+pub(crate) use full_screen::{allow_full_screen, leave_full_screen, when_full_screen_settles};
 pub(crate) use hidden_app::rest_while_hidden;
 pub(crate) use keyboard_focus::{focus_interface, hide_provider_pane};
 pub(crate) use macos::{configure_main_window_active_space, open_url};
