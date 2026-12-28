@@ -28,24 +28,29 @@ jobs:
           # Shows how AppKit decides about full screen: the code of a few methods and of what they ask.
           import re, subprocess, sys
           program = sys.argv[1]
-          def ask(names):
-              orders = ["breakpoint set -n main", "run"] + [f"disassemble -n '{n}'" for n in names]
-              args = ["lldb", "-b"] + [a for o in orders for a in ("-o", o)] + ["--", program]
-              return subprocess.run(args, capture_output=True, text=True, timeout=600).stdout
-          def classes(selector):
-              return [f"-[{c} {selector}]" for c in ("NSWindow", "NSWindow(NSFullScreen)", "NSApplication", "NSThemeFrame", "NSScreen", "NSWindow(NSWindow_Theme)", "NSApplication(NSFullScreen)")]
-          first = ["_currentlyAllowsFullScreenMode", "_implicitlyAllowsFullScreenPrimary", "_zoomButtonIsFullScreenButton", "_defaultCollectionBehavior", "_implicitlyTileable", "_implicitlyDisallowTiling", "_markAppropriateForAutomaticFullScreenMode:", "_validateCollectionBehavior:"]
+          def run(orders):
+              args = ["lldb", "-b"] + [a for o in ["breakpoint set -n main", "run"] + orders for a in ("-o", o)] + ["--", program]
+              done = subprocess.run(args, capture_output=True, text=True, timeout=600)
+              return done.stdout + done.stderr
+          NAMES = ["NSWindow", "NSApplication", "NSThemeFrame", "NSScreen"]
+          def addresses(selectors):
+              text = run([f'expression -l objc -- (void)printf("AT {c} {s} %p\\n", (void*)[(Class)NSClassFromString(@"{c}") instancesRespondToSelector:(SEL)NSSelectorFromString(@"{s}")] ? (void*)[(Class)NSClassFromString(@"{c}") instanceMethodForSelector:(SEL)NSSelectorFromString(@"{s}")] : 0)' for c in NAMES for s in selectors])
+              found = re.findall(r"^AT (\S+) (\S+) (0x[0-9a-f]+)$", text, re.M)
+              if not found: print(text[-3000:])
+              return [(c, s, a) for c, s, a in found if int(a, 16)]
           known = set()
-          todo = first
-          for depth in range(3):
+          todo = ["_implicitlyAllowsFullScreenPrimary", "_zoomButtonIsFullScreenButton", "_defaultCollectionBehavior", "_implicitlyTileable", "_implicitlyDisallowTiling", "_validateCollectionBehavior:", "_canBecomeMainWindowWithoutVisibilityCheck", "_isTitledWindow"]
+          for depth in range(4):
               known.update(todo)
-              text = ask([n for s in todo for n in classes(s)])
-              shown = [b for b in re.split(r"(?=^\(lldb\) disassemble)", text, flags=re.M) if "error: Unable" not in b and "<+0>" in b]
-              for block in shown:
+              places = addresses(todo)
+              for c, s, a in places: print(f"PLACE {c} {s} {a}")
+              text = run([f"disassemble -a {a}" for c, s, a in places])
+              blocks = [b for b in re.split(r"(?=^\(lldb\) disassemble)", text, flags=re.M) if "<+0>" in b and b.startswith("(lldb) disassemble -a")]
+              for (c, s, a), block in zip(places, blocks):
                   lines = [re.sub(r"^\s*0x[0-9a-f]+ ", "", l)[:180] for l in block.splitlines() if l.strip()]
-                  print("\n".join(lines[:260]))
-              asked = {s for b in shown for s in re.findall(r'; "([A-Za-z_:]+)"', b)}
-              todo = sorted(s for s in asked - known if s.startswith("_") and len(s) > 6)[:30]
+                  print(f"CODE {c} {s}"); print("\n".join(lines[:300]))
+              asked = {s for b in blocks for s in re.findall(r'; "([A-Za-z_:]+)"', b)}
+              todo = sorted(s for s in asked - known if s.startswith("_") and len(s) > 6)[:25]
               print(f"NEXT {todo}")
               if not todo: break
           END_OF_FILE
