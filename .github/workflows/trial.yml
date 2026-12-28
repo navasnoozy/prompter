@@ -17,10 +17,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-15-intel, stop: 1, n: 1 }
-          - { os: macos-15-intel, stop: 1, n: 2 }
-          - { os: macos-15-intel, stop: 0, n: 3 }
-          - { os: macos-15-intel, stop: 0, n: 4 }
+          - { os: macos-15-intel, time: 100, n: 1 }
+          - { os: macos-15-intel, time: 3000, n: 2 }
+          - { os: macos-15-intel, time: 3000, n: 3 }
+          - { os: macos-latest, time: 100, n: 4 }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -33,9 +33,9 @@ jobs:
       - run: npm run build
       - name: Run the test again and again
         run: |
-          cat >who.patch <<'END_OF_FILE'
+          cat >why.patch <<'END_OF_FILE'
           diff --git a/src-tauri/tests/full_screen.rs b/src-tauri/tests/full_screen.rs
-          index 5f1aa07..1b3a31d 100644
+          index 5f1aa07..e611c81 100644
           --- a/src-tauri/tests/full_screen.rs
           +++ b/src-tauri/tests/full_screen.rs
           @@ -94,7 +94,7 @@ const SHOWN: &str = "shown";
@@ -58,19 +58,20 @@ jobs:
                }
            
                fn has(&self, event: &str) -> bool {
-          @@ -124,6 +126,11 @@ impl Events {
+          @@ -124,6 +126,12 @@ impl Events {
            }
            
            fn main() -> Outcome<()> {
           +    // SAFETY: a trial.
           +    unsafe {
-          +        objc_setExceptionPreprocessor(tell_the_exception);
+          +        MACOS.store(objc_setExceptionPreprocessor(tell_the_exception).cast_mut(), std::sync::atomic::Ordering::SeqCst);
           +        watch_the_views();
+          +        watch_the_buttons();
           +    }
                tauri::Builder::default()
                    .manage(Events::default())
                    .manage(closing::PendingClose::default())
-          @@ -145,14 +152,15 @@ fn main() -> Outcome<()> {
+          @@ -145,14 +153,15 @@ fn main() -> Outcome<()> {
                            LogicalSize::new(400.0, 300.0),
                        )?;
                        follow_the_user(&window)?;
@@ -88,7 +89,7 @@ jobs:
                                // `app.exit` needs the main thread, which may stand still,
                                // and Tauri drops the status.
                                eprintln!("Error: {error}");
-          @@ -199,7 +207,7 @@ fn the_window_comes_back(app: &AppHandle, window: &Window, page: &Webview) -> Ou
+          @@ -199,7 +208,7 @@ fn the_window_comes_back(app: &AppHandle, window: &Window, page: &Webview) -> Ou
                expect_hide_to_be(true)?;
            
                // Twice, because the second time has to find everything as it was.
@@ -97,7 +98,7 @@ jobs:
                    send(window, |window| window.toggleFullScreen(None))?;
                    wait_for(app, ARRIVED)?;
                    expect(app, &[GOING_IN, ARRIVED])?;
-          @@ -325,7 +333,7 @@ fn ask(page: &Webview, question: &str) -> tauri::Result<String> {
+          @@ -325,7 +334,7 @@ fn ask(page: &Webview, question: &str) -> tauri::Result<String> {
                page.eval_with_callback(question, move |state| {
                    let _ = sender.send(state);
                })?;
@@ -106,7 +107,7 @@ jobs:
            }
            
            fn wait_until(what: &str, mut reached: impl FnMut() -> Outcome<bool>) -> Outcome<()> {
-          @@ -398,3 +406,158 @@ fn note_events(app: &AppHandle) {
+          @@ -398,3 +407,246 @@ fn note_events(app: &AppHandle) {
                    }
                }
            }
@@ -151,6 +152,91 @@ jobs:
           +    fn backtrace(frames: *mut *mut std::ffi::c_void, size: i32) -> i32;
           +    fn backtrace_symbols_fd(frames: *const *mut std::ffi::c_void, size: i32, file: i32);
           +    fn objc_setExceptionPreprocessor(tell: extern "C-unwind" fn(Object) -> Object) -> *const std::ffi::c_void;
+          +}
+          +
+          +static MACOS: std::sync::atomic::AtomicPtr<std::ffi::c_void> = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+          +
+          +type Zero = unsafe extern "C-unwind" fn(Object, objc2::runtime::Sel) -> usize;
+          +type One = unsafe extern "C-unwind" fn(Object, objc2::runtime::Sel, usize) -> usize;
+          +
+          +/// How things stand, whenever something happens to the buttons.
+          +fn stand() -> String {
+          +    let Some(main_thread) = MainThreadMarker::new() else { return "not on the main thread".into() };
+          +    let app = NSApplication::sharedApplication(main_thread);
+          +    let mut text = format!("app hidden {} active {}", app.isHidden(), app.isActive());
+          +    for window in app.windows().iter() {
+          +        let object: Object = objc2::rc::Retained::as_ptr(&window).cast_mut().cast();
+          +        let class = unsafe { (*object).class() }.name().to_string_lossy();
+          +        if class.contains("TaoWindow") {
+          +            let has: usize = window.contentView().map_or(0, |content| unsafe { count(objc2::msg_send![&*content, superview]) });
+          +            text += &format!(", window {object:p} visible {} key {} mask {:#x} behavior {:#x} occlusion {:#x}, full-screen buttons {has}",
+          +                window.isVisible(), window.isKeyWindow(), window.styleMask().0, window.collectionBehavior().0, window.occlusionState().0);
+          +        }
+          +    }
+          +    text
+          +}
+          +
+          +unsafe fn count(view: Object) -> usize {
+          +    if view.is_null() { return 0; }
+          +    let here = usize::from((*view).class().name().to_string_lossy() == "_NSThemeFullScreenButton");
+          +    let children: Option<objc2::rc::Retained<objc2_foundation::NSArray<objc2::runtime::AnyObject>>> = objc2::msg_send![view, subviews];
+          +    let Some(children) = children else { return here };
+          +    here + (0..children.count()).map(|number| { let child: Object = objc2::msg_send![&*children, objectAtIndex: number]; count(child) }).sum::<usize>()
+          +}
+          +
+          +unsafe fn tell(what: &str) {
+          +    eprintln!("CALL {} {what}: {}", now(), stand());
+          +    let mut frames = [std::ptr::null_mut(); 30];
+          +    let count = backtrace(frames.as_mut_ptr(), 30);
+          +    backtrace_symbols_fd(frames.as_ptr(), count, 2);
+          +}
+          +
+          +unsafe fn is_mine(window: Object) -> bool { (*window).class().name().to_string_lossy().contains("TaoWindow") }
+          +
+          +unsafe extern "C-unwind" fn cache(this: Object, sel: objc2::runtime::Sel, value: usize) -> usize {
+          +    if is_mine(this) { tell(&format!("caches {value:#x}")); }
+          +    let result = std::mem::transmute::<objc2::runtime::Imp, One>(original(10))(this, sel, value);
+          +    if is_mine(this) { eprintln!("CALL {} cached: {}", now(), stand()); }
+          +    result
+          +}
+          +unsafe extern "C-unwind" fn update_buttons(this: Object, sel: objc2::runtime::Sel) -> usize {
+          +    tell("updates the buttons");
+          +    let result = std::mem::transmute::<objc2::runtime::Imp, Zero>(original(11))(this, sel);
+          +    eprintln!("CALL {} updated: {}", now(), stand());
+          +    result
+          +}
+          +unsafe extern "C-unwind" fn set_mask(this: Object, sel: objc2::runtime::Sel, value: usize) -> usize {
+          +    if is_mine(this) { tell(&format!("sets the mask {value:#x}")); }
+          +    std::mem::transmute::<objc2::runtime::Imp, One>(original(12))(this, sel, value)
+          +}
+          +unsafe extern "C-unwind" fn behavior(this: Object, sel: objc2::runtime::Sel) -> usize {
+          +    static LAST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
+          +    let result = std::mem::transmute::<objc2::runtime::Imp, Zero>(original(13))(this, sel);
+          +    if is_mine(this) && LAST.swap(result, std::sync::atomic::Ordering::SeqCst) != result { tell(&format!("behavior is now {result:#x}")); }
+          +    result
+          +}
+          +
+          +unsafe fn watch_the_buttons() {
+          +    let (window, frame) = (objc2::class!(NSWindow), objc2::runtime::AnyClass::get(c"NSThemeFrame").unwrap());
+          +    for class in [window, frame] {
+          +        for method in class.instance_methods().iter() {
+          +            let name = method.name().name().to_string_lossy();
+          +            if name.contains("ollectionBehavior") || name.contains("ullScreenButton") || name.contains("FullScreenMode") || name.contains("pdateButton") { eprintln!("METHOD {} {name}", class.name().to_string_lossy()); }
+          +        }
+          +    }
+          +    let mine: [(usize, &objc2::runtime::AnyClass, &std::ffi::CStr, objc2::runtime::Imp); 4] = [
+          +        (10, window, c"_cacheAndSetPropertiesForCollectionBehavior:", std::mem::transmute::<One, objc2::runtime::Imp>(cache)),
+          +        (11, frame, c"_updateButtons", std::mem::transmute::<Zero, objc2::runtime::Imp>(update_buttons)),
+          +        (12, window, c"setStyleMask:", std::mem::transmute::<One, objc2::runtime::Imp>(set_mask)),
+          +        (13, window, c"_effectiveCollectionBehavior", std::mem::transmute::<Zero, objc2::runtime::Imp>(behavior)),
+          +    ];
+          +    let mut originals = ORIGINALS.lock().unwrap();
+          +    for (number, class, name, imp) in mine {
+          +        match class.instance_method(objc2::runtime::Sel::register(name)) {
+          +            Some(method) => originals.push((number, method.set_implementation(imp))),
+          +            None => eprintln!("METHOD there is no {name:?}"),
+          +        }
+          +    }
           +}
           +
           +struct Change { at: u128, main: bool, what: &'static str, parent: String, child: String, frames: [usize; 60], count: i32 }
@@ -233,6 +319,9 @@ jobs:
           +
           +/// Writes down each exception of Objective-C where it is thrown.
           +extern "C-unwind" fn tell_the_exception(exception: Object) -> Object {
+          +    // What macOS does itself comes first. It writes down the stack, which others ask for.
+          +    let macos = MACOS.load(std::sync::atomic::Ordering::SeqCst);
+          +    let exception = if macos.is_null() { exception } else { unsafe { std::mem::transmute::<*mut std::ffi::c_void, extern "C-unwind" fn(Object) -> Object>(macos)(exception) } };
           +    // SAFETY: a trial. The runtime passes a live exception, which is an NSException in AppKit.
           +    unsafe {
           +        let name: Option<objc2::rc::Retained<objc2_foundation::NSString>> = objc2::msg_send![exception, name];
@@ -253,10 +342,10 @@ jobs:
           +                }
           +            }
           +            let changes = CHANGES.lock().unwrap_or_else(PoisonError::into_inner);
-          +            for change in changes.iter() {
+          +            for change in changes.iter().rev().take(12) {
           +                eprintln!("CHANGE {} main {} {} {} -> {}", change.at, change.main, change.parent, change.what, change.child);
           +            }
-          +            for change in changes.iter().rev().take(4) {
+          +            for change in changes.iter().rev().take(1) {
           +                eprintln!("WHO {} main {} {} {} -> {}", change.at, change.main, change.parent, change.what, change.child);
           +                backtrace_symbols_fd(change.frames.as_ptr().cast(), change.count, 2);
           +            }
@@ -266,32 +355,35 @@ jobs:
           +    exception
           +}
           END_OF_FILE
-          cat >who.sh <<'END_OF_FILE'
+          cat >why.sh <<'END_OF_FILE'
           #!/usr/bin/env bash
-          # Finds out which view changes while AppKit goes through it. $1 seconds; $2 = 1 also stops the helpers of macOS.
+          # Finds out why macOS adds a button to the title bar while it draws the title bar.
           sw_vers -productVersion; end=$((SECONDS + $1))
           for _ in 1 2 3 4 5; do rustc --version && break; sleep 20; done
           cargo test --locked --manifest-path src-tauri/Cargo.toml --test full_screen --no-run 2>&1 | tee build.log | grep -E "^error"
           program="$PWD/$(sed -nE "s/.*Executable tests\/full_screen.*\((.*)\).*/\1/p" build.log)"; [[ -f $program ]] || program="$PWD/src-tauri/${program#"$PWD"/}"; [[ -f $program ]] || { cat build.log; exit 1; }
-          run=0 told=0; : >sums
-          while ((SECONDS < end)); do
-            run=$((run + 1)); rounds=40
-            if (($2 == 1)); then rounds=15; killall Dock; sudo killall AppleSpell NSSpellServer cfprefsd TextInputMenuAgent 2>/dev/null; sudo purge; sleep 4; fi
-            MODE=full ROUNDS=$rounds "$program" >out.log 2>&1 & pid=$!; limit=$((SECONDS + 420))
+          short() { sed -E 's/0x0000[0-9a-f]+ //; s/^([0-9]+) +([^ ]+) +/\1 \2 /' | grep -vE '^[0-9]+ (full_screen-|dyld|HIToolbox|libdispatch)' | cut -c1-330; }
+          echo "QUICK"; MODE=quick ROUNDS=2 "$program" 2>&1 | short | head -500
+          echo "FULL"; MODE=full ROUNDS=2 "$program" 2>&1 | short | head -1500
+          echo "HOW MACOS DOES IT"
+          orders=(-o "breakpoint set -n main" -o "run" -o "image lookup -r -s ollectionBehavior AppKit")
+          for name in "-[NSWindow _effectiveCollectionBehavior]" "-[NSWindow _cacheAndSetPropertiesForCollectionBehavior:]" "-[NSThemeFrame _updateButtons]" "-[NSWindow showsFullScreenButton]" "-[NSWindow(NSFullScreen) canEnterFullScreenMode]" "-[_NSThemeWidgetCell coreUIWidgetType]" "-[NSWindow _implicitCollectionBehavior]" "-[NSWindow setCollectionBehavior:]"; do
+            orders+=(-o "disassemble -n '$name'")
+          done
+          perl -e 'alarm 300; exec @ARGV' lldb -b "${orders[@]}" -- "$program" 2>&1 | sed -E 's/^ +0x[0-9a-f]+ //; s/^AppKit`//' | cut -c1-190 | head -2500
+          told=0; : >sums
+          while ((SECONDS < end && told < 3)); do
+            MODE=full ROUNDS=40 "$program" >out.log 2>&1 & pid=$!; limit=$((SECONDS + 420))
             while kill -0 "$pid" 2>/dev/null && ((SECONDS < limit)); do sleep 0.5; done
-            if kill -0 "$pid" 2>/dev/null; then echo "  hangs"; sudo sample "$pid" 2 -file s.txt >/dev/null 2>&1; sed -n '/^Call graph/,/^Total number/p' s.txt | cut -c1-200 | head -90; kill -9 "$pid"; fi
-            wait "$pid" 2>/dev/null; status=$?
+            kill -9 "$pid" 2>/dev/null && echo "  hangs"; wait "$pid" 2>/dev/null; status=$?
             n="$(grep -cE '^LOG [0-9]+ hidden' out.log)"; echo "hides $n" >>sums
             echo "RUN $status, $n times hidden, $(grep -E '^Error' out.log | cut -c1-300)"
             ((status == 0)) && continue
             if ((status < 128)); then echo "others 1" >>sums; continue; fi
-            grep -E '^LOG' out.log | tail -8
-            if ! grep -q "^THROWN.*mutated" out.log; then echo "crashes-otherwise 1" >>sums; grep -A25 "^THROWN" out.log | cut -c1-200 | tail -26; continue; fi
-            echo "crashes 1" >>sums; told=$((told + 1))
-            if ((told < 5)); then sed -n '/^THROWN.*mutated/,/^THROWN end/p' out.log | cut -c1-260; else grep -E "^THROWN|THIS ONE|^WHO" out.log | cut -c1-260; fi
+            echo "crashes 1" >>sums; told=$((told + 1)); echo "WHOLE END OF THE LOG"; short <out.log | tail -420
           done
-          echo "TOTAL on $(sw_vers -productVersion), stops the helpers: $2"; awk '{n[$1]+=$2} END{for (k in n) print "TOTAL", k, n[k]}' sums | sort
+          echo "TOTAL on $(sw_vers -productVersion)"; awk '{n[$1]+=$2} END{for (k in n) print "TOTAL", k, n[k]}' sums | sort
           exit 0
           END_OF_FILE
-          git apply who.patch
-          bash who.sh 3400 ${{ matrix.stop }}
+          git apply why.patch
+          bash why.sh ${{ matrix.time }}
