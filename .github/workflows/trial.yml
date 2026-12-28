@@ -1,4 +1,4 @@
-# Temporary: finds out whether the test for full screen fails without the fix. Removed again afterwards.
+# Temporary: tries the fix for the crash after full screen. Removed again afterwards.
 name: Trial
 
 permissions:
@@ -11,16 +11,17 @@ on:
 
 jobs:
   crash:
+    name: crash (${{ matrix.os }}, ${{ matrix.n }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-15-intel, n: 1 }
-          - { os: macos-15-intel, n: 2 }
-          - { os: macos-15-intel, n: 3 }
-          - { os: macos-latest, n: 4 }
+          - { os: macos-15-intel, n: 1, variants: plain-implicit plain-explicit bundle-implicit bundle-explicit }
+          - { os: macos-15-intel, n: 2, variants: plain-explicit bundle-explicit }
+          - { os: macos-15-intel, n: 3, variants: plain-explicit bundle-explicit }
+          - { os: macos-latest, n: 4, variants: plain-implicit plain-explicit bundle-implicit bundle-explicit }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -33,9 +34,9 @@ jobs:
       - run: npm run build
       - name: Run the test again and again
         run: |
-          cat >flip.patch <<'END_OF_FILE'
+          cat >proof.patch <<'END_OF_FILE'
           diff --git a/src-tauri/tests/full_screen.rs b/src-tauri/tests/full_screen.rs
-          index 5f1aa07..d926ba9 100644
+          index 5c846b5..a6171c8 100644
           --- a/src-tauri/tests/full_screen.rs
           +++ b/src-tauri/tests/full_screen.rs
           @@ -94,7 +94,7 @@ const SHOWN: &str = "shown";
@@ -71,11 +72,13 @@ jobs:
                tauri::Builder::default()
                    .manage(Events::default())
                    .manage(closing::PendingClose::default())
-          @@ -145,14 +153,15 @@ fn main() -> Outcome<()> {
+          @@ -145,15 +153,16 @@ fn main() -> Outcome<()> {
                            LogicalSize::new(400.0, 300.0),
                        )?;
                        follow_the_user(&window)?;
+          -            full_screen::allow_full_screen(&window)?;
           -            hidden_app::rest_while_hidden(&window)?;
+          +            if std::env::var_os("IMPLICIT").is_none() { full_screen::allow_full_screen(&window)?; }
           +            if mode() != "plain" { hidden_app::rest_while_hidden(&window)?; }
                        closing::wait_for_full_screen(&window)?;
                        app_menu::let_appkit_check_the_app_menu()?;
@@ -89,16 +92,13 @@ jobs:
                                // `app.exit` needs the main thread, which may stand still,
                                // and Tauri drops the status.
                                eprintln!("Error: {error}");
-          @@ -182,7 +191,7 @@ fn leave_something_to_draw(window: &Window) {
-           fn follow_the_user(window: &Window) -> Result<(), String> {
-               let window = main_window::native_window(window)?;
-               window.setCollectionBehavior(
-          -        window.collectionBehavior() | NSWindowCollectionBehavior::MoveToActiveSpace,
-          +        window.collectionBehavior() | NSWindowCollectionBehavior::MoveToActiveSpace | if std::env::var_os("EXPLICIT").is_some() { NSWindowCollectionBehavior::FullScreenPrimary } else { NSWindowCollectionBehavior::empty() },
-               );
-               Ok(())
-           }
-          @@ -199,7 +208,7 @@ fn the_window_comes_back(app: &AppHandle, window: &Window, page: &Webview) -> Ou
+          @@ -195,12 +204,13 @@ fn the_window_comes_back(app: &AppHandle, window: &Window, page: &Webview) -> Ou
+                   page.set_focus()?;
+                   page.eval(WRITE)
+               })?;
+          +    if mode() == "probe" { return probe(window); }
+               let normal = frame_of(window)?;
+               let saved = format!("saved {normal}");
                expect_hide_to_be(true)?;
            
                // Twice, because the second time has to find everything as it was.
@@ -107,7 +107,7 @@ jobs:
                    send(window, |window| window.toggleFullScreen(None))?;
                    wait_for(app, ARRIVED)?;
                    expect(app, &[GOING_IN, ARRIVED])?;
-          @@ -325,7 +334,7 @@ fn ask(page: &Webview, question: &str) -> tauri::Result<String> {
+          @@ -326,7 +336,7 @@ fn ask(page: &Webview, question: &str) -> tauri::Result<String> {
                page.eval_with_callback(question, move |state| {
                    let _ = sender.send(state);
                })?;
@@ -116,7 +116,7 @@ jobs:
            }
            
            fn wait_until(what: &str, mut reached: impl FnMut() -> Outcome<bool>) -> Outcome<()> {
-          @@ -398,3 +407,247 @@ fn note_events(app: &AppHandle) {
+          @@ -399,3 +409,272 @@ fn note_events(app: &AppHandle) {
                    }
                }
            }
@@ -223,14 +223,21 @@ jobs:
           +    let result = std::mem::transmute::<objc2::runtime::Imp, Zero>(original(13))(this, sel);
           +    if is_mine(this) {
           +        let last = LAST.swap(result, std::sync::atomic::Ordering::SeqCst);
-          +        if (last ^ result) & 0x8280 != 0 { tell(&format!("FLIP {last:#x} to {result:#x}, {}", conditions(this))); }
+          +        if last != result { eprintln!("VALUE {result:#x}"); }
+          +        if last != usize::MAX && (last ^ result) & 0x8280 != 0 { tell(&format!("FLIP {last:#x} to {result:#x}, {}", conditions(this))); }
           +    }
           +    result
           +}
           +unsafe extern "C-unwind" fn implicit(this: Object, sel: objc2::runtime::Sel) -> usize {
           +    static LAST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
-          +    let result = std::mem::transmute::<objc2::runtime::Imp, Zero>(original(14))(this, sel) & 1;
-          +    if is_mine(this) && LAST.swap(result, std::sync::atomic::Ordering::SeqCst) != result { eprintln!("IMPLICIT {} {result}, {}", now(), conditions(this)); }
+          +    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+          +    let mut result = std::mem::transmute::<objc2::runtime::Imp, Zero>(original(14))(this, sel) & 1;
+          +    if is_mine(this) {
+          +        let calls = CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+          +        if calls == 0 { eprintln!("ASKED"); }
+          +        if std::env::var_os("ALTERNATE").is_some() { result = calls & 1; }
+          +    }
+          +    if is_mine(this) && LAST.swap(result, std::sync::atomic::Ordering::SeqCst) != result && std::env::var_os("ALTERNATE").is_none() { eprintln!("IMPLICIT {} {result}, {}", now(), conditions(this)); }
           +    result
           +}
           +
@@ -364,32 +371,73 @@ jobs:
           +    }
           +    exception
           +}
+          +
+          +/// What the green button says it is while the app counts as one without windows.
+          +fn probe(window: &Window) -> Outcome<()> {
+          +    for policy in [0isize, 2, 0, 1, 0, 2, 0] {
+          +        send(window, move |window| unsafe {
+          +            let app: Object = objc2::msg_send![objc2::class!(NSApplication), sharedApplication];
+          +            let done: bool = objc2::msg_send![app, setActivationPolicy: policy];
+          +            let now: isize = objc2::msg_send![app, activationPolicy];
+          +            let button: Object = objc2::msg_send![window, standardWindowButton: 2usize];
+          +            let role: *const objc2_foundation::NSString = objc2::msg_send![button, accessibilitySubrole];
+          +            let value: usize = objc2::msg_send![window, _effectiveCollectionBehavior];
+          +            let regular: bool = objc2::msg_send![app, setActivationPolicy: 0isize];
+          +            eprintln!("PROBE policy {policy} set {done} is {now}: button {:?}, value {value:#x}, back {regular}", role.as_ref().map(ToString::to_string));
+          +        })?;
+          +        thread::sleep(Duration::from_millis(300));
+          +    }
+          +    Ok(())
+          +}
           END_OF_FILE
-          cat >flip.sh <<'END_OF_FILE'
+          cat >proof.sh <<'END_OF_FILE'
           #!/usr/bin/env bash
-          # When does macOS change its mind about full screen, and does an explicit answer prevent it?
-          sw_vers -productVersion; end=$((SECONDS + $1))
+          # Does the window keep its answer about full screen with the fix, also in a real app bundle?
+          sw_vers -productVersion; end=$((SECONDS + $1)); variants=($2)
           for _ in 1 2 3 4 5; do rustc --version && break; sleep 20; done
           cargo test --locked --manifest-path src-tauri/Cargo.toml --test full_screen --no-run 2>&1 | tee build.log | grep -E "^error"
-          program="$PWD/$(sed -nE "s/.*Executable tests\/full_screen.*\((.*)\).*/\1/p" build.log)"; [[ -f $program ]] || program="$PWD/src-tauri/${program#"$PWD"/}"; [[ -f $program ]] || { cat build.log; exit 1; }
-          short() { sed -E 's/0x0000[0-9a-f]+ //; s/^([0-9]+) +([^ ]+) +/\1 \2 /' | grep -vE '^[0-9]+ (full_screen-|dyld|HIToolbox|libdispatch|CoreFoundation)' | cut -c1-560; }
-          run=0; : >sums; told=0
-          while ((SECONDS < end)); do
-            run=$((run + 1)); kind=implicit; unset EXPLICIT
-            if ((run % 2 == 0)); then kind=explicit; export EXPLICIT=1; fi
-            if ((run % 4 < 2)); then killall Dock; sudo purge; sleep 2; fi
-            MODE=full ROUNDS=20 "$program" >out.log 2>&1 & pid=$!; limit=$((SECONDS + 300))
+          plain="$PWD/$(sed -nE "s/.*Executable tests\/full_screen.*\((.*)\).*/\1/p" build.log)"; [[ -f $plain ]] || plain="$PWD/src-tauri/${plain#"$PWD"/}"; [[ -f $plain ]] || { cat build.log; exit 1; }
+          mkdir -p Trial.app/Contents/MacOS; cp "$plain" Trial.app/Contents/MacOS/trial; bundle="$PWD/Trial.app/Contents/MacOS/trial"
+          cat >Trial.app/Contents/Info.plist <<'P'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+          <key>CFBundleExecutable</key><string>trial</string>
+          <key>CFBundleIdentifier</key><string>org.example.trial</string>
+          <key>CFBundleName</key><string>Trial</string>
+          <key>CFBundlePackageType</key><string>APPL</string>
+          <key>CFBundleShortVersionString</key><string>1.0</string>
+          <key>NSHighResolutionCapable</key><true/>
+          </dict></plist>
+          P
+          codesign --force -s - Trial.app; /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$PWD/Trial.app"
+          short() { sed -E 's/0x0000[0-9a-f]+ //; s/^([0-9]+) +([^ ]+) +/\1 \2 /' | grep -vE '^[0-9]+ (full_screen-|trial|dyld|HIToolbox|libdispatch|CoreFoundation)' | cut -c1-560; }
+          start() { # variant: <plain|bundle>-<implicit|explicit>
+            unset IMPLICIT; [[ $1 == *implicit ]] && export IMPLICIT=1
+            program="$plain"; [[ $1 == bundle* ]] && program="$bundle"
+            "$program" >out.log 2>&1 & pid=$!; limit=$((SECONDS + ${2:-300}))
             while kill -0 "$pid" 2>/dev/null && ((SECONDS < limit)); do sleep 0.5; done
             kill -9 "$pid" 2>/dev/null && echo "  hangs"; wait "$pid" 2>/dev/null; status=$?
+          }
+          for variant in plain-implicit plain-explicit bundle-implicit bundle-explicit; do
+            MODE=probe start $variant 60; echo "PROBE of $variant ends with $status"; grep -E "^PROBE|^VALUE|^ASKED|^Error" out.log
+          done
+          for round in 1 2 3; do for variant in plain-implicit plain-explicit bundle-implicit bundle-explicit; do
+            MODE=full ROUNDS=2 ALTERNATE=1 start $variant 120
+            echo "ALTERNATE $variant ends with $status, $(grep -cE '^LOG [0-9]+ hidden' out.log) times hidden, asked $(grep -c '^ASKED' out.log), $(grep -cE 'mutated while being' out.log) times mutated, $(grep -E '^Error' out.log | cut -c1-200)"
+            if ((round == 1 && status >= 128)); then short <out.log | grep -vE '^(TREE|CHANGE|CALL)' | tail -60; fi
+          done; done
+          run=0; : >sums; told=0
+          while ((SECONDS < end)); do
+            kind=${variants[$((run % ${#variants[@]}))]}; run=$((run + 1))
+            MODE=full ROUNDS=20 start $kind
             n="$(grep -cE '^LOG [0-9]+ hidden' out.log)"; flips="$(grep -c 'FLIP' out.log)"
-            echo "$kind-hides $n" >>sums; echo "$kind-flips $flips" >>sums
-            echo "RUN $kind $status, $n times hidden, $flips flips, $(grep -E '^Error' out.log | cut -c1-300)"
-            if ((run <= 2)); then grep -E "FLIP|^IMPLICIT|^LOG" out.log | cut -c1-560 | head -40; fi
-            if ((flips > 1 && told < 6)); then told=$((told + 1)); echo "FLIPS"; short <out.log | grep -E -B3 -A24 "FLIP|^IMPLICIT" | tail -150; fi
-            if ((status >= 128)); then echo "$kind-crashes 1" >>sums; echo "WHOLE END OF THE LOG"; short <out.log | tail -200; elif ((status > 0)); then echo "$kind-others 1" >>sums; fi
+            { echo "$kind-hides $n"; echo "$kind-flips $flips"; echo "$kind-runs 1"; } >>sums
+            echo "RUN $kind $status, $n times hidden, $flips flips, asked $(grep -c '^ASKED' out.log), values $(grep '^VALUE' out.log | sort | uniq -c | tr -s ' \n' ' '), $(grep -E '^Error' out.log | cut -c1-300)"
+            if ((status >= 128)); then echo "$kind-crashes 1" >>sums; echo "WHOLE END OF THE LOG"; short <out.log | tail -120; elif ((status > 0)); then echo "$kind-others 1" >>sums; fi
           done
           echo "TOTAL on $(sw_vers -productVersion)"; awk '{n[$1]+=$2} END{for (k in n) print "TOTAL", k, n[k]}' sums | sort
           exit 0
           END_OF_FILE
-          git apply flip.patch
-          bash flip.sh 3300
+          git apply proof.patch
+          bash proof.sh 3300 '${{ matrix.variants }}'
