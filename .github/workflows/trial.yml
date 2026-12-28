@@ -16,14 +16,17 @@ jobs:
     timeout-minutes: 75
     env:
       VARIANTS: ${{ matrix.variants }}
+      TIME: ${{ matrix.time }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-15-intel, n: 1, variants: plain-implicit plain-explicit bundle-implicit bundle-explicit }
-          - { os: macos-15-intel, n: 2, variants: plain-explicit bundle-explicit }
-          - { os: macos-15-intel, n: 3, variants: plain-explicit bundle-explicit }
-          - { os: macos-latest, n: 4, variants: plain-implicit plain-explicit bundle-implicit bundle-explicit }
+          - { os: macos-15-intel, n: 5, time: 10, variants: plain-implicit plain-explicit bundle-implicit bundle-explicit }
+          - { os: macos-latest, n: 6, time: 10, variants: plain-implicit plain-explicit bundle-implicit bundle-explicit }
+          - { os: macos-15-intel, n: 1, time: 3300, variants: plain-implicit plain-explicit bundle-implicit bundle-explicit }
+          - { os: macos-15-intel, n: 2, time: 3300, variants: plain-explicit bundle-explicit }
+          - { os: macos-15-intel, n: 3, time: 3300, variants: plain-explicit bundle-explicit }
+          - { os: macos-latest, n: 4, time: 3300, variants: plain-implicit plain-explicit bundle-implicit bundle-explicit }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -442,4 +445,4 @@ jobs:
           exit 0
           END_OF_FILE
           git apply proof.patch
-          bash proof.sh 3300 "$VARIANTS"
+          bash proof.sh "$TIME" "$VARIANTS"
