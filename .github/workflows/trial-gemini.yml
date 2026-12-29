@@ -1,4 +1,4 @@
-# Temporary: how long the real pages need for long prompts. Removed again afterwards.
+# Temporary: looks for Gemini's new text box and tries the fill script in it. Removed again afterwards.
 name: Trial gemini
 
 permissions:
@@ -11,21 +11,24 @@ on:
     paths: [.github/workflows/trial-gemini.yml]
 
 jobs:
-  time:
-    name: time ${{ matrix.os }}
+  hunt:
+    name: hunt ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15-intel, macos-26-intel, macos-latest]
+        os: [macos-latest, macos-26-intel, macos-15-intel]
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: Prompter-universal-built-on-macos-latest
           run-id: 52506975748
           github-token: ${{ github.token }}
-      - run: |
+      - shell: bash
+        env:
+          MACHINE: ${{ matrix.os }}
+        run: |
           set +e
           cat >trial.m <<'END_OF_FILE'
           // For a trial only. Says when the interface and the provider's page have reached what a person waits for, and can tell
@@ -120,6 +123,9 @@ jobs:
                   NSMutableArray<NSString *> *rows = [NSMutableArray new]; double sum = 0; listLayers(view.layer, rows, &sum);
                   fprintf(stderr, "answer %d %lu %lu layers with a picture, %.1f MB: %s\n", order_number, (unsigned long)number, (unsigned long)rows.count, sum, [rows componentsJoinedByString:@" | "].UTF8String); return;
               }
+              else if ([order hasPrefix:@"file "]) { NSString *code = [NSString stringWithContentsOfFile:[order substringFromIndex:5] encoding:NSUTF8StringEncoding error:nil]; [view evaluateJavaScript:code completionHandler:^(id result, NSError *error) { fprintf(stderr, "answer %d %lu %s\n", order_number, (unsigned long)number, [error ?: result description].UTF8String); }]; return; }
+              else if ([order hasPrefix:@"fresh "]) { NSURLRequest *request = [NSURLRequest requestWithURL:[NSURL URLWithString:[order substringFromIndex:6]]];
+                  [view.configuration.websiteDataStore removeDataOfTypes:WKWebsiteDataStore.allWebsiteDataTypes modifiedSince:NSDate.distantPast completionHandler:^{ [view loadRequest:request]; fprintf(stderr, "answer %d done fresh\n", order_number); }]; return; }
               else if ([order hasPrefix:@"js "]) { [view evaluateJavaScript:[order substringFromIndex:3] completionHandler:^(id result, NSError *error) { fprintf(stderr, "answer %d %lu %s\n", order_number, (unsigned long)number, [error ?: result description].UTF8String); }]; return; }
               fprintf(stderr, "answer %d done %s\n", order_number, line.UTF8String);
           }
@@ -176,40 +182,679 @@ jobs:
           const send = [...document.querySelectorAll("button")].filter((b) => /send/i.test((b.getAttribute('aria-label') || '') + (b.dataset.testId || '') + (b.dataset.testid || ''))).map((b) => `${b.getAttribute('aria-label')}:${b.disabled || b.getAttribute('aria-disabled') === 'true' ? 'off' : 'on'}`);
           const seen = e.value ?? e.innerText; return JSON.stringify({ kind: x ? 'Lexical' : q ? 'Quill' : e.className.includes('ProseMirror') ? 'ProseMirror' : e.localName, url: location.pathname, lines: seen.split('\n').length, model: model === null ? null : { length: model.length, start: model.slice(0, 230), end: model.slice(-30) }, seen: { length: seen.length, end: seen.slice(-30) }, send }); })()
           END_OF_FILE
-          cat >timing.js <<'END_OF_FILE'
-          (() => { window.__t = 'working'; (async () => { const pause = (ms) => new Promise((r) => setTimeout(r, ms)); const usable = (e) => getComputedStyle(e).pointerEvents !== 'none' && [...e.getClientRects()].some((r) => r.width > 0 && r.height > 0); const box = () => [...document.querySelectorAll(".ql-editor[contenteditable='true'], [data-test-id='prompt-input'], #prompt-textarea")].find(usable); const out = [];
-          for (const [how, n] of [['insertText',50],['insertText',100],['insertText',200],['paste',50],['paste',200],['paste',400],['insertText',400]]) { const e = box(); if (!e) { out.push('no box'); continue; } e.focus(); getSelection().selectAllChildren(e); await pause(150); const text = Array.from({ length: n }, (_, i) => 'Line ' + i + ' ' + 'x'.repeat(40)).join('\n'); const t = performance.now();
-          if (how === 'paste') { const d = new DataTransfer(); d.setData('text/plain', text); e.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: d })); } else document.execCommand('insertText', false, text);
-          const sync = Math.round(performance.now() - t); await pause(0); const all = Math.round(performance.now() - t); await pause(1500); const now = box(); const seen = now ? now.innerText.replace(/\n+$/, '').length : -1; out.push([how, n, 'sync ' + sync, 'all ' + all, 'same box ' + (now === e), 'has ' + seen + ' of ' + text.length, 'files ' + document.querySelectorAll('[data-test-id*=file],[data-test-id*=attachment],uploader-file-preview,.file-preview').length].join(', ')); window.__t = 'working ' + JSON.stringify(out); }
-          window.__t = 'done ' + JSON.stringify(out); })().catch((e) => { window.__t = 'done error ' + e; }); return 1; })()
+          cat >sel.json <<'END_OF_FILE'
+          {"gemini": ["rich-textarea .ql-editor[contenteditable='true']", ".ql-editor[contenteditable='true']", "[data-test-id='prompt-input'][contenteditable='true']", "div[contenteditable='true']", "textarea"]}
           END_OF_FILE
-          cat >run3.sh <<'END_OF_FILE'
+          cat >fill-trial.js <<'END_OF_FILE'
+          (async function fillPrompt({
+            provider,
+            requestId,
+            displayName,
+            selectors,
+            expectedHost,
+            prompt,
+            newChat,
+          }) {
+            const generationKey = "__PROMPTER_FILL_GENERATION__";
+            const generation = (Number(window[generationKey]) || 0) + 1;
+            window[generationKey] = generation;
+
+            const isActive = () => window[generationKey] === generation;
+            const isExpectedOrigin = () =>
+              window.location.protocol === "https:" &&
+              window.location.hostname === expectedHost &&
+              (window.location.port === "" || window.location.port === "443");
+            const pause = (milliseconds) =>
+              new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+            const isVisibleElement = (element) => {
+              if (!(element instanceof HTMLElement) || !element.isConnected) return false;
+              if (element.closest("[hidden], [aria-hidden='true']")) return false;
+
+              // Children inherit both, so the element's own values already include its
+              // ancestors. They must not be asked: Gemini's text box takes clicks inside
+              // a container that does not. An ancestor without `display` leaves the
+              // element without the boxes that are checked below.
+              const view = element.ownerDocument.defaultView;
+              const style = view ? view.getComputedStyle(element) : null;
+              if (
+                style &&
+                (style.visibility !== "visible" || style.pointerEvents === "none")
+              ) {
+                return false;
+              }
+
+              return Array.from(element.getClientRects()).some(
+                (rect) => rect.width > 0 && rect.height > 0,
+              );
+            };
+
+            const isUsableEditor = (element) => {
+              if (!isVisibleElement(element)) return false;
+
+              if (
+                element instanceof HTMLTextAreaElement ||
+                element instanceof HTMLInputElement
+              ) {
+                return (
+                  !element.disabled &&
+                  !element.readOnly &&
+                  element.getAttribute("aria-disabled") !== "true" &&
+                  (!(element instanceof HTMLInputElement) || element.type !== "hidden")
+                );
+              }
+              return (
+                (element.isContentEditable ||
+                  element.getAttribute("contenteditable") === "true") &&
+                element.getAttribute("aria-disabled") !== "true"
+              );
+            };
+
+            const findEditor = () => {
+              for (const selector of selectors) {
+                const candidates = document.querySelectorAll(selector);
+                for (let index = 0; index < candidates.length; index += 1) {
+                  if (isUsableEditor(candidates[index])) return candidates[index];
+                }
+              }
+              return null;
+            };
+
+            // The page's own listeners are older, so they have run when this resolves.
+            // Nothing fires if the selection was already the same.
+            const nextSelectionChange = () =>
+              new Promise((resolve) => {
+                const finish = () => {
+                  document.removeEventListener("selectionchange", finish);
+                  resolve();
+                };
+                document.addEventListener("selectionchange", finish);
+                setTimeout(finish, SELECTION_TIMEOUT_MS);
+              });
+
+            const signal = (kind, message = "", code = "internal") => {
+              if (!isActive()) return;
+              const params = new URLSearchParams({ provider, requestId, code, message });
+              window.__signal = Math.round(performance.now() - window.__from) + ' ms ' + `prompter://${kind}?${params.toString()}`;
+            };
+
+            const rejectWrongOrigin = () => {
+              if (isExpectedOrigin()) return false;
+              signal(
+                "error",
+                `${displayName} navigated away from its trusted chat page. Return to ${expectedHost}, then try again.`,
+                "wrong_host",
+              );
+              return true;
+            };
+
+            // Confidence weights for identifying the provider's "New chat" control.
+            //
+            // The ordering encodes how well each signal survives a redesign, not how
+            // convenient it is to read. A test id is written for automation and is worth
+            // an immediate accept. An explicit `aria-label` is close behind. Incidental
+            // text is weaker than both, and deliberately below ACCEPT on its own: an
+            // untitled conversation in the sidebar is also called "New chat", and
+            // clicking that would silently reopen an old thread — the exact failure this
+            // whole feature exists to prevent. Text therefore has to be corroborated by
+            // something structural before anything is clicked.
+            //
+            // ACCEPT sits above text plus a single attribute for that same reason: a
+            // sidebar row can easily share one generic attribute with the real control,
+            // so a lone attribute is not allowed to be the corroboration that text needs.
+            const SCORE = {
+              testId: 100,
+              ariaLabel: 60,
+              text: 40,
+              knownSelector: 30,
+              href: 20,
+              attribute: 10,
+            };
+            const ATTRIBUTE_SCORE_CAP = 30;
+            const ACCEPT_SCORE = 60;
+            const MAX_CANDIDATES = 600;
+            const MAX_NAME_LENGTH = 120;
+            // Lexical writes the text into the page a moment after it has taken it.
+            const EDITOR_UPDATE_TIMEOUT_MS = 1000;
+            const SELECTION_TIMEOUT_MS = 100;
+            const EDITOR_SETTLE_MS = 100;
+            const NEW_CHAT_RESET_TIMEOUT_MS = 4000;
+            const NEW_CHAT_SETTLE_TIMEOUT_MS = 1500;
+            const CANDIDATE_SELECTOR =
+              "a[href], button, [role='button'], [data-testid], [data-test-id], [aria-label]";
+
+            const normalizeName = (value) =>
+              String(value || "")
+                .replace(/\s+/g, " ")
+                .trim()
+                .slice(0, MAX_NAME_LENGTH)
+                .toLowerCase();
+
+            // In lower case, as `localName` gives it for HTML and SVG elements alike.
+            const UNREAD_ELEMENTS = ["kbd", "script", "style", "svg"];
+
+            // Text as a person reads it: keyboard hints, icons, and screen-reader-only
+            // decoration are skipped so ChatGPT's "New chat ⇧⌘O" row reduces to the
+            // name the user would have pointed at.
+            const visibleTextOf = (element) => {
+              let text = "";
+              const walk = (node) => {
+                if (text.length > MAX_NAME_LENGTH) return;
+                if (node.nodeType === 3) {
+                  text += node.nodeValue || "";
+                  return;
+                }
+                if (node.nodeType !== 1) return;
+                if (UNREAD_ELEMENTS.includes(node.localName)) return;
+                if (node.getAttribute("aria-hidden") === "true") return;
+                for (let index = 0; index < node.childNodes.length; index += 1) {
+                  walk(node.childNodes[index]);
+                }
+              };
+              walk(element);
+              return normalizeName(text);
+            };
+
+            const attributeOf = (element, name) => {
+              const value = element.getAttribute(name);
+              return value === null ? null : value.trim();
+            };
+
+            const testIdOf = (element) =>
+              attributeOf(element, "data-testid") ?? attributeOf(element, "data-test-id");
+
+            // Compared as resolved paths so a matcher recorded as `/` still matches an
+            // href the page later renders absolutely.
+            const hrefPathOf = (element) => {
+              const raw = attributeOf(element, "href");
+              if (raw === null) return null;
+              try {
+                return new URL(raw, window.location.href).pathname;
+              } catch {
+                return raw;
+              }
+            };
+
+            const expectedHrefPath = (value) => {
+              try {
+                return new URL(value, window.location.href).pathname;
+              } catch {
+                return value;
+              }
+            };
+
+            const runNewChatStep = async () => {
+              const matcher = newChat.matcher;
+              const expectedLabels = new Set(
+                (newChat.labels || []).map(normalizeName).filter(Boolean),
+              );
+              if (matcher && matcher.label) expectedLabels.add(normalizeName(matcher.label));
+
+              const freshPaths = new Set(newChat.freshPaths || []);
+              // Google addresses a multi-account session as `/u/<n>/…`; the account
+              // segment says nothing about whether a conversation is open.
+              const isFreshPath = () => {
+                const path = window.location.pathname.replace(/^\/u\/\d+(?=\/|$)/, "");
+                return freshPaths.has(path || "/");
+              };
+
+              const scoreOf = (element, knownSelectorMatches) => {
+                let score = 0;
+                if (matcher && matcher.testId) {
+                  const testId = testIdOf(element);
+                  if (testId !== null && testId === matcher.testId) score += SCORE.testId;
+                }
+
+                const ariaLabel = normalizeName(attributeOf(element, "aria-label"));
+                if (ariaLabel && expectedLabels.has(ariaLabel)) {
+                  score += SCORE.ariaLabel;
+                } else if (expectedLabels.has(visibleTextOf(element))) {
+                  score += SCORE.text;
+                }
+
+                if (knownSelectorMatches.has(element)) score += SCORE.knownSelector;
+
+                if (matcher && matcher.href) {
+                  const path = hrefPathOf(element);
+                  if (path !== null && path === expectedHrefPath(matcher.href)) {
+                    score += SCORE.href;
+                  }
+                }
+
+                if (matcher && matcher.attributes && matcher.attributes.length > 0) {
+                  let attributeScore = 0;
+                  for (const attribute of matcher.attributes) {
+                    const actual = attributeOf(element, attribute.name);
+                    if (actual !== null && actual === attribute.value) {
+                      attributeScore += SCORE.attribute;
+                    }
+                  }
+                  score += Math.min(attributeScore, ATTRIBUTE_SCORE_CAP);
+                }
+
+                return score;
+              };
+
+              const findControl = () => {
+                const knownSelectorMatches = new Set();
+                for (const selector of newChat.selectors || []) {
+                  let matches;
+                  try {
+                    matches = document.querySelectorAll(selector);
+                  } catch {
+                    // A selector that this engine cannot parse simply contributes no
+                    // candidates; the remaining signals still stand on their own.
+                    continue;
+                  }
+                  for (let index = 0; index < matches.length; index += 1) {
+                    knownSelectorMatches.add(matches[index]);
+                  }
+                }
+
+                const seen = new Set(knownSelectorMatches);
+                const candidates = document.querySelectorAll(CANDIDATE_SELECTOR);
+                for (
+                  let index = 0;
+                  index < candidates.length && seen.size < MAX_CANDIDATES;
+                  index += 1
+                ) {
+                  seen.add(candidates[index]);
+                }
+
+                let best = null;
+                let bestScore = 0;
+                for (const candidate of seen) {
+                  if (!isVisibleElement(candidate)) continue;
+                  if (candidate.getAttribute("aria-disabled") === "true") continue;
+                  if (candidate.disabled === true) continue;
+
+                  const score = scoreOf(candidate, knownSelectorMatches);
+                  if (score > bestScore) {
+                    best = candidate;
+                    bestScore = score;
+                  }
+                }
+                return bestScore >= ACCEPT_SCORE ? best : null;
+              };
+
+              const editorIsEmpty = () => {
+                const editor = findEditor();
+                if (!editor) return false;
+                const value =
+                  editor instanceof HTMLTextAreaElement ||
+                  editor instanceof HTMLInputElement
+                    ? editor.value
+                    : editor.textContent;
+                return String(value || "").trim() === "";
+              };
+
+              // Already blank: clicking would be a no-op, and skipping it avoids
+              // disturbing a page the user may have just opened themselves.
+              if (isFreshPath() && editorIsEmpty()) return true;
+
+              const control = findControl();
+              if (!control) return false;
+
+              control.click();
+
+              // Some frameworks only commit on a full pointer sequence. That is the
+              // exception, so it is tried once, late, rather than on every reset.
+              let retried = false;
+              const startedAt = Date.now();
+              while (Date.now() - startedAt < NEW_CHAT_RESET_TIMEOUT_MS) {
+                if (isFreshPath() && editorIsEmpty()) return true;
+                if (!retried && Date.now() - startedAt > NEW_CHAT_RESET_TIMEOUT_MS / 2) {
+                  retried = true;
+                  if (control.isConnected) {
+                    for (const type of ["pointerdown", "mousedown", "mouseup", "click"]) {
+                      control.dispatchEvent(
+                        new MouseEvent(type, { bubbles: true, cancelable: true }),
+                      );
+                    }
+                  }
+                }
+                await pause(100);
+                if (!isActive() || !isExpectedOrigin()) return false;
+              }
+
+              // The path is what proves the conversation was replaced. An editor that is
+              // still settling is handled by the wait that follows.
+              if (isFreshPath()) {
+                const settleStartedAt = Date.now();
+                while (Date.now() - settleStartedAt < NEW_CHAT_SETTLE_TIMEOUT_MS) {
+                  if (editorIsEmpty()) break;
+                  await pause(100);
+                  if (!isActive() || !isExpectedOrigin()) return false;
+                }
+                return true;
+              }
+              return false;
+            };
+
+            try {
+              if (!isActive() || rejectWrongOrigin()) return;
+
+              if (newChat) {
+                const reset = await runNewChatStep();
+                if (!isActive() || rejectWrongOrigin()) return;
+                if (!reset) {
+                  signal(
+                    "error",
+                    `Prompter could not start a new ${displayName} chat from the page.`,
+                    "new_chat_unavailable",
+                  );
+                  return;
+                }
+              }
+
+              const startedAt = Date.now();
+              let editor = findEditor();
+              while (!editor && Date.now() - startedAt < 8000) {
+                await pause(200);
+                if (!isActive() || rejectWrongOrigin()) return;
+                editor = findEditor();
+              }
+
+              if (!isActive() || rejectWrongOrigin()) return;
+              if (!(editor instanceof HTMLElement)) {
+                signal(
+                  "error",
+                  `The ${displayName} input box was not found. Finish signing in, then try again.`,
+                  "editor_not_found",
+                );
+                return;
+              }
+
+              const rejectStaleEditor = () => {
+                if (editor.isConnected && findEditor() === editor) return false;
+                signal(
+                  "error",
+                  `The ${displayName} input box changed while Prompter was updating it. Try again.`,
+                  "editor_update_failed",
+                );
+                return true;
+              };
+              let editorMatchesPrompt = () => false;
+
+              editor.focus();
+              editor.click();
+              if (!isActive() || rejectWrongOrigin() || rejectStaleEditor()) return;
+
+              if (
+                editor instanceof HTMLTextAreaElement ||
+                editor instanceof HTMLInputElement
+              ) {
+                const prototype =
+                  editor instanceof HTMLTextAreaElement
+                    ? HTMLTextAreaElement.prototype
+                    : HTMLInputElement.prototype;
+                const descriptor = Object.getOwnPropertyDescriptor(prototype, "value");
+                if (!descriptor || typeof descriptor.set !== "function") {
+                  signal(
+                    "error",
+                    `The ${displayName} input box could not be updated.`,
+                    "editor_update_failed",
+                  );
+                  return;
+                }
+                if (rejectStaleEditor()) return;
+                descriptor.set.call(editor, prompt);
+                editorMatchesPrompt = () => editor.value === prompt;
+                editor.dispatchEvent(
+                  new InputEvent("input", {
+                    bubbles: true,
+                    inputType: "insertText",
+                    data: prompt,
+                  }),
+                );
+                if (rejectStaleEditor() || !editorMatchesPrompt()) {
+                  signal(
+                    "error",
+                    `The ${displayName} input box rejected the prompt.`,
+                    "editor_update_failed",
+                  );
+                  return;
+                }
+              } else {
+                if (
+                  !editor.isContentEditable &&
+                  editor.getAttribute("contenteditable") !== "true"
+                ) {
+                  signal(
+                    "error",
+                    `The ${displayName} input box could not be edited.`,
+                    "editor_update_failed",
+                  );
+                  return;
+                }
+
+                const selection = window.getSelection();
+                if (!selection) {
+                  signal(
+                    "error",
+                    `The ${displayName} text selection is unavailable.`,
+                    "editor_update_failed",
+                  );
+                  return;
+                }
+                if (rejectStaleEditor()) return;
+                // Lexical marks its editors with this attribute. It keeps the text in a
+                // model of its own and undoes every change to the elements, so the text
+                // has to arrive as input. It drops the line breaks of `insertText`, but
+                // not those of a paste.
+                const isLexical = editor.getAttribute("data-lexical-editor") === "true";
+                // Quill takes over what is written into its elements. In Gemini, WebKit
+                // needs many seconds for an `insertText` of a hundred lines, and the page
+                // does not react until it is done.
+                const isQuill = editor.classList.contains("ql-editor");
+                const selectionSeen = isLexical ? nextSelectionChange() : null;
+                const range = document.createRange();
+                range.selectNodeContents(editor);
+                selection.removeAllRanges();
+                selection.addRange(range);
+
+                let inserted = false;
+                if (isLexical) {
+                  // Until then it would paste beside the old text instead of replacing it.
+                  await selectionSeen;
+                  if (!isActive() || rejectWrongOrigin() || rejectStaleEditor()) return;
+                  const clipboardData = new DataTransfer();
+                  clipboardData.setData("text/plain", prompt);
+                  editor.dispatchEvent(
+                    new ClipboardEvent("paste", {
+                      bubbles: true,
+                      cancelable: true,
+                      clipboardData,
+                    }),
+                  );
+                } else if (!isQuill) {
+                  try {
+                    inserted = document.execCommand("insertText", false, prompt);
+                  } catch {
+                    // Some rich editors reject execCommand; the DOM fallback below keeps
+                    // text insertion deterministic without ever pressing Send.
+                  }
+                }
+
+                const blockTags = [
+                  "ADDRESS",
+                  "ARTICLE",
+                  "ASIDE",
+                  "BLOCKQUOTE",
+                  "DIV",
+                  "FOOTER",
+                  "H1",
+                  "H2",
+                  "H3",
+                  "H4",
+                  "H5",
+                  "H6",
+                  "HEADER",
+                  "LI",
+                  "MAIN",
+                  "NAV",
+                  "P",
+                  "PRE",
+                  "SECTION",
+                ];
+                const isBlock = (node) =>
+                  node.nodeType === 1 && blockTags.indexOf(node.tagName) >= 0;
+                const renderedText = (node) => {
+                  if (node.nodeType === 3) return node.nodeValue || "";
+                  if (node.nodeType !== 1) return "";
+                  // Lexical shows an empty last line with it. It is not in the text.
+                  if (node.hasAttribute("data-lexical-managed-linebreak")) return "";
+                  if (node.tagName === "BR") return "\n";
+
+                  const parts = [];
+                  let inlineText = "";
+                  const flushInlineText = () => {
+                    if (inlineText) {
+                      parts.push(inlineText);
+                      inlineText = "";
+                    }
+                  };
+                  for (let index = 0; index < node.childNodes.length; index += 1) {
+                    const child = node.childNodes[index];
+                    let value = renderedText(child);
+                    if (isBlock(child)) {
+                      flushInlineText();
+                      // A lone BR is how rich editors commonly represent an empty block.
+                      if (value === "\n") value = "";
+                      parts.push(value);
+                    } else {
+                      inlineText += value;
+                    }
+                  }
+                  flushInlineText();
+                  return parts.join("\n");
+                };
+                const normalizeLineEndings = (value) => value.replace(/\r\n?/g, "\n");
+                editorMatchesPrompt = () =>
+                  normalizeLineEndings(renderedText(editor)) ===
+                  normalizeLineEndings(prompt);
+
+                const insertedAt = Date.now();
+                while (
+                  isLexical &&
+                  !editorMatchesPrompt() &&
+                  Date.now() - insertedAt < EDITOR_UPDATE_TIMEOUT_MS
+                ) {
+                  await pause(20);
+                  if (!isActive() || rejectWrongOrigin()) return;
+                }
+
+                if (rejectStaleEditor()) return;
+                if (!isLexical && (!inserted || !editorMatchesPrompt())) {
+                  if (rejectStaleEditor()) return;
+                  while (editor.firstChild) editor.removeChild(editor.firstChild);
+                  for (const line of normalizeLineEndings(prompt).split("\n")) {
+                    const paragraph = document.createElement("p");
+                    if (line) {
+                      paragraph.textContent = line;
+                    } else {
+                      paragraph.appendChild(document.createElement("br"));
+                    }
+                    editor.appendChild(paragraph);
+                  }
+                  selection.selectAllChildren(editor);
+                  selection.collapseToEnd();
+                  editor.dispatchEvent(
+                    new InputEvent("input", {
+                      bubbles: true,
+                      inputType: "insertText",
+                      data: prompt,
+                    }),
+                  );
+                }
+
+                if (rejectStaleEditor() || !editorMatchesPrompt()) {
+                  signal(
+                    "error",
+                    `The ${displayName} input box rejected the prompt.`,
+                    "editor_update_failed",
+                  );
+                  return;
+                }
+              }
+
+              if (!isActive() || rejectWrongOrigin() || rejectStaleEditor()) return;
+              editor.dispatchEvent(new Event("change", { bubbles: true }));
+              if (!isActive() || rejectWrongOrigin() || rejectStaleEditor()) return;
+              if (!editorMatchesPrompt()) {
+                signal(
+                  "error",
+                  `The ${displayName} input box changed the prompt after it was inserted. Try again.`,
+                  "editor_update_failed",
+                );
+                return;
+              }
+              editor.focus();
+              // An editor with a model of its own can still take back what it refuses.
+              await pause(EDITOR_SETTLE_MS);
+              if (!isActive() || rejectWrongOrigin() || rejectStaleEditor()) return;
+              if (!editorMatchesPrompt()) {
+                signal(
+                  "error",
+                  `The ${displayName} input box changed the prompt after it was inserted. Try again.`,
+                  "editor_update_failed",
+                );
+                return;
+              }
+              signal("filled");
+            } catch {
+              signal(
+                "error",
+                `Prompter could not update the ${displayName} input box. Reload the page and try again.`,
+              );
+            }
+          })
+          END_OF_FILE
+          cat >prose.js <<'END_OF_FILE'
+          (() => { window.__t = 'working'; (async () => { const pause = (ms) => new Promise((r) => setTimeout(r, ms)); const out = []; for (const kind of ['plain', 'ProseMirror']) { const at = document.createElement('div'); at.style = 'position:fixed;left:0;top:0;width:500px;height:200px;overflow:auto;z-index:9999;background:white;white-space:pre-wrap'; document.body.append(at); let e = at; if (kind === 'plain') at.contentEditable = 'true'; else e = startPM(at);
+          for (const n of [50, 100, 200]) { const text = Array.from({ length: n }, (_, i) => 'Line ' + i + ' ' + 'x'.repeat(40)).join('\n'); e.focus(); getSelection().selectAllChildren(e); await pause(100); const t = performance.now(); document.execCommand('insertText', false, text); const sync = Math.round(performance.now() - t); await pause(500); out.push([kind, n, 'sync ' + sync, kind === 'plain' ? e.innerText.length : pmText() === text].join(', ')); window.__t = 'working ' + JSON.stringify(out); } at.remove(); } window.__t = 'done ' + JSON.stringify(out); })().catch((e) => { window.__t = 'done error ' + e; }); return 1; })()
+          END_OF_FILE
+          cat >page2.js <<'END_OF_FILE'
+          import Quill from "quill"; import { EditorState } from "prosemirror-state"; import { EditorView } from "prosemirror-view"; import { schema } from "prosemirror-schema-basic"; import { keymap } from "prosemirror-keymap"; import { baseKeymap } from "prosemirror-commands"; import { history } from "prosemirror-history";
+          window.startPM = (at) => { const v = new EditorView(at, { state: EditorState.create({ schema, plugins: [history(), keymap(baseKeymap)] }) }); window.pmText = () => v.state.doc.textBetween(0, v.state.doc.content.size, "\n", "\n"); return v.dom; };
+          window.startQuill2 = (at) => { const q = new Quill(at, { formats: [], modules: { toolbar: false } }); window.quillText = () => q.getText().replace(/\n$/, ""); window.theQuill = q; return q.root; };
+          END_OF_FILE
+          cat >hunt.sh <<'END_OF_FILE'
           #!/usr/bin/env bash
           set -uo pipefail
-          clock() { perl -MTime::HiRes=time -e 'printf "%.1f", time'; }
-          tell() { local end=$((SECONDS + 20)) line; sent=$((sent + 1)); printf '%s\n' "$1" >"$work/commands"; until line="$(grep -m 1 "answer $sent " "$output")"; do ((SECONDS < end)) || { said="no answer"; echo "!! no answer to order $sent: ${1:0:60}"; return 1; }; sleep 0.05; done; said="$(cut -d' ' -f4- <<<"$line")"; }
+          tell() { local end=$((SECONDS + ${2:-20})) line; sent=$((sent + 1)); printf '%s\n' "$1" >"$work/commands"; until line="$(grep -m 1 "answer $sent " "$output")"; do ((SECONDS < end)) || { said="no answer"; echo "!! no answer to order $sent: ${1:0:60}"; return 1; }; sleep 0.05; done; said="$(cut -d' ' -f4- <<<"$line")"; }
           state="$(tr '\n' ' ' <state.js)"
-          place() { # <name> <text as a JavaScript expression>
-            tell "0 focus"; tell "0 js (() => { const t = document.querySelector('.dock-text-box textarea'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, $2); t.dispatchEvent(new Event('input', { bubbles: true })); return t.value.length; })()"; sleep 0.5
-            local from last="" now i steps=""; from="$(clock)"; tell "0 js (document.querySelector('.dock-place-button').click(), 1)"
-            for i in $(seq 1 160); do tell "0 js document.querySelector('.dock-place-button strong').textContent + ' | ' + document.querySelector('.status-dot').parentElement.textContent"; now="$said"; [[ "$now" != "$last" ]] && { steps+=" [$(echo "$(clock) - $from" | bc) s $now]"; last="$now"; }; [[ "$now" == Place\ in* && $i -gt 2 ]] && break; sleep 0.15; done
-            sleep 1; tell "1 js $state"; echo "RESULT $provider $1:$steps"; echo "   PAGE $said"; }
-          round() { # <provider> <number>
-            provider="$1"; work="$(mktemp -d)"; output="$work/output.txt"; sent=0; said=""; mkfifo "$work/commands"; home="$work/home"; mkdir -p "$home/Library/Application Support/app.prompter.desktop"
-            echo "{ \"provider\": \"$1\" }" >"$home/Library/Application Support/app.prompter.desktop/settings.json"
-            env HOME="$home" TRIAL_COMMANDS="$work/commands" DYLD_INSERT_LIBRARIES="$PWD/trial.dylib" test/Prompter.app/Contents/MacOS/prompter >"$output" 2>&1 & pid=$!
-            sleep 20; tell "1 js $state"; echo "== round $2 $1: $said"; kind="$(sed -E 's/.*"kind":"([^"]*)".*/\1/' <<<"$said")"
-            if [[ "$done_kinds" != *" $kind "* ]]; then done_kinds+=" $kind "
-              tell "1 js $timing"
-              for i in $(seq 1 90); do sleep 1; tell "1 js window.__t"; [[ "$said" == done* ]] && break; done; echo "TIMES $kind $said"
-              screencapture -x "$kind-$2.png"
-            fi
-            kill "$pid"; wait "$pid" 2>/dev/null; rm -rf "$work"
+          kindnow() { local i; for i in $(seq 1 40); do sleep 0.25; tell "1 js $state"; kind="$(sed -E 's/.*"kind":"([^"]*)".*/\1/' <<<"$said")"; [[ "$kind" == Quill || "$kind" == Lexical ]] && return; done; }
+          fill() { # <name> <prompt as a JavaScript expression>
+            { printf 'window.__signal = "none"; window.__from = performance.now(); void ('; cat fill-trial.js; printf ')({ provider: "gemini", requestId: "r", displayName: "Gemini", expectedHost: "gemini.google.com", selectors: '; cat sel.json; printf ', prompt: window.__prompt = (%s) }); 1' "$2"; } >"$work/fill.js"
+            tell "1 file $work/fill.js" 60; for i in $(seq 1 60); do sleep 0.25; tell "1 js window.__signal"; [[ "$said" != none ]] && break; done; echo "FILL $kind $1: ${said:0:200}"; sleep 1
+            tell "1 js $state"; echo "   PAGE $said"
+            tell "1 js (() => { const e = [...document.querySelectorAll(\".ql-editor[contenteditable='true'], [data-test-id='prompt-input']\")].find((e) => e.getClientRects().length); const s = document.querySelector('form') || e.closest('input-container') || document.body; return JSON.stringify({ html: e.innerHTML.length < 900 ? e.innerHTML : e.innerHTML.length, around: s.innerText.replace(e.innerText, '<BOX>').replace(/\\s+/g, ' ').slice(0, 200), scroll: [e.scrollTop, e.scrollHeight, e.clientHeight] }); })()"; echo "   HTML $said"
           }
-          timing="$(tr '\n' ' ' <timing.js)"; done_kinds=" "
-          for n in 1 2 3 4 5 6 7 8; do round gemini "$n"; [[ "$done_kinds" == *Lexical* && "$done_kinds" == *Quill* ]] && break; done
-          echo "== kinds:$done_kinds"
+          work="$(mktemp -d)"; output="$work/output.txt"; sent=0; said=""; mkfifo "$work/commands"; home="$work/home"; mkdir -p "$home/Library/Application Support/app.prompter.desktop"
+          echo '{ "provider": "gemini" }' >"$home/Library/Application Support/app.prompter.desktop/settings.json"
+          env HOME="$home" TRIAL_COMMANDS="$work/commands" DYLD_INSERT_LIBRARIES="$PWD/trial.dylib" test/Prompter.app/Contents/MacOS/prompter >"$output" 2>&1 & pid=$!
+          sleep 15; seen=" "
+          for n in $(seq 1 45); do
+            ((n > 1)) && tell "1 fresh https://gemini.google.com/app"; ((n > 1)) && sleep 1.5; kindnow; echo "load $n $kind"
+            [[ "$seen" == *" $kind "* ]] && continue; [[ "$kind" == Quill || "$kind" == Lexical ]] || { echo "   $said"; continue; }
+            seen+="$kind "; sleep 2
+            tell "1 js (() => { const e = [...document.querySelectorAll(\".ql-editor[contenteditable='true'], [data-test-id='prompt-input']\")].find((e) => e.getClientRects().length); const x = e.__lexicalEditor; return JSON.stringify({ attributes: [...e.attributes].map((a) => a.name + '=' + a.value.slice(0, 40)), html: e.innerHTML, version: x && x.constructor.version, namespace: x && x._config.namespace, commands: x && [...x._commands.keys()].map((c) => c.type).join() }); })()"; echo "   BOX $said"
+            fill "one line" "'One line only'"
+            fill "several lines over old text" "'First line\\n\\nThird line  with two spaces'"
+            fill "tab, spaces, line at the end" "'a\\tb  two  spaces \\n\\n\\nend \\u{1F600}\\n'"
+            fill "Windows line ends" "' lead <b>x</b> &amp;\\r\\nwin'"
+            fill "400 lines" "Array.from({ length: 400 }, (_, i) => 'Line ' + i + ' ' + 'x'.repeat(40)).join('\\n')"
+            fill "60,000 characters in 60 lines" "Array.from({ length: 60 }, (_, i) => 'Line ' + i + ' ' + 'word '.repeat(200)).join('\\n')"
+            fill "short again" "'Second prompt'"
+            [[ "$kind" == Lexical ]] && break
+          done
+          echo "== seen:$seen"
+          if [[ -n "${CHATGPT:-}" ]]; then tell "1 fresh https://chatgpt.com/"; sleep 8; tell "1 file $PWD/page2.min.js"; tell "1 file $PWD/prose.js"; for i in $(seq 1 90); do sleep 1; tell "1 js window.__t"; [[ "$said" == done* ]] && break; done; echo "PROSE $said"; fi
+          kill "$pid"; wait "$pid" 2>/dev/null
           END_OF_FILE
           clang -dynamiclib -fobjc-arc -framework WebKit -framework AppKit -framework QuartzCore trial.m -o trial.dylib || exit 1
           hdiutil attach -quiet -mountpoint /tmp/dmg *.dmg; mkdir test; cp -R /tmp/dmg/Prompter.app test/; codesign --force --sign - test/Prompter.app
-          bash run3.sh; exit 0
+          npm init -y >/dev/null; npm i --no-audit --no-fund esbuild@0.28.2 quill@2.0.3 prosemirror-state prosemirror-view prosemirror-model prosemirror-schema-basic prosemirror-keymap prosemirror-commands prosemirror-history | tail -1; npx esbuild page2.js --bundle --minify --outfile=page2.min.js --log-level=error
+          [ "$MACHINE" = macos-latest ] && export CHATGPT=1
+          bash hunt.sh; exit 0
