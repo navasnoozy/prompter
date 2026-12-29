@@ -23,18 +23,17 @@
     if (!(element instanceof HTMLElement) || !element.isConnected) return false;
     if (element.closest("[hidden], [aria-hidden='true']")) return false;
 
-    for (let current = element; current; current = current.parentElement) {
-      const view = current.ownerDocument.defaultView;
-      const style = view ? view.getComputedStyle(current) : null;
-      if (
-        style &&
-        (style.display === "none" ||
-          style.visibility === "hidden" ||
-          style.visibility === "collapse" ||
-          style.pointerEvents === "none")
-      ) {
-        return false;
-      }
+    // Children inherit both, so the element's own values already include its
+    // ancestors. They must not be asked: Gemini's text box takes clicks inside
+    // a container that does not. An ancestor without `display` leaves the
+    // element without the boxes that are checked below.
+    const view = element.ownerDocument.defaultView;
+    const style = view ? view.getComputedStyle(element) : null;
+    if (
+      style &&
+      (style.visibility !== "visible" || style.pointerEvents === "none")
+    ) {
+      return false;
     }
 
     return Array.from(element.getClientRects()).some(
@@ -72,6 +71,18 @@
     }
     return null;
   };
+
+  // The page's own listeners are older, so they have run when this resolves.
+  // Nothing fires if the selection was already the same.
+  const nextSelectionChange = () =>
+    new Promise((resolve) => {
+      const finish = () => {
+        document.removeEventListener("selectionchange", finish);
+        resolve();
+      };
+      document.addEventListener("selectionchange", finish);
+      setTimeout(finish, SELECTION_TIMEOUT_MS);
+    });
 
   const signal = (kind, message = "", code = "internal") => {
     if (!isActive()) return;
@@ -115,6 +126,10 @@
   const ACCEPT_SCORE = 60;
   const MAX_CANDIDATES = 600;
   const MAX_NAME_LENGTH = 120;
+  // Lexical writes the text into the page a moment after it has taken it.
+  const EDITOR_UPDATE_TIMEOUT_MS = 1000;
+  const SELECTION_TIMEOUT_MS = 100;
+  const EDITOR_SETTLE_MS = 100;
   const NEW_CHAT_RESET_TIMEOUT_MS = 4000;
   const NEW_CHAT_SETTLE_TIMEOUT_MS = 1500;
   const CANDIDATE_SELECTOR =
@@ -435,17 +450,38 @@
         return;
       }
       if (rejectStaleEditor()) return;
+      // Lexical marks its editors with this attribute. It keeps the text in a
+      // model of its own and undoes every change to the elements, so the text
+      // has to arrive as input. It drops the line breaks of `insertText`, but
+      // not those of a paste.
+      const isLexical = editor.getAttribute("data-lexical-editor") === "true";
+      const selectionSeen = isLexical ? nextSelectionChange() : null;
       const range = document.createRange();
       range.selectNodeContents(editor);
       selection.removeAllRanges();
       selection.addRange(range);
 
       let inserted = false;
-      try {
-        inserted = document.execCommand("insertText", false, prompt);
-      } catch {
-        // Some rich editors reject execCommand; the DOM fallback below keeps
-        // text insertion deterministic without ever pressing Send.
+      if (isLexical) {
+        // Until then it would paste beside the old text instead of replacing it.
+        await selectionSeen;
+        if (!isActive() || rejectWrongOrigin() || rejectStaleEditor()) return;
+        const clipboardData = new DataTransfer();
+        clipboardData.setData("text/plain", prompt);
+        editor.dispatchEvent(
+          new ClipboardEvent("paste", {
+            bubbles: true,
+            cancelable: true,
+            clipboardData,
+          }),
+        );
+      } else {
+        try {
+          inserted = document.execCommand("insertText", false, prompt);
+        } catch {
+          // Some rich editors reject execCommand; the DOM fallback below keeps
+          // text insertion deterministic without ever pressing Send.
+        }
       }
 
       const blockTags = [
@@ -474,6 +510,8 @@
       const renderedText = (node) => {
         if (node.nodeType === 3) return node.nodeValue || "";
         if (node.nodeType !== 1) return "";
+        // Lexical shows an empty last line with it. It is not in the text.
+        if (node.hasAttribute("data-lexical-managed-linebreak")) return "";
         if (node.tagName === "BR") return "\n";
 
         const parts = [];
@@ -504,8 +542,18 @@
         normalizeLineEndings(renderedText(editor)) ===
         normalizeLineEndings(prompt);
 
+      const insertedAt = Date.now();
+      while (
+        isLexical &&
+        !editorMatchesPrompt() &&
+        Date.now() - insertedAt < EDITOR_UPDATE_TIMEOUT_MS
+      ) {
+        await pause(20);
+        if (!isActive() || rejectWrongOrigin()) return;
+      }
+
       if (rejectStaleEditor()) return;
-      if (!inserted || !editorMatchesPrompt()) {
+      if (!isLexical && (!inserted || !editorMatchesPrompt())) {
         if (rejectStaleEditor()) return;
         while (editor.firstChild) editor.removeChild(editor.firstChild);
         for (const line of prompt.split("\n")) {
@@ -548,6 +596,8 @@
       return;
     }
     editor.focus();
+    // An editor with a model of its own can still take back what it refuses.
+    await pause(EDITOR_SETTLE_MS);
     if (!isActive() || rejectWrongOrigin() || rejectStaleEditor()) return;
     if (!editorMatchesPrompt()) {
       signal(

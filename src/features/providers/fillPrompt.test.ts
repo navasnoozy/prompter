@@ -72,14 +72,24 @@ function fillInput(overrides: Partial<FillInput>): FillInput {
   };
 }
 
+function isDisplayed(element: Element | null): boolean {
+  return (
+    element === null ||
+    (getComputedStyle(element).display !== "none" &&
+      isDisplayed(element.parentElement))
+  );
+}
+
 describe("fill_prompt script", () => {
   beforeEach(() => {
-    vi.spyOn(HTMLElement.prototype, "getClientRects").mockReturnValue([
-      {
-        width: 320,
-        height: 80,
+    // jsdom lays nothing out. As in a browser, only an element that is
+    // displayed, with all its ancestors, has boxes.
+    vi.spyOn(HTMLElement.prototype, "getClientRects").mockImplementation(
+      function (this: HTMLElement) {
+        const boxes = isDisplayed(this) ? [{ width: 320, height: 80 }] : [];
+        return boxes as unknown as DOMRectList;
       },
-    ] as unknown as DOMRectList);
+    );
   });
 
   afterEach(() => {
@@ -199,6 +209,123 @@ describe("fill_prompt script", () => {
     expect(readOnly.value).toBe("");
     expect(usable.value).toBe("Only the usable editor");
     expect(fakeWindow.location.href).toContain("prompter://filled");
+  });
+
+  it("fills an editor that takes clicks inside a container that does not", async () => {
+    document.body.innerHTML = `
+      <div style="pointer-events: none; visibility: hidden">
+        <textarea id="decoy"></textarea>
+        <div style="pointer-events: auto; visibility: visible">
+          <textarea id="usable"></textarea>
+        </div>
+      </div>`;
+    const { fill, fakeWindow } = createFill();
+
+    await fill(fillInput({ prompt: "Prompt" }));
+
+    const valueOf = (id: string) =>
+      (document.getElementById(id) as HTMLTextAreaElement).value;
+    expect(valueOf("decoy")).toBe("");
+    expect(valueOf("usable")).toBe("Prompt");
+    expect(fakeWindow.location.href).toContain("prompter://filled");
+  });
+
+  describe("in a Lexical editor", () => {
+    // What matters of Lexical 0.54: it learns of a new selection from an event,
+    // takes a paste into its own model, writes that into the page later, and
+    // undoes every other change to its elements.
+    function lexicalEditor(oldText: string, accepts = (text: string) => text) {
+      document.body.innerHTML =
+        '<div id="editor" contenteditable="true" data-lexical-editor="true"></div>';
+      const editor = document.getElementById("editor") as HTMLElement;
+      let model = oldText;
+      let everythingSelected = false;
+      const render = () => {
+        editor.innerHTML = "";
+        for (const line of model.split("\n")) {
+          const paragraph = document.createElement("p");
+          if (line) paragraph.textContent = line;
+          else {
+            paragraph.innerHTML =
+              '<br data-lexical-managed-linebreak="true">';
+          }
+          editor.append(paragraph);
+        }
+        observer.takeRecords();
+      };
+      const observer = new MutationObserver(render);
+      observer.observe(editor, { childList: true, subtree: true });
+      render();
+      const onSelection = () => {
+        everythingSelected =
+          window.getSelection()?.toString().length === editor.textContent?.length;
+      };
+      document.addEventListener("selectionchange", onSelection);
+      editor.addEventListener("paste", (event) => {
+        const text = event.clipboardData?.getData(
+          "text/plain",
+        );
+        model = accepts((everythingSelected ? "" : model) + text);
+        setTimeout(render, 5);
+      });
+      return {
+        editor,
+        stop: () => {
+          observer.disconnect();
+          document.removeEventListener("selectionchange", onSelection);
+        },
+      };
+    }
+
+    beforeEach(() => {
+      // jsdom has neither.
+      vi.stubGlobal(
+        "DataTransfer",
+        class {
+          private data = new Map<string, string>();
+          setData = (type: string, value: string) => this.data.set(type, value);
+          getData = (type: string) => this.data.get(type) ?? "";
+        },
+      );
+      vi.stubGlobal(
+        "ClipboardEvent",
+        class extends Event {
+          readonly clipboardData: unknown;
+          constructor(type: string, init: ClipboardEventInit) {
+            super(type, init);
+            this.clipboardData = init.clipboardData;
+          }
+        },
+      );
+    });
+
+    afterEach(() => vi.unstubAllGlobals());
+
+    it("replaces the old text and keeps every line", async () => {
+      const { editor, stop } = lexicalEditor("Old text");
+      const { fill, fakeWindow } = createFill();
+
+      await fill(
+        fillInput({ selectors: ["#editor"], prompt: "Rewrite\n\nOriginal\n" }),
+      );
+      stop();
+
+      expect(
+        Array.from(editor.children, (line) => line.textContent),
+      ).toEqual(["Rewrite", "", "Original", ""]);
+      expect(fakeWindow.location.href).toContain("prompter://filled");
+    });
+
+    it("reports text that the editor changes, and leaves it alone", async () => {
+      const { editor, stop } = lexicalEditor("", (text) => text.slice(0, 3));
+      const { fill, fakeWindow } = createFill();
+
+      await fill(fillInput({ selectors: ["#editor"], prompt: "Prompt" }));
+      stop();
+
+      expect(editor.textContent).toBe("Pro");
+      expect(fakeWindow.location.href).toContain("editor_update_failed");
+    });
   });
 
   it("replaces rich-editor content when insertion leaves extra text", async () => {

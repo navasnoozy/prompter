@@ -11,9 +11,12 @@ const CHATGPT_EDITOR_SELECTORS: &[&str] = &[
     "textarea",
 ];
 
+/// Google serves two pages with different editors, first Quill's and then
+/// Lexical's below.
 const GEMINI_EDITOR_SELECTORS: &[&str] = &[
     "rich-textarea .ql-editor[contenteditable='true']",
     ".ql-editor[contenteditable='true']",
+    "[data-test-id='prompt-input'][contenteditable='true']",
     "div[contenteditable='true']",
     "textarea",
 ];
