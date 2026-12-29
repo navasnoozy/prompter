@@ -230,6 +230,39 @@ describe("fill_prompt script", () => {
     expect(fakeWindow.location.href).toContain("prompter://filled");
   });
 
+  it("writes into Quill's elements instead of the slow insertText", async () => {
+    document.body.innerHTML =
+      '<div class="ql-editor" contenteditable="true"><p>Old text</p></div>';
+    const editor = document.querySelector<HTMLElement>(".ql-editor");
+    const insertText = vi.fn(() => true);
+    Object.assign(document, { execCommand: insertText });
+    // Quill compares the text it knew with the text it sees, and that takes too
+    // long unless one of them is empty.
+    const seen = ["Old text"];
+    const quill = new MutationObserver(() => {
+      seen.push(editor?.textContent ?? "");
+    });
+    if (editor) quill.observe(editor, { childList: true });
+    const { fill, fakeWindow } = createFill();
+
+    try {
+      await fill(
+        fillInput({ selectors: [".ql-editor"], prompt: "Rewrite\r\n\r\nOriginal" }),
+      );
+    } finally {
+      delete (document as { execCommand?: unknown }).execCommand;
+      quill.disconnect();
+    }
+
+    expect(seen).toEqual(["Old text", "", "RewriteOriginal"]);
+    expect(insertText).not.toHaveBeenCalled();
+    expect(editor?.innerHTML).toBe("<p>Rewrite</p><p><br></p><p>Original</p>");
+    const caret = window.getSelection();
+    expect(caret?.isCollapsed && caret.anchorNode === editor).toBe(true);
+    expect(caret?.anchorOffset).toBe(3);
+    expect(fakeWindow.location.href).toContain("prompter://filled");
+  });
+
   describe("in a Lexical editor", () => {
     // What matters of Lexical 0.54: it learns of a new selection from an event,
     // takes a paste into its own model, writes that into the page later, and

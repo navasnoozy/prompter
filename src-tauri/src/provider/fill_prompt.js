@@ -455,6 +455,25 @@
       // has to arrive as input. It drops the line breaks of `insertText`, but
       // not those of a paste.
       const isLexical = editor.getAttribute("data-lexical-editor") === "true";
+      // Quill takes over what is written into its elements, which spares it
+      // `insertText`: WebKit needs many seconds for a hundred lines of that,
+      // and the page does not react until it is done.
+      const isQuill = editor.classList.contains("ql-editor");
+      const normalizeLineEndings = (value) => value.replace(/\r\n?/g, "\n");
+      const writeParagraphs = (text) => {
+        const paragraphs = document.createDocumentFragment();
+        for (const line of normalizeLineEndings(text).split("\n")) {
+          const paragraph = document.createElement("p");
+          if (line) {
+            paragraph.textContent = line;
+          } else {
+            paragraph.appendChild(document.createElement("br"));
+          }
+          paragraphs.appendChild(paragraph);
+        }
+        editor.replaceChildren(paragraphs);
+      };
+
       const selectionSeen = isLexical ? nextSelectionChange() : null;
       const range = document.createRange();
       range.selectNodeContents(editor);
@@ -475,6 +494,12 @@
             clipboardData,
           }),
         );
+      } else if (isQuill) {
+        // Quill compares the old text with the new one, which takes minutes for
+        // two long ones. It has nothing to compare once it has seen no text.
+        writeParagraphs("");
+        await pause(0);
+        if (!isActive() || rejectWrongOrigin() || rejectStaleEditor()) return;
       } else {
         try {
           inserted = document.execCommand("insertText", false, prompt);
@@ -537,7 +562,6 @@
         flushInlineText();
         return parts.join("\n");
       };
-      const normalizeLineEndings = (value) => value.replace(/\r\n?/g, "\n");
       editorMatchesPrompt = () =>
         normalizeLineEndings(renderedText(editor)) ===
         normalizeLineEndings(prompt);
@@ -555,16 +579,9 @@
       if (rejectStaleEditor()) return;
       if (!isLexical && (!inserted || !editorMatchesPrompt())) {
         if (rejectStaleEditor()) return;
-        while (editor.firstChild) editor.removeChild(editor.firstChild);
-        for (const line of prompt.split("\n")) {
-          const paragraph = document.createElement("p");
-          if (line) {
-            paragraph.textContent = line;
-          } else {
-            paragraph.appendChild(document.createElement("br"));
-          }
-          editor.appendChild(paragraph);
-        }
+        writeParagraphs(prompt);
+        selection.selectAllChildren(editor);
+        selection.collapseToEnd();
         editor.dispatchEvent(
           new InputEvent("input", {
             bubbles: true,

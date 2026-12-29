@@ -114,6 +114,8 @@ A provider page is a remote website inside the app, so treat everything it sends
   the provider and the request ID. Any new message needs the same checks and tests.
 - Pass data into `eval` through `serde_json`, as `provider_fill_script` does. Building JavaScript
   from strings lets prompt text run as code.
+- Gemini serves two pages with different editors, Quill and Lexical, and a visitor gets either. Try a
+  change to `provider/fill_prompt.js` in both, with several lines and with a long text over another.
 - Placing a prompt checks the host in Rust and again inside the page, because the page can change in
   between. Keep both. The app never presses Send.
 
