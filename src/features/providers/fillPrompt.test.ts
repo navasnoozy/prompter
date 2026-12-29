@@ -560,9 +560,9 @@ describe("fill_prompt script", () => {
       expect(result).toMatchObject({ pressed: ["new"], event: "filled" });
     });
 
-    it("presses nothing when the page is already blank", async () => {
+    it("presses nothing when no conversation is open", async () => {
       document.body.innerHTML =
-        '<button id="new">New chat</button><textarea></textarea>';
+        '<button id="new">New chat</button><textarea>Old draft</textarea>';
       const pressed = vi.fn();
       document.getElementById("new")?.addEventListener("click", pressed);
       const { fill, fakeWindow } = createFill();
@@ -570,6 +570,7 @@ describe("fill_prompt script", () => {
       await fill(fillInput({ newChat: NEW_CHAT }));
 
       expect(pressed).not.toHaveBeenCalled();
+      expect(document.querySelector("textarea")?.value).toBe("Prompt");
       expect(fakeWindow.location.href).toContain("prompter://filled");
     });
   });

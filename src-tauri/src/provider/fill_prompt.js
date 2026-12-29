@@ -300,9 +300,10 @@
       return String(value || "").trim() === "";
     };
 
-    // Already blank: clicking would be a no-op, and skipping it avoids
-    // disturbing a page the user may have just opened themselves.
-    if (isFreshPath() && editorIsEmpty()) return true;
+    // No conversation is open, and the prompt replaces a draft in the box
+    // anyway. Here Gemini keeps the draft or offers no control to press, so
+    // starting a new chat would only cost seconds.
+    if (isFreshPath()) return true;
 
     const control = findControl();
     if (!control) return false;
