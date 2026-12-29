@@ -183,7 +183,7 @@ jobs:
           const seen = e.value ?? e.innerText; return JSON.stringify({ kind: x ? 'Lexical' : q ? 'Quill' : e.className.includes('ProseMirror') ? 'ProseMirror' : e.localName, url: location.pathname, lines: seen.split('\n').length, model: model === null ? null : { length: model.length, start: model.slice(0, 230), end: model.slice(-30) }, seen: { length: seen.length, end: seen.slice(-30) }, send }); })()
           END_OF_FILE
           cat >sel.json <<'END_OF_FILE'
-          {"gemini": ["rich-textarea .ql-editor[contenteditable='true']", ".ql-editor[contenteditable='true']", "[data-test-id='prompt-input'][contenteditable='true']", "div[contenteditable='true']", "textarea"]}
+          ["rich-textarea .ql-editor[contenteditable='true']", ".ql-editor[contenteditable='true']", "[data-test-id='prompt-input'][contenteditable='true']", "div[contenteditable='true']", "textarea"]
           END_OF_FILE
           cat >fill-trial.js <<'END_OF_FILE'
           (async function fillPrompt({
@@ -856,5 +856,5 @@ jobs:
           clang -dynamiclib -fobjc-arc -framework WebKit -framework AppKit -framework QuartzCore trial.m -o trial.dylib || exit 1
           hdiutil attach -quiet -mountpoint /tmp/dmg *.dmg; mkdir test; cp -R /tmp/dmg/Prompter.app test/; codesign --force --sign - test/Prompter.app
           npm init -y >/dev/null; npm i --no-audit --no-fund esbuild@0.28.2 quill@2.0.3 prosemirror-state prosemirror-view prosemirror-model prosemirror-schema-basic prosemirror-keymap prosemirror-commands prosemirror-history | tail -1; npx esbuild page2.js --bundle --minify --outfile=page2.min.js --log-level=error
-          [ "$MACHINE" = macos-latest ] && export CHATGPT=1
+          
           bash hunt.sh; exit 0
