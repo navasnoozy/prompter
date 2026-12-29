@@ -235,6 +235,10 @@ jobs:
             place "400 lines, 20,000 characters" "Array.from({ length: 400 }, (_, i) => 'Line ' + i + ' ' + 'x'.repeat(40)).join('\\n')"
             place "another long text over it" "Array.from({ length: 200 }, (_, i) => 'Row ' + i + ' ' + 'word '.repeat(20)).join('\\n')"
             place "short again" "'Last prompt'"
+            place "a question, sent by this trial" "'Answer with the one word BLUEBIRD.'"
+            tell "1 js (() => { const b = [...document.querySelectorAll('button')].find((b) => /^send/i.test(b.getAttribute('aria-label') || '') && !b.disabled); if (b) b.click(); return b ? 'pressed ' + b.getAttribute('aria-label') : 'no button'; })()"; echo "SENT $said"; sleep 9; tell "1 js JSON.stringify({ url: location.pathname, asked: document.body.innerText.split('BLUEBIRD').length - 1, alerts: [...document.querySelectorAll('[role=dialog],[role=alert]')].map((e) => e.innerText.slice(0, 80)) })"; echo "   TALK $said"
+            place "with a conversation open" "'New prompt'"
+            tell "1 js JSON.stringify({ url: location.pathname, asked: document.body.innerText.split('BLUEBIRD').length - 1, alerts: [...document.querySelectorAll('[role=dialog],[role=alert]')].map((e) => e.innerText.slice(0, 80)) })"; echo "   TALK $said"
           }
           open_app gemini; seen=" "
           for n in $(seq 1 45); do
