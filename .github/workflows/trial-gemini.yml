@@ -1,7 +1,8 @@
-# Temporary: builds the app and lets it place prompts into the real pages. Removed again afterwards.
+# Temporary: how long the real pages need for long prompts. Removed again afterwards.
 name: Trial gemini
 
 permissions:
+  actions: read
   contents: read
 
 on:
@@ -10,45 +11,21 @@ on:
     paths: [.github/workflows/trial-gemini.yml]
 
 jobs:
-  place:
-    name: place ${{ matrix.os }}
+  time:
+    name: time ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 55
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         os: [macos-15-intel, macos-26-intel, macos-latest]
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 22.23.1
-      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
-        with:
-          toolchain: 1.88.0
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
-      - run: npm ci
-      - name: Build
-        env:
-          APPLE_SIGNING_IDENTITY: "-"
-        run: npm run tauri build -- --target universal-apple-darwin
-      - name: Verify
-        run: |
-          set -euo pipefail
-          cd src-tauri/target/universal-apple-darwin/release/bundle
-          lipo -archs macos/Prompter.app/Contents/MacOS/prompter
-          codesign --verify --deep --strict --verbose=2 macos/Prompter.app
-          hdiutil verify dmg/*.dmg
-          shasum -a 256 dmg/*.dmg
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: Prompter-universal-built-on-${{ matrix.os }}
-          path: src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
-          if-no-files-found: error
-      - name: Place prompts
-        run: |
+          name: Prompter-universal-built-on-macos-latest
+          run-id: 52506975748
+          github-token: ${{ github.token }}
+      - run: |
           set +e
           cat >trial.m <<'END_OF_FILE'
           // For a trial only. Says when the interface and the provider's page have reached what a person waits for, and can tell
@@ -199,7 +176,14 @@ jobs:
           const send = [...document.querySelectorAll("button")].filter((b) => /send/i.test((b.getAttribute('aria-label') || '') + (b.dataset.testId || '') + (b.dataset.testid || ''))).map((b) => `${b.getAttribute('aria-label')}:${b.disabled || b.getAttribute('aria-disabled') === 'true' ? 'off' : 'on'}`);
           const seen = e.value ?? e.innerText; return JSON.stringify({ kind: x ? 'Lexical' : q ? 'Quill' : e.className.includes('ProseMirror') ? 'ProseMirror' : e.localName, url: location.pathname, lines: seen.split('\n').length, model: model === null ? null : { length: model.length, start: model.slice(0, 230), end: model.slice(-30) }, seen: { length: seen.length, end: seen.slice(-30) }, send }); })()
           END_OF_FILE
-          cat >run2.sh <<'END_OF_FILE'
+          cat >timing.js <<'END_OF_FILE'
+          (() => { window.__t = 'working'; (async () => { const pause = (ms) => new Promise((r) => setTimeout(r, ms)); const usable = (e) => getComputedStyle(e).pointerEvents !== 'none' && [...e.getClientRects()].some((r) => r.width > 0 && r.height > 0); const box = () => [...document.querySelectorAll(".ql-editor[contenteditable='true'], [data-test-id='prompt-input'], #prompt-textarea")].find(usable); const out = [];
+          for (const [how, n] of [['insertText',50],['insertText',100],['insertText',200],['paste',50],['paste',200],['paste',400],['insertText',400]]) { const e = box(); if (!e) { out.push('no box'); continue; } e.focus(); getSelection().selectAllChildren(e); await pause(150); const text = Array.from({ length: n }, (_, i) => 'Line ' + i + ' ' + 'x'.repeat(40)).join('\n'); const t = performance.now();
+          if (how === 'paste') { const d = new DataTransfer(); d.setData('text/plain', text); e.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: d })); } else document.execCommand('insertText', false, text);
+          const sync = Math.round(performance.now() - t); await pause(0); const all = Math.round(performance.now() - t); await pause(1500); const now = box(); const seen = now ? now.innerText.replace(/\n+$/, '').length : -1; out.push([how, n, 'sync ' + sync, 'all ' + all, 'same box ' + (now === e), 'has ' + seen + ' of ' + text.length, 'files ' + document.querySelectorAll('[data-test-id*=file],[data-test-id*=attachment],uploader-file-preview,.file-preview').length].join(', ')); window.__t = 'working ' + JSON.stringify(out); }
+          window.__t = 'done ' + JSON.stringify(out); })().catch((e) => { window.__t = 'done error ' + e; }); return 1; })()
+          END_OF_FILE
+          cat >run3.sh <<'END_OF_FILE'
           #!/usr/bin/env bash
           set -uo pipefail
           clock() { perl -MTime::HiRes=time -e 'printf "%.1f", time'; }
@@ -216,19 +200,16 @@ jobs:
             env HOME="$home" TRIAL_COMMANDS="$work/commands" DYLD_INSERT_LIBRARIES="$PWD/trial.dylib" test/Prompter.app/Contents/MacOS/prompter >"$output" 2>&1 & pid=$!
             sleep 20; tell "1 js $state"; echo "== round $2 $1: $said"; kind="$(sed -E 's/.*"kind":"([^"]*)".*/\1/' <<<"$said")"
             if [[ "$done_kinds" != *" $kind "* ]]; then done_kinds+=" $kind "
-              place "several lines" "'First line\\n\\nThird line  with two spaces'"; screencapture -x "$kind-$2.png"
-              place "again, over the old text" "'Second prompt'"
-              place "20,000 characters" "Array.from({ length: 400 }, (_, i) => 'Line ' + i + ' ' + 'x'.repeat(40)).join('\\n')"
+              tell "1 js $timing"
+              for i in $(seq 1 90); do sleep 1; tell "1 js window.__t"; [[ "$said" == done* ]] && break; done; echo "TIMES $kind $said"
+              screencapture -x "$kind-$2.png"
             fi
             kill "$pid"; wait "$pid" 2>/dev/null; rm -rf "$work"
           }
-          done_kinds=" "
+          timing="$(tr '\n' ' ' <timing.js)"; done_kinds=" "
           for n in 1 2 3 4 5 6 7 8; do round gemini "$n"; [[ "$done_kinds" == *Lexical* && "$done_kinds" == *Quill* ]] && break; done
-          round chatgpt 1
           echo "== kinds:$done_kinds"
           END_OF_FILE
-          sw_vers -productVersion
           clang -dynamiclib -fobjc-arc -framework WebKit -framework AppKit -framework QuartzCore trial.m -o trial.dylib || exit 1
-          mkdir test; cp -R src-tauri/target/universal-apple-darwin/release/bundle/macos/Prompter.app test/; codesign --force --sign - test/Prompter.app
-          bash run2.sh; exit 0
-      - run: scripts/check-app.sh src-tauri/target/universal-apple-darwin/release/bundle/macos/Prompter.app
+          hdiutil attach -quiet -mountpoint /tmp/dmg *.dmg; mkdir test; cp -R /tmp/dmg/Prompter.app test/; codesign --force --sign - test/Prompter.app
+          bash run3.sh; exit 0
