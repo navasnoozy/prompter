@@ -1,8 +1,7 @@
-# Temporary: finds out why Gemini does not take the prompt. Removed again afterwards.
+# Temporary: builds the app and lets it place prompts into the real pages. Removed again afterwards.
 name: Trial gemini
 
 permissions:
-  actions: read
   contents: read
 
 on:
@@ -11,24 +10,45 @@ on:
     paths: [.github/workflows/trial-gemini.yml]
 
 jobs:
-  look:
-    name: look ${{ matrix.os }}
+  place:
+    name: place ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: macos-15-intel, app: final-x86_64-apple-darwin }
-          - { os: macos-26-intel, app: final-x86_64-apple-darwin }
-          - { os: macos-latest, app: final-aarch64-apple-darwin }
+        os: [macos-15-intel, macos-26-intel, macos-latest]
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          name: ${{ matrix.app }}
-          run-id: 52040213570
-          github-token: ${{ github.token }}
-      - run: |
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22.23.1
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
+        with:
+          toolchain: 1.88.0
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - run: npm ci
+      - name: Build
+        env:
+          APPLE_SIGNING_IDENTITY: "-"
+        run: npm run tauri build -- --target universal-apple-darwin
+      - name: Verify
+        run: |
+          set -euo pipefail
+          cd src-tauri/target/universal-apple-darwin/release/bundle
+          lipo -archs macos/Prompter.app/Contents/MacOS/prompter
+          codesign --verify --deep --strict --verbose=2 macos/Prompter.app
+          hdiutil verify dmg/*.dmg
+          shasum -a 256 dmg/*.dmg
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Prompter-universal-built-on-${{ matrix.os }}
+          path: src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+      - name: Place prompts
+        run: |
           set +e
           cat >trial.m <<'END_OF_FILE'
           // For a trial only. Says when the interface and the provider's page have reached what a person waits for, and can tell
@@ -173,41 +193,42 @@ jobs:
               original = method_setImplementation(method, (IMP)replacement);
           }
           END_OF_FILE
-          cat >dump.js <<'END_OF_FILE'
-          (() => { const out = []; const at = (e) => e.localName + [...e.attributes].filter((a) => !/^(style|_ng|jslog)/.test(a.name)).map((a) => `[${a.name}=${a.value.slice(0, 60)}]`).join('');
-          const walk = (root, where) => { for (const e of root.querySelectorAll('*')) { if (e.shadowRoot) walk(e.shadowRoot, where + '>>' + e.localName); if (e.localName === 'textarea' || e.hasAttribute('contenteditable') || e.getAttribute('role') === 'textbox') { const r = e.getBoundingClientRect(); const chain = []; let bad = ''; for (let c = e; c; c = c.parentElement) { const s = getComputedStyle(c); if (chain.length < 7) chain.push(at(c).slice(0, 200)); if (s.display === 'none' || s.visibility !== 'visible' || s.pointerEvents === 'none' || c.hasAttribute('hidden') || c.getAttribute('aria-hidden') === 'true') bad += ` ${c.localName}.${String(c.className).slice(0, 30)}:${s.display},${s.visibility},${s.pointerEvents},${c.getAttribute('aria-hidden')}`; } out.push({ where, box: [r.x, r.y, r.width, r.height].map(Math.round).join(), text: e.textContent.slice(0, 80), html: e.innerHTML.slice(0, 200), lexical: !!e.__lexicalEditor, quill: !!(e.parentElement && e.parentElement.__quill), bad, chain }); } } };
-          walk(document, 'page'); return JSON.stringify({ url: location.pathname, title: document.title, generation: window.__PROMPTER_FILL_GENERATION__, focus: document.activeElement.localName, newChat: [...document.querySelectorAll('a,button,[role=button],[data-test-id]')].filter((e) => /new chat/i.test(e.textContent + e.getAttribute('aria-label')) && e.textContent.length < 60).slice(0, 6).map((e) => at(e).slice(0, 220)), frames: [...document.querySelectorAll('iframe')].map((f) => f.src.slice(0, 60)).length, out }); })()
+          cat >state.js <<'END_OF_FILE'
+          (() => { const usable = (e) => getComputedStyle(e).pointerEvents !== 'none' && [...e.getClientRects()].some((r) => r.width > 0 && r.height > 0); const e = [...document.querySelectorAll("#prompt-textarea, .ql-editor[contenteditable='true'], [data-test-id='prompt-input'], div[contenteditable='true'], textarea")].find(usable); if (!e) return JSON.stringify({ kind: 'no box', url: location.pathname, title: document.title });
+          const x = e.__lexicalEditor, q = e.closest('.ql-container')?.__quill; let model = null; if (x) { const s = x.getEditorState().toJSON().root; const text = (n) => n.type === 'linebreak' ? '\n' : n.text ?? n.children.map(text).join(n.type === 'root' ? '\n' : ''); model = text(s); } else if (q) model = q.getText().replace(/\n$/, '');
+          const send = [...document.querySelectorAll("button")].filter((b) => /send/i.test((b.getAttribute('aria-label') || '') + (b.dataset.testId || '') + (b.dataset.testid || ''))).map((b) => `${b.getAttribute('aria-label')}:${b.disabled || b.getAttribute('aria-disabled') === 'true' ? 'off' : 'on'}`);
+          const seen = e.value ?? e.innerText; return JSON.stringify({ kind: x ? 'Lexical' : q ? 'Quill' : e.className.includes('ProseMirror') ? 'ProseMirror' : e.localName, url: location.pathname, lines: seen.split('\n').length, model: model === null ? null : { length: model.length, start: model.slice(0, 230), end: model.slice(-30) }, seen: { length: seen.length, end: seen.slice(-30) }, send }); })()
           END_OF_FILE
-          cat >run.sh <<'END_OF_FILE'
+          cat >run2.sh <<'END_OF_FILE'
           #!/usr/bin/env bash
           set -uo pipefail
-          work="$(mktemp -d)"; output="$work/output.txt"; sent=0; said=""; mkfifo "$work/commands"
           clock() { perl -MTime::HiRes=time -e 'printf "%.1f", time'; }
           tell() { local end=$((SECONDS + 20)) line; sent=$((sent + 1)); printf '%s\n' "$1" >"$work/commands"; until line="$(grep -m 1 "answer $sent " "$output")"; do ((SECONDS < end)) || { said="no answer"; echo "!! no answer to order $sent: ${1:0:60}"; return 1; }; sleep 0.05; done; said="$(cut -d' ' -f4- <<<"$line")"; }
-          home="$work/home"; mkdir -p "$home/Library/Application Support/app.prompter.desktop"
-          echo '{ "provider": "gemini" }' >"$home/Library/Application Support/app.prompter.desktop/settings.json"
-          app="$(ls -d apps/*/Prompter.app | head -1)"
-          env HOME="$home" TRIAL_COMMANDS="$work/commands" DYLD_INSERT_LIBRARIES="$PWD/trial.dylib" "$app/Contents/MacOS/prompter" >"$output" 2>&1 & pid=$!
-          trap 'kill $pid; rm -rf "$work"' EXIT
-          sleep 30; grep -c . "$output"; grep "page_is\|editor" "$output"
-          dump="$(tr '\n' ' ' <dump.js)"
-          tell "1 js $dump"; echo "PAGE BEFORE $said"
-          screencapture -x before.png
-          place() { # <text as a JavaScript literal>
-            tell "0 focus"; tell "0 js (() => { const t = document.querySelector('.dock-text-box textarea'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, $1); t.dispatchEvent(new Event('input', { bubbles: true })); return t.value.length; })()"; echo "TYPED $said"; sleep 0.5
-            local from last="" now; from="$(clock)"; tell "0 js (document.querySelector('.dock-place-button').click(), 1)"
-            for i in $(seq 1 120); do tell "0 js document.querySelector('.dock-place-button strong').textContent + ' | ' + (document.querySelector('.status-bar, [role=status], .status-dot')?.parentElement?.textContent || '')"; now="$said"; [[ "$now" != "$last" ]] && { echo "AFTER $(echo "$(clock) - $from" | bc) s: $now"; last="$now"; }; [[ "$now" == Place\ in* && $i -gt 3 ]] && break; sleep 0.25; done
-            tell "1 js $dump"; echo "PAGE AFTER $said"; }
-          place "'One line only'"; screencapture -x after1.png
-          place "'First line\\nSecond line\\n\\nFourth line'"; screencapture -x after2.png
-          echo "== log"; grep "prompter::" "$output" | tail -30
+          state="$(tr '\n' ' ' <state.js)"
+          place() { # <name> <text as a JavaScript expression>
+            tell "0 focus"; tell "0 js (() => { const t = document.querySelector('.dock-text-box textarea'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, $2); t.dispatchEvent(new Event('input', { bubbles: true })); return t.value.length; })()"; sleep 0.5
+            local from last="" now i steps=""; from="$(clock)"; tell "0 js (document.querySelector('.dock-place-button').click(), 1)"
+            for i in $(seq 1 160); do tell "0 js document.querySelector('.dock-place-button strong').textContent + ' | ' + document.querySelector('.status-dot').parentElement.textContent"; now="$said"; [[ "$now" != "$last" ]] && { steps+=" [$(echo "$(clock) - $from" | bc) s $now]"; last="$now"; }; [[ "$now" == Place\ in* && $i -gt 2 ]] && break; sleep 0.15; done
+            sleep 1; tell "1 js $state"; echo "RESULT $provider $1:$steps"; echo "   PAGE $said"; }
+          round() { # <provider> <number>
+            provider="$1"; work="$(mktemp -d)"; output="$work/output.txt"; sent=0; said=""; mkfifo "$work/commands"; home="$work/home"; mkdir -p "$home/Library/Application Support/app.prompter.desktop"
+            echo "{ \"provider\": \"$1\" }" >"$home/Library/Application Support/app.prompter.desktop/settings.json"
+            env HOME="$home" TRIAL_COMMANDS="$work/commands" DYLD_INSERT_LIBRARIES="$PWD/trial.dylib" test/Prompter.app/Contents/MacOS/prompter >"$output" 2>&1 & pid=$!
+            sleep 20; tell "1 js $state"; echo "== round $2 $1: $said"; kind="$(sed -E 's/.*"kind":"([^"]*)".*/\1/' <<<"$said")"
+            if [[ "$done_kinds" != *" $kind "* ]]; then done_kinds+=" $kind "
+              place "several lines" "'First line\\n\\nThird line  with two spaces'"; screencapture -x "$kind-$2.png"
+              place "again, over the old text" "'Second prompt'"
+              place "20,000 characters" "Array.from({ length: 400 }, (_, i) => 'Line ' + i + ' ' + 'x'.repeat(40)).join('\\n')"
+            fi
+            kill "$pid"; wait "$pid" 2>/dev/null; rm -rf "$work"
+          }
+          done_kinds=" "
+          for n in 1 2 3 4 5 6 7 8; do round gemini "$n"; [[ "$done_kinds" == *Lexical* && "$done_kinds" == *Quill* ]] && break; done
+          round chatgpt 1
+          echo "== kinds:$done_kinds"
           END_OF_FILE
           sw_vers -productVersion
           clang -dynamiclib -fobjc-arc -framework WebKit -framework AppKit -framework QuartzCore trial.m -o trial.dylib || exit 1
-          for file in *.tgz; do tar -xzf "$file"; done; for app in apps/*/Prompter.app; do codesign --force --sign - "$app"; done
-          bash run.sh; exit 0
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: always()
-        with:
-          name: gemini-${{ matrix.os }}
-          path: "*.png"
+          mkdir test; cp -R src-tauri/target/universal-apple-darwin/release/bundle/macos/Prompter.app test/; codesign --force --sign - test/Prompter.app
+          bash run2.sh; exit 0
+      - run: scripts/check-app.sh src-tauri/target/universal-apple-darwin/release/bundle/macos/Prompter.app
